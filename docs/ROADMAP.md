@@ -7,10 +7,13 @@ Goal: Modelier finds the models that Orca can start on this machine. It puts the
 | Version | Result |
 |---|---|
 | 0.1 | `route`: select a model from a policy file and the remaining quota |
-| 0.2 | `scan` and `plan`: list the models, join the scores, and write a policy file |
-| 0.3 | `handoff` and `failover`: move a leader or a task to a different model |
+| 0.2 | [Quota types](QUOTA_TYPES.md): each type of subscription and API key has a safe result, also without Orca |
+| 0.3 | `scan` and `plan`: list the models, join the scores, and write a policy file |
+| 0.4 | `handoff` and `failover`: move a leader or a task to a different model |
 
-## Version 0.2: scan and plan
+The repository becomes public after version 0.2.
+
+## Version 0.3: scan and plan
 
 1. `modelier scan` runs `orca agent installed --json` and `orca agent models --agent <id> --json`. It saves the model IDs and efforts only.
 2. A score file gives each model its benchmark scores, the source and the date.
@@ -61,7 +64,7 @@ Each source is an official API or dataset. This information is from 2026-12-29.
 - Two leaders in the order must not use the same quota. If they do, one limit stops the two of them.
 - Quota has the same importance as score. A leader with a good score and little quota is not the first choice.
 
-## Version 0.3: handoff and failover
+## Version 0.4: handoff and failover
 
 | Event | Action |
 |---|---|
