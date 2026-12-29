@@ -6,10 +6,11 @@
 
 ## 무엇을 하나요
 
+- 시간 한도, 요청 횟수, 월간 예산, 선불 잔액, 한도가 없는 풀을 가진 구독을 지원해요.
 - 각 AI 구독의 사용 한도 창마다 `GREEN`, `AMBER`, `RED`, `UNKNOWN` 중 하나의 등급을 매겨요.
 - 작업 유형에 맞는 배정을 하나 고르고, 대안은 최대 두 개까지 골라요.
 - 다른 배정이 왜 탈락했는지 설명해요.
-- 사용 한도를 Orca에서 읽거나 JSON 사용량 파일에서 읽어요.
+- 사용 한도를 Orca, JSON 파일, 표준 입력, 직접 고른 프로그램에서 읽어요.
 - 모델, 순위, 한도 기준을 담은 정책 파일을 읽어요.
 
 ## 무엇을 하지 않나요
@@ -61,7 +62,33 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 
 `--now`는 시계를 고정하므로, 이 예시는 항상 같은 출력을 내요.
 
-직접 정책을 작성하려면 [구독 하나](examples/one-subscription.json), [구독 두 개](examples/two-subscriptions.json), [구독 여러 개](examples/many-subscriptions.json)에서 시작하세요. 각 필드의 설명은 [정책 페이지](docs/POLICY.md)에 있어요.
+직접 정책을 작성하려면 [구독 하나](examples/one-subscription.json), [구독 두 개](examples/two-subscriptions.json), [구독 여러 개](examples/many-subscriptions.json)에서 시작하세요. 각 필드의 설명은 [정책 페이지](docs/POLICY.md)에 있어요. 오류가 나오거나 배정이 없으면 [문제 해결 페이지](docs/TROUBLESHOOTING.md)를 읽어 보세요.
+
+## Orca 없이 직접 만든 프로그램 쓰기
+
+이 예시를 `usage.py`로 저장하세요. 가상의 서비스 URL을 바꾸고, 응답 필드는 서비스에 맞게 고치세요. 환경에 `BISTRO_KEY`를 설정하세요. 그 값은 정책과 명령줄에 넣지 마세요.
+
+```python
+import json
+import os
+from urllib.request import Request, urlopen
+
+request = Request("https://bistro.invalid/usage",
+                  headers={"Authorization": "Bearer " + os.environ["BISTRO_KEY"]})
+with urlopen(request, timeout=10) as response:
+    data = json.load(response)
+print(json.dumps([{"pool": "bistro", "window": "weekly",
+                   "used_pct": data["percent"], "observed_ts": data["updated_seconds"]}]))
+```
+
+```sh
+modelier route --policy examples/policy.json --tier standard --domain coding \
+  --usage-command 'python3 usage.py'
+```
+
+믿을 수 있는 프로그램만 실행하세요. 사용량 프로그램은 백그라운드에 프로세스를 남겨 두면 안 돼요. Modelier는 프로그램이 끝날 때 프로세스 그룹을 종료해요. 이 옵션은 POSIX 프로세스 그룹이 필요하고, macOS와 Linux에서 쓸 수 있어요. 각 프로그램은 셸 없이 실행되고, 30초 안에 최대 1 MiB의 사용량 JSON을 출력해요. 실패한 프로그램은 번호가 붙은 `command_failed` 문제를 만들고, 이번 실행에서 `blind` 선택을 비활성화해요.
+
+옵션을 반복해서 주면 여러 출처를 합칠 수 있어요. 각 풀은 한 파일이나 한 프로그램에서만 주세요. 남은 풀을 Orca에서 읽으려면 `--usage orca`를 추가하세요.
 
 ## 어떻게 정하나요
 
@@ -85,9 +112,10 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 | `--domain <domain>` | 작업의 종류예요. 예를 들어 `coding`이에요. 필수예요. |
 | `--exclude-vendor <name>` | 제외할 벤더예요. 여러 번 줄 수 있어요. |
 | `--allow-overflow <pool>` | 한 풀에 유료 추가 사용을 허용해요. 여러 번 줄 수 있어요. |
-| `--usage <source>` | `orca`(기본값), 파일, 또는 표준 입력은 `-`예요. |
+| `--usage <source>` | `orca`, 파일, 또는 표준 입력은 `-`예요. 여러 번 줄 수 있어요. 출처 옵션을 하나도 주지 않으면 Orca가 기본값이에요. |
+| `--usage-command <text>` | 사용량 JSON을 공급하는 프로그램과 인자예요. 여러 번 줄 수 있어요. |
 | `--max-age <seconds>` | 측정값의 최대 나이예요. 기본값은 1800이에요. |
-| `--now <time>` | 테스트용 시계예요. `--usage orca`와 함께 쓸 수 없어요. |
+| `--now <time>` | 테스트용 시계예요. 출처가 파일이나 표준 입력일 때만 쓸 수 있어요. |
 | `--json` | JSON 객체 하나를 출력해요. 이 옵션이 없으면 사람이 읽는 텍스트로 출력해요. |
 
 ## 종료 코드
@@ -104,11 +132,11 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 - 사용률, 창 길이, 초기화 시각, 갱신 시각만 복사해요.
 - 이메일, 계정 ID, 요금제, 오류 문구, 설명은 복사하지 않아요.
 - Orca의 원본 출력을 파일, 로그, 오류 메시지에 쓰지 않아요.
-- 오류 메시지에 사용량 데이터의 값이 들어가지 않아요.
+- 오류에는 명령 문구와 프로그램 출력이 들어가지 않아요. 풀 중복 오류에는 정책에 있는 풀 이름만 들어가요.
 
 ## 상태와 로드맵
 
-0.1 버전에는 `route` 명령 하나만 있어요. 이후 버전에서 `scan`과 `plan`을, 그다음에 `handoff`와 `failover`를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
+현재 버전에는 `route` 명령 하나만 있어요. 이후 버전에서 `scan`과 `plan`을, 그다음에 `handoff`와 `failover`를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
 
 ## 라이선스
 
