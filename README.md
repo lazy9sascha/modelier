@@ -6,6 +6,7 @@ The right model for the task, from the quota you have left.
 
 ## What it does
 
+- Supports subscriptions with time limits, request counts, monthly budgets, prepaid balances and pools without a limit.
 - Grades each quota window of each AI subscription as `GREEN`, `AMBER`, `RED` or `UNKNOWN`.
 - Selects one route for a task type, and up to two alternatives.
 - Explains why each other route was rejected.
@@ -61,7 +62,7 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 
 `--now` sets the clock, so this example gives the same output every time.
 
-To write your own policy, start from [one subscription](examples/one-subscription.json), [two subscriptions](examples/two-subscriptions.json) or [many subscriptions](examples/many-subscriptions.json). [The policy page](docs/POLICY.md) explains each field.
+To write your own policy, start from [one subscription](examples/one-subscription.json), [two subscriptions](examples/two-subscriptions.json) or [many subscriptions](examples/many-subscriptions.json). [The policy page](docs/POLICY.md) explains each field. If you get an error or no route, read [the troubleshooting page](docs/TROUBLESHOOTING.md).
 
 ## Use your own program without Orca
 
@@ -135,7 +136,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 
 ## Status and roadmap
 
-Version 0.1 has one command, `route`. Later versions add `scan` and `plan`, then `handoff` and `failover`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
+The present version has one command, `route`. Later versions add `scan` and `plan`, then `handoff` and `failover`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
 
 ## License
 

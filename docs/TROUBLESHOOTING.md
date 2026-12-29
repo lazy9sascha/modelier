@@ -13,10 +13,10 @@ A rejected line ends with its reason in brackets, for example `rejected: cook: b
 | Reason | Cause | What to do |
 |---|---|---|
 | `excluded_vendor` | You gave `--exclude-vendor` for the vendor of this route. | Remove the option, or pick another vendor. |
-| `vetoed_by_market_direct` | The pool in `vetoed_by` is `RED`. The name after `vetoed_by_` is that pool. | Wait for that pool to reset, or remove the veto from the policy. |
-| `limited_by_cellar` | An extra pool of the route is `RED` or `UNKNOWN`. The name after `limited_by_` is that pool. | Fix the reading of that pool, or remove it from `extra_pools`. |
+| `vetoed_by_market_direct` | The pool in `vetoed_by` is `RED`. The name after `vetoed_by_` is that pool. | Wait for that pool to reset. Change the policy only if the veto is wrong. |
+| `limited_by_cellar` | An extra pool of the route is `RED` or `UNKNOWN`. The name after `limited_by_` is that pool. | If the pool is `RED`, wait for the reset. If it is `UNKNOWN`, supply a reading. Change `extra_pools` only if the route does not use that quota. |
 | `overflow_not_permitted` | The pool is `RED` and has `overflow`, and you did not permit paid extra usage. | Wait for the reset. The option `--allow-overflow <pool>` exists if you want it. |
-| `pool_UNKNOWN` | The pool has no valid reading, a required window is missing, or a reading is too old. | Supply a reading for the pool, or raise `--max-age`. |
+| `pool_UNKNOWN` | The pool has no valid reading, a required window is missing, or a reading is too old. | Supply a new reading for the pool. If the provider never gives one, read about `blind` in [the policy page](POLICY.md). |
 | `pool_RED` | The used percentage is above `red`. The default is 85. | Wait for the reset, or use less of the pool. The option `--allow-overflow <pool>` exists for a pool with `overflow`, if you want it. |
 
 ## Reasons in `usage problem`
@@ -25,7 +25,7 @@ A usage problem line has the pool, or the number of a `--usage-command`, and the
 
 | Line | Cause | What to do |
 |---|---|---|
-| `usage problem: bistro: too_old` | The reading is older than `--max-age`. The default is 1800 seconds. | Refresh the usage, or raise `--max-age`. |
+| `usage problem: bistro: too_old` | The reading is older than `--max-age`. The default is 1800 seconds. | Refresh the usage. A higher `--max-age` permits older data, which can hide a full quota. |
 | `usage problem: bistro: bad_value` | Orca gave a percentage, a length, a reset or a time that is not valid. | Refresh the usage in Orca. |
 | `usage problem: cellar: missing` | Orca gave no window for the pool, or its status is `fetching`. | Wait, then run the command again. |
 | `usage problem: cellar: unavailable` | The provider status in Orca is not `ok` and not `fetching`. | Check the account in Orca, then run again. |
@@ -85,9 +85,11 @@ A usage file is a JSON list of readings, or an object with this list in `reading
 ## Option errors
 
 - `unknown option or extra argument`
-  Cause: an option name is wrong, an option has no value, or a word is left over. Modelier does not repeat the text. Do: check the option names in the README.
+  Cause: an option name is wrong, or a word is left over. Modelier does not repeat the text. Do: check the option names in the README.
 - `the following arguments are required: --policy`
   Cause: a necessary option is missing. Do: give `--policy`, `--tier` and `--domain`.
+- `argument --usage: expected one argument`
+  Cause: the option has no value. Do: give the value after the option.
 - `argument --tier: invalid choice: 'big' (choose from 'trivial', 'fast', 'standard', 'frontier')`
   Cause: the tier is not one of the four. Do: use a name from the list.
 - `argument --domain: invalid choice: 'xyz' (choose from 'coding', 'agentic', 'reasoning', 'planning', 'review', 'writing', 'knowledge', 'korean', 'visual', 'classification', 'general')`
