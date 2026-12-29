@@ -72,9 +72,24 @@ class PolicyCase(unittest.TestCase):
 
 
 class DefaultsTest(PolicyCase):
+    def test_pool_reading_limits(self):
+        path = ("settings", "pools", "bistro")
+        for age in (None, 0, 1.5):
+            data = changed(path, {"max_age": age, "required_windows": ["5h", "tea weekly"]})
+            pool = parse_policy(data)["settings"]["pools"]["bistro"]
+            self.assertEqual(pool["max_age"], age)
+            self.assertEqual(pool["required_windows"], ["5h", "tea weekly"])
+        for field, values in [("max_age", [-1, True, "30", float("inf"), float("nan")]),
+                              ("required_windows", [None, "5h", [1], [" "], ["a", "a"],
+                                                    ["a" * 65], ["bad!"]])]:
+            for value in values:
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(PolicyError, field):
+                    parse_policy(changed(path + (field,), value))
+
     def test_all_defaults(self):
         penalty = {"each": 5, "max": 40, "expiring_each": 2, "expiring_max": 16}
         pool = {"unmetered": False, "never_expiring": False, "expiring_max_pct": 98,
+                "max_age": None, "required_windows": [],
                 "vetoed_by": None, "overflow": False, "session_penalty": penalty}
         slot = {"effort": None, "rank_when_expiring": None, "emergency": False}
         every = {"tiers": list(TIERS), "domains": list(DOMAINS)}
@@ -149,7 +164,7 @@ class StructureTest(PolicyCase):
     def test_missing_fields(self):
         for path in (("schema",), ("routes",), ("cells",), ("routes", "cook", "pool"),
                      ("cells", "fast", "*", 1, "rank"), ("adjust", 0, "add"),
-                     ("order", 0, "when_grade")):
+                     ("order", 0, "after"), ("order", 0, "before"), ("order", 0, "when_grade")):
             with self.subTest(path=path):
                 data = small()
                 target = data
@@ -383,6 +398,7 @@ class TimeTest(PolicyCase):
         self.assert_errors(
             (("settings", "quiet_hours"), [8, 8], same),
             (("settings", "quiet_hours"), [0, 24], same),
+            (("settings", "quiet_hours"), [24, 0], same),
             (("settings", "quiet_hours"), [0], f"{path}: must have a start hour and an end hour"),
             (("settings", "quiet_hours"), [0, 25], f"{path}[1]: must be from 0 to 24"),
             (("settings", "quiet_hours"), [False, 8], f"{path}[0]: must be an integer"),
@@ -514,7 +530,7 @@ class LoadTest(PolicyCase):
 
 
 class ExampleTest(unittest.TestCase):
-    def test_example_is_valid_and_shows_each_optional_field(self):
+    def test_examples_show_each_optional_field(self):
         policy = load_policy(EXAMPLE)
         data = json.loads(EXAMPLE.read_text(encoding="utf-8"))
 
@@ -524,7 +540,10 @@ class ExampleTest(unittest.TestCase):
         self.assertEqual(set(data), set(policy) | {"schema"})
         shown(policy["settings"], [data["settings"]])
         pools = data["settings"]["pools"].values()
-        shown(policy["settings"]["pools"]["bistro"], pools)
+        guide = (EXAMPLE.parents[1] / "docs" / "POLICY.md").read_text(encoding="utf-8")
+        limits = json.loads(guide.split("## `settings.pools.<id>`")[1].split("```json")[1].split("```")[0])
+        parse_policy(changed(("settings", "pools", "bistro"), limits))
+        shown(policy["settings"]["pools"]["bistro"], [*pools, limits])
         shown(policy["settings"]["pools"]["bistro"]["session_penalty"],
               [pool.get("session_penalty", {}) for pool in pools])
         for name in ("thresholds", "expiring"):

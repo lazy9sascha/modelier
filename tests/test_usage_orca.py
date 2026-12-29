@@ -55,6 +55,33 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(len(result["readings"]), 1)
         return result["readings"][0], result["problems"]
 
+    def test_null_session_leaves_weekly_grade(self):
+        result = parse_usage(output(provider(session=None, weekly=window(20))))
+        self.assertEqual([r["window"] for r in result["readings"]], ["weekly"])
+        grade = grade_pool("bistro", result["readings"], settings("bistro"), NOW)
+        self.assertEqual(grade["grade"], "GREEN")
+
+    def test_sixteen_digit_string_is_invalid(self):
+        row, problems = self.one(weekly=window("1234567890123456"))
+        self.assertIsNone(row["used_pct"])
+        self.assertEqual(problems, [problem("bistro", "bad_value")])
+
+    def test_bucket_id_at_length_limit(self):
+        group = "a" * 61
+        row, problems = self.one(buckets=[window(id=group + "-5h", minutes=300)])
+        self.assertEqual((row["pool"], row["window"]), ("bistro_" + group, "5h"))
+        self.assertEqual(problems, [])
+
+    def test_bad_bucket_blocks_other_entries_and_colliding_provider(self):
+        tea = window(id="tea-5h", minutes=300)
+        bad = [problem("bistro", "bad_value"), problem("bistro_tea", "bad_value")]
+        result = parse_usage(output(provider(buckets=[tea]), provider(status="error", buckets=[7])))
+        self.assertEqual(result["readings"], [])
+        self.assertCountEqual(result["problems"], bad + [problem("bistro", "unavailable")])
+        result = parse_usage(output(provider(buckets=[tea, 7]), provider("bistro_tea", weekly=window())))
+        self.assertEqual(result["readings"], [])
+        self.assertCountEqual(result["problems"], bad)
+
     def test_normalized_reading_and_no_mutation(self):
         data = output(provider("corner-shop", weekly=window(42.5)))
         original = deepcopy(data)
@@ -393,6 +420,27 @@ class ReadTests(unittest.TestCase):
     def assert_runs(self, count):
         self.assertEqual(len(self.calls), count)
         self.assertEqual(self.waits, [5] * (count - 1))
+
+    def test_invalid_pools_exception_has_no_cause(self):
+        try:
+            raise KeyError("example")
+        except KeyError:
+            with self.assertRaises(ValueError) as caught:
+                read_usage("bistro")
+        self.assertIsNone(caught.exception.__cause__)
+
+    def test_decoder_integer_error_is_contained(self):
+        data = '{"unused":' + "9" * 5000 + ',"result":{"rateLimits":{}}}'
+        # Some Python builds have no integer digit limit.
+        try:
+            json.loads(data)
+        except ValueError:
+            result = self.read(["bistro"], data, data)
+        else:
+            with mock.patch.object(usage_orca.json, "loads", side_effect=ValueError("digit limit")):
+                result = self.read(["bistro"], data, data)
+        self.assert_runs(2)
+        self.assertEqual(result, {"readings": [], "problems": [problem("bistro", "command_failed")]})
 
     def test_good_output_needs_one_run_and_keeps_requested_pools(self):
         data = output(provider(weekly=window()), provider("cellar", weekly=window(None)),

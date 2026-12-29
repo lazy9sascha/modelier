@@ -6,7 +6,7 @@ import math
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from .grade import grade_pool
+from .grade import _evidence_problem, grade_pool
 from .policy import DOMAINS, TIERS
 
 
@@ -111,7 +111,9 @@ def _grade(pool, readings, settings, now, max_age):
     old = max_age is not None and any(now - window["observed_ts"] > max_age for window in windows)
     if old and grade["grade"] != "RED":
         grade["grade"] = "UNKNOWN"
-    grade["full"] = not old and all(window["used_pct"] is not None for window in windows)
+    if grade["grade"] == "RED":
+        grade["full"] = (not old and not _evidence_problem(settings["pools"][pool], grade["windows"], now)
+                         and all(window["used_pct"] is not None for window in windows))
     return grade
 
 

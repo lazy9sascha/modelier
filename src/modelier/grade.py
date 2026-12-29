@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 _DAY = 86400
 _WEEK_MINUTES = 7 * 24 * 60
 _SHORT_MINUTES = 300
-_DEFAULT_MINUTES = {"5h": _SHORT_MINUTES, "weekly": _WEEK_MINUTES, "monthly": 43200}
+_DEFAULT_MINUTES = {"weekly": _WEEK_MINUTES, "monthly": 43200}
 _MAX_MINUTES = 366 * 24 * 60
 _MAX_RESET = 253402214400  # Start of the last UTC day representable by datetime.
 _CONFLICT_SECONDS = 60
@@ -118,10 +118,7 @@ def _positive(value):
     return _number(value) or None
 
 
-def _required_minutes(suffix):
-    """Return the length that an explicit duration must match."""
-    if suffix == "weekly":
-        return _WEEK_MINUTES
+def _hour_minutes(suffix):
     if suffix.endswith("h"):
         digits = suffix[:-1].lstrip("0")
         if len(digits) <= 4 and digits.isascii() and digits.isdigit():
@@ -143,7 +140,7 @@ def _check(row, now):
     if row.get("window_minutes") is not None and (minutes is None or minutes > _MAX_MINUTES):
         minutes = used = None
     suffix = row["window"].rsplit("-", 1)[-1]
-    required = _required_minutes(suffix)
+    required = _WEEK_MINUTES if suffix == "weekly" else _hour_minutes(suffix)
     if required is not None and minutes is not None and minutes != required:
         used = None
     length = minutes or required
@@ -201,7 +198,10 @@ def _join(rows, now):
 
 def _window(name, reading, now):
     observed, reset, duration, used = reading
+    suffix = name.rsplit("-", 1)[-1]
     minutes = duration or _DEFAULT_MINUTES.get(name)
+    if minutes is None:
+        minutes = _SHORT_MINUTES if suffix == "session" else _hour_minutes(suffix)
     pending = reset is not None and reset <= now
     seconds = None
     if reset is not None:
@@ -330,6 +330,16 @@ def _reason(windows, pace_state):
     return ", ".join(parts) or "no reading"
 
 
+def _evidence_problem(pool, windows, now):
+    missing = [name for name in pool.get("required_windows", ()) if name not in windows]
+    if missing:
+        return "missing " + ", ".join(missing)
+    limit = pool.get("max_age")
+    if limit is not None and any(now - w["observed_ts"] > limit for w in windows.values()):
+        return "reading too old"
+    return None
+
+
 def grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict:
     """Grade the selected pool without modifying the readings or settings."""
     pool = settings["pools"][pool_id]
@@ -350,8 +360,14 @@ def grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict
                default=None)
     grade = max((w["grade"] for w in windows.values()),
                 key=("GREEN", "AMBER", "UNKNOWN", "RED").index, default="UNKNOWN")
+    problem = _evidence_problem(pool, windows, now)
+    if problem and grade != "RED":
+        grade = "UNKNOWN"
     usage_grade = "UNKNOWN" if grade == "UNKNOWN" else _usage_grade(peak, settings["thresholds"])
     expiring = any(w["expiring"] for w in windows.values())
     penalty, state = _score(windows, peak or 0, usage_grade, expiring, pace)
+    reason = _reason(windows, state)
+    if problem:
+        reason += ", " + problem
     return dict(grade=grade, usage_grade=usage_grade, used_pct=peak, penalty=penalty,
-                pace_state=state, expiring=expiring, windows=windows, reason=_reason(windows, state))
+                pace_state=state, expiring=expiring, windows=windows, reason=reason)

@@ -204,6 +204,43 @@ class CellTests(RouteCase):
 
 
 class RejectionTests(RouteCase):
+    def test_warning_order_uses_original_spelling(self):
+        result = self.fresh(build(("cook", 10)), exclude_vendors=["ghost", "Nobody"])
+        self.assertEqual(result["warnings"], ["excluded vendor 'Nobody' has no route in the policy",
+                                              "excluded vendor 'ghost' has no route in the policy"])
+
+    def test_pool_age_only_tightens_general_limit(self):
+        policy = build(("cook", 10), ("wine", 20), pools={"cook": {"max_age": 1800}})
+        rows = [reading(pool, 10, observed_ts=NOW - 31 * 60) for pool in ("cook", "wine")]
+        for limit in (None, 3600):
+            result = self.select(policy, *rows, max_age=limit)
+            self.assert_routes(result, "wine")
+            self.assert_rejected(result, ("cook", "pool_UNKNOWN"))
+        fresh = reading("cook", 10, observed_ts=NOW - 29 * 60)
+        self.assert_routes(self.select(policy, fresh), "cook")
+        self.assert_routes(self.select(policy, fresh, max_age=60))
+
+    def test_incomplete_red_pool_still_vetoes_and_cannot_use_overflow(self):
+        policy = build(("cook", 10), ("cellar", 20), pools={
+            "cook": {"vetoed_by": "cellar"},
+            "cellar": {"overflow": True, "required_windows": ["monthly"], "max_age": 0}})
+        rows = [reading("cook", 10), reading("cellar", 99)]
+        for extra in ([], [reading("cellar", 10, "monthly", observed_ts=NOW - 1)]):
+            result = self.select(policy, *rows, *extra, allow_overflow=["cellar"])
+            self.assert_routes(result)
+            self.assert_rejected(result, ("cook", "vetoed_by_cellar"), ("cellar", "pool_UNKNOWN"))
+        result = self.select(policy, *rows, reading("cellar", 10, "monthly"), allow_overflow=["cellar"])
+        self.assert_rejected(result, ("cook", "vetoed_by_cellar"))
+        self.assertTrue(result["primary"]["overflow"])
+
+    def test_future_observation_is_ignored_for_overflow(self):
+        policy = build(("cook", 10), pools={"cook": {"overflow": True}})
+        result = self.select(policy, reading("cook", 99), reading("cook", 20, "5h", observed_ts=NOW + HOUR),
+                             allow_overflow=["cook"])
+        self.assert_routes(result, ("cook", 224.85))
+        self.assertTrue(result["primary"]["overflow"])
+
+
     def test_excluded_vendor_ignores_case(self):
         policy = build(("cook", 10), ("wine", 20), vendors={"cook": "Bistro"})
         result = self.fresh(policy, exclude_vendors=("bISTRO",))
@@ -257,9 +294,10 @@ class RejectionTests(RouteCase):
         policy = build(("cook", 10), pools={"cook": {"overflow": True}})
         weekly = reading("cook", 99)
         passed = reading("cook", 20, "5h", observed_ts=NOW - HOUR, reset_ts=NOW - 60)
-        for row in (reading("cook", None, "5h"), passed):
+        for row in (reading("cook", None, "5h"), passed, reading("cook", 20, "5h", reset_ts=0)):
             with self.subTest(row=row):
                 result = self.select(policy, weekly, row, allow_overflow=["cook"])
+                self.assert_routes(result)
                 self.assert_rejected(result, ("cook", "pool_UNKNOWN"))
                 self.assert_rejected(self.select(policy, weekly, row),
                                      ("cook", "overflow_not_permitted"))

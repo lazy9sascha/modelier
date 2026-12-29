@@ -118,12 +118,23 @@ def _quiet_hours(value, path: str):
     return hours
 
 
+def _window_name(value, path):
+    if not re.fullmatch(r"[A-Za-z0-9 _-]{1,64}", _text(value, path)):
+        raise PolicyError(f"{path}: must be a valid window name")
+    return value
+
+
 def _pools(value, max_pct) -> dict:
     result = {}
     for pool, item, path in _named(value, "settings.pools"):
         item = _object(item, path, (), ("unmetered", "never_expiring", "expiring_max_pct",
-                                        "vetoed_by", "overflow", "session_penalty"))
+                                        "vetoed_by", "overflow", "session_penalty",
+                                        "max_age", "required_windows"))
+        age = item.get("max_age")
         result[pool] = {
+            "max_age": None if age is None else _number(age, f"{path}.max_age", 0, math.inf),
+            "required_windows": _unique(item.get("required_windows", []),
+                                        f"{path}.required_windows", _window_name, empty=True),
             "unmetered": _flag(item.get("unmetered", False), f"{path}.unmetered"),
             "never_expiring": _flag(item.get("never_expiring", False), f"{path}.never_expiring"),
             "expiring_max_pct": _number(item.get("expiring_max_pct", max_pct),

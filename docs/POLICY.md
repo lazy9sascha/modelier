@@ -57,11 +57,21 @@ A pool is one quota that one or more routes use. You select its ID. Give a pool 
 | Field | Default | Meaning |
 |---|---|---|
 | `unmetered` | `false` | `true` if the pool has no quota reading. Its grade is then always `GREEN`. |
+| `max_age` | `null` | Maximum age in seconds, a finite number of 0 or more. The smaller of this limit and `--max-age` applies. |
+| `required_windows` | `[]` | A list of distinct window names. An empty list permits any combination. Names must match the normalized readings exactly. |
 | `never_expiring` | `false` | `true` if the `expiring` rules do not apply to this pool. |
 | `expiring_max_pct` | `expiring.max_pct` | A different maximum for this pool, from 0 to 100. |
 | `vetoed_by` | `null` | The ID of a different pool. When that pool is `RED`, the routes of this pool are not available. Vetoes must not make a cycle. |
 | `overflow` | `false` | `true` if the pool can use paid extra usage. The command must also permit it with `--allow-overflow`. |
 | `session_penalty` | See below | How much a busy pool moves back. |
+
+For example, this pool needs a monthly reading. Each window must have a reading at most six hours old. A shorter command limit still applies.
+
+```json
+{"max_age": 21600, "required_windows": ["monthly"]}
+```
+
+If a required window is missing or any reading used as a window base is too old, a metered pool becomes `UNKNOWN`. A `RED` pool stays `RED` and cannot use paid extra usage in either case.
 
 ## `settings.pools.<id>.session_penalty`
 

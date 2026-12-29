@@ -33,6 +33,40 @@ class GradeTests(unittest.TestCase):
     def grade(self, *rows, now=NOW):
         return grade_pool("paint", list(rows), self.settings, now)
 
+    def test_named_lengths_apply_to_penalty_and_pace(self):
+        for name, hours in [("session", 5), ("team-session", 5), ("4h", 4),
+                            ("team-168h", 168), ("720h", 720)]:
+            with self.subTest(name=name):
+                row = reading(40, name, reset_ts=NOW + (hours - 1) * HOUR, window_minutes=None)
+                result = self.grade(row)
+                self.assertEqual(result, self.grade(dict(row, window_minutes=hours * 60)))
+                if hours == 5:
+                    self.assertEqual((result["grade"], result["penalty"]), ("GREEN", 21))
+                if hours == 168:
+                    self.assertEqual(result["pace_state"], "OVER_DAILY")
+
+    def test_expiring_pool_counts_session_without_length(self):
+        result = self.grade(reading(98, reset_ts=NOW + HOUR),
+                            reading(90, "session", reset_ts=NOW + HOUR, window_minutes=None))
+        self.assertTrue(result["expiring"])
+        self.assertEqual(result["penalty"], 22.5)
+
+    def test_undated_peak_keeps_base_observation_time(self):
+        dated = reading(30, "other", observed_ts=NOW - 100, reset_ts=NOW + 7 * DAY,
+                        window_minutes=10080)
+        window = self.grade(dated, reading(59, "other"))["windows"]["other"]
+        self.assertEqual((window["used_pct"], window["observed_ts"]), (59, NOW - 100))
+
+    def test_required_window_and_age_preserve_red(self):
+        self.pool.update(required_windows=["monthly"], max_age=6 * HOUR)
+        for used, expected in [(10, "UNKNOWN"), (99, "RED")]:
+            self.assertEqual(self.grade(reading(used))["grade"], expected)
+            row = reading(used, "monthly", observed_ts=NOW - 7 * HOUR,
+                          reset_ts=NOW + 20 * DAY, window_minutes=43200)
+            self.assertEqual(self.grade(row)["grade"], expected)
+        self.assertEqual(self.grade(reading(10, "monthly", observed_ts=NOW - 6 * HOUR))["grade"],
+                         "GREEN")
+
     def test_missing_and_unmetered(self):
         result = self.grade()
         self.assertEqual(result["grade"], "UNKNOWN")

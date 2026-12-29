@@ -15,6 +15,8 @@
   "pools": {
     "example": {
       "unmetered": false,
+      "max_age": null,
+      "required_windows": [],
       "never_expiring": false,
       "expiring_max_pct": 98,
       "vetoed_by": null,
@@ -28,6 +30,8 @@
 - `timezone` is an IANA name. The default is `UTC`.
 - `quiet_hours` is `null`, or a start hour and an end hour from 0 to 24. The default is `null`. A start that is later than the end goes across midnight. A full day is not valid. An equal start and end is not valid. Use `null` for no quiet hours.
 - A percentage above `red` is `RED`. A percentage from `amber` to `red` is `AMBER`.
+- A pool's `max_age` is `null` by default or a finite number of seconds of 0 or more. Apply the lower of the pool and caller limits. If only one limit is set, use it.
+- `required_windows` defaults to `[]`. Each entry must be a distinct permitted bucket name from `Orca usage`. Compare the full normalized window names exactly.
 - A pool without `expiring_max_pct` gets the value of `expiring.max_pct`.
 
 ## Grade function
@@ -48,6 +52,8 @@ grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict
 | `expiring` | `true` or `false` |
 | `windows` | One object for each window |
 | `reason` | Short text for a person |
+
+If a metered pool lacks a required window after joining readings or any window base exceeds the pool age limit, the grade is `UNKNOWN` unless it is already `RED`. Neither case permits overflow.
 
 An unmetered pool has the grade `GREEN`, the penalty 0 and no windows.
 
@@ -81,6 +87,8 @@ If a reset passed and no known reading is from the current cycle, the window is 
 - The base also gives `window_minutes`. Compare the readings of the same type (with a reset, or without a reset) that have the same time as the base. If they have different numbers, the usage of the window is unknown. If the base has `null`, it can take the number only from a reading with the same reset.
 - A reading without a reset can increase the percentage. It never decreases it, and it never removes the reset. Ignore it if it is more than 60 seconds older than the base.
 - If no reading has a reset, use the newest reading and the same 60-second rule.
+
+After joining, if `window_minutes` is `null` and the last part of the name is `session` or `<number>h`, use five hours or the stated number of hours respectively for the penalty and pace. Report this length in `windows`.
 
 If a window has no active time in its full length, do not apply the pace and expiring rules.
 
@@ -179,17 +187,17 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 - `primary` is `null` if no route is available. `alternatives` has a maximum of two routes. A score of zero has no sign.
 - `reason` of a selected route is the reason of its pool grade.
 - `rejected` has the routes of the cell that are not available, in the order of the cell.
-- `warnings` has one text for each excluded vendor that has no route in the policy. The vendor names set the order. A wrong name must not stay hidden.
+- `warnings` has one text for each excluded vendor that has no route in the policy. Sort the original names in ascending Unicode order before ignoring case for matching and removing duplicates. A wrong name must not stay hidden.
 
 ### Steps
 
 1. **Cell.** Take the cell of the domain. If the tier has no such cell, take `*`. If neither exists, no route is available.
-2. **Pool grade.** Use `grade_pool`. If `max_age` is set and the `observed_ts` of a window is older, the pool is `UNKNOWN`. A pool that is `RED` stays `RED`.
+2. **Pool grade.** Use `grade_pool`. If a required window is missing or the age from a window's `observed_ts` exceeds either `max_age` limit, the pool is `UNKNOWN`. A pool that is `RED` stays `RED`.
 3. **Rejection.** Use the first reason that applies:
    - `excluded_vendor`
    - `vetoed_by_<pool>`: the pool in `vetoed_by` is `RED`. Only the grade of that one pool counts. This reason also applies when the caller permits overflow.
    - `overflow_not_permitted`: the pool is `RED` and has `overflow`, but the caller does not permit it.
-   - `pool_UNKNOWN` for a `RED` pool with permitted overflow, if one of its windows has unknown usage or is older than `max_age`. Paid usage needs a full and new reading.
+   - `pool_UNKNOWN` for a `RED` pool with permitted overflow, if a required window is missing or any window has unknown usage or exceeds either age limit. Paid usage needs a full and new reading.
    - `pool_RED` or `pool_UNKNOWN`
 4. **Rank.** If the pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies, and round the result to six decimals. An item applies before its `until` time, and in its `hours` if it has them. A range does not include its end. The time zone `UTC` works without time zone data on the system.
 5. **Score.** Add these values and round the result to two decimals:
@@ -237,7 +245,7 @@ Both functions return `{"readings": [], "problems": []}`. A problem is `{"pool":
 
 `orca account list` returns stored readings and has no option to refresh them. Thus the second run helps only if Orca refreshed the usage in this time.
 
-The caller of `select_route` takes `now` after `read_usage` returns. If Orca gives `null` for one window of a pool, the other windows alone set the grade.
+The caller of `select_route` takes `now` after `read_usage` returns. If Orca gives `null` for an optional window of a pool, the other windows alone set the grade.
 
 ## Command
 
