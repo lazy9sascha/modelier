@@ -72,6 +72,8 @@ modelier route --policy policy.json --tier standard --domain coding \
 
 Orca output contains account emails and IDs. `usage_orca.py` copies only the fields above. It never writes the raw output to a file, a log or an error message.
 
+If the newest reading of a window is missing, too old or not a valid number, `usage_orca.py` asks Orca for a new reading one time. If the new reading is also bad, the output tells the caller which pool has no valid new reading. The caller does not ask again in the same run. `grade.py` does no input or output, so it never asks for a reading.
+
 ## Policy file
 
 The format is JSON, because Python 3.9 has no TOML reader. These fields replace constants in the code:
