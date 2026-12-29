@@ -1,5 +1,7 @@
 # modelier
 
+[한국어](README.ko.md)
+
 The right model for the task, from the quota you have left.
 
 ## What it does

@@ -124,7 +124,10 @@ def _read_file(source) -> list:
         elif sys.stdin is None:
             raise _InputError("--usage: standard input is not open")
         else:
-            content = sys.stdin.buffer.read()
+            try:
+                content = sys.stdin.buffer.read()
+            except (AttributeError, ValueError):
+                raise _InputError("--usage: standard input is not open") from None
     except (OSError, ValueError) as error:
         reason = getattr(error, "strerror", None) or "the path is not valid"
         raise _InputError(f"--usage: cannot read the source: {reason}") from None

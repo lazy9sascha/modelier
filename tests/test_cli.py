@@ -259,6 +259,23 @@ class UsageFileTests(CommandCase):
         with mock.patch.object(sys, "stdin", None):
             self.assert_error(self.route("--usage", "-"), "--usage")
 
+    def assert_stdin_not_open(self, stdin):
+        with mock.patch.object(sys, "stdin", stdin):
+            self.assertEqual(self.route("--usage", "-"),
+                             (2, "", "modelier: error: --usage: standard input is not open\n"))
+
+    def test_standard_input_without_a_buffer(self):
+        detached = io.TextIOWrapper(io.BytesIO())
+        detached.detach()
+        for stdin in (io.StringIO(""), detached):
+            with self.subTest(stdin=type(stdin).__name__):
+                self.assert_stdin_not_open(stdin)
+
+    def test_closed_standard_input(self):
+        stream = io.TextIOWrapper(io.BytesIO())
+        stream.close()
+        self.assert_stdin_not_open(stream)
+
     def test_current_time_without_now(self):
         usage = self.file(BOTH)
         with mock.patch.object(cli.time, "time", return_value=NOW):
