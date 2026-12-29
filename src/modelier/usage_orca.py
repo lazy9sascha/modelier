@@ -71,7 +71,7 @@ def parse_usage(data) -> dict:
     result = data.get("result") if isinstance(data, dict) else None
     limits = result.get("rateLimits") if isinstance(result, dict) else None
     if not isinstance(limits, dict):
-        raise ValueError("Orca output has no rateLimits object")
+        raise ValueError("Orca output has no rateLimits object") from None
 
     readings = []
     problems = {}  # Ordered set of (pool, reason).
@@ -102,6 +102,8 @@ def parse_usage(data) -> dict:
                 problems[pool, "bad_value"] = None
             windows = [(pool, name, entry[name]) for name in _WINDOWS
                        if entry.get(name) is not None]
+            if not windows:
+                problems[pool, "missing"] = None
 
         updated = _positive(entry.get("updatedAt"))
         observed = updated and updated / 1000 or None
@@ -167,10 +169,13 @@ def _select(usage, pools, max_age, now):
 
 def read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.sleep) -> dict:
     """Read the requested pools from Orca, with one more attempt for a bad result."""
-    items = None if isinstance(pools, str) or not hasattr(pools, "__iter__") else list(pools)
-    if items is None or not all(isinstance(pool, str) for pool in items):
-        raise ValueError("pools must be a collection of strings")
-    names = sorted(set(items))
+    if (not isinstance(pools, (list, tuple, set))
+            or not all(isinstance(pool, str) for pool in pools)):
+        raise ValueError("pools must be a list, a tuple or a set of strings")
+    if max_age is not None and (isinstance(max_age, bool) or not isinstance(max_age, (int, float))
+                                or not 0 <= max_age < float("inf")):
+        raise ValueError("max_age must be None or a finite number of 0 or more")
+    names = sorted(set(pools))
 
     result = None
     for attempt in range(2):

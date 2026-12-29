@@ -76,6 +76,17 @@ class ParseTests(unittest.TestCase):
                 self.assertIsNone(caught.exception.__context__)
         self.assertEqual(parse_usage(output()), {"readings": [], "problems": []})
 
+    def test_invalid_top_level_hides_the_context_of_the_caller(self):
+        with self.assertRaises(ValueError) as caught:
+            try:
+                raise KeyError("private")
+            except KeyError:
+                parse_usage(None)
+        error = caught.exception
+        self.assertTrue(error.__suppress_context__)
+        self.assertNotIn("KeyError", "".join(
+            traceback.format_exception(type(error), error, error.__traceback__)))
+
     def test_values_that_are_not_providers(self):
         names = (None, True, 7, [], {}, "", "a b", "chef@example.test", "caf\u00e9",
                  "bistro\n", "x" * 65)
@@ -89,7 +100,15 @@ class ParseTests(unittest.TestCase):
                          yearly=window())
         self.assertEqual(self.names(entry),
                          [("bistro", "5h"), ("bistro", "weekly"), ("bistro", "monthly")])
-        self.assertEqual(parse_usage(output(provider())), {"readings": [], "problems": []})
+
+    def test_ok_without_a_window_is_missing(self):
+        missing = problem("bistro", "missing")
+        for fields in ({}, {"buckets": None}, {"buckets": []}, {"updatedAt": None}):
+            with self.subTest(fields=fields):
+                self.assertEqual(parse_usage(output(provider(**fields))),
+                                 {"readings": [], "problems": [missing]})
+        self.assertEqual(parse_usage(output(provider(buckets=7)))["problems"],
+                         [problem("bistro", "bad_value"), missing])
 
     def test_session_names(self):
         cases = [(300, "5h"), ("300", "5h"), (60, "1h"), (1380, "23h"), (1440, "session"),
@@ -348,10 +367,11 @@ class ReadTests(unittest.TestCase):
 
     def test_pools_argument(self):
         data = output(provider(weekly=window()))
-        for pools in (("bistro",), {"bistro"}, iter(["bistro"]), ["bistro", "bistro"]):
+        for pools in (("bistro",), {"bistro"}, ["bistro", "bistro"]):
             self.assertEqual(len(self.read(pools, data)["readings"]), 1)
         self.assertEqual(self.read([], data), {"readings": [], "problems": []})
-        for pools in ("bistro", b"bistro", None, 7, ["bistro", None], [["bistro"]]):
+        for pools in ("bistro", "", b"bistro", b"", bytearray(), None, 7, {}, {"bistro": 1},
+                      frozenset(["bistro"]), iter(["bistro"]), ["bistro", None], [["bistro"]]):
             with self.subTest(pools=pools):
                 with self.assertRaises(ValueError):
                     self.read(pools, data)
@@ -363,6 +383,24 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(result["problems"], [problem("corner_shop", "unavailable"),
                                               problem("corner_shop_tea", "unavailable")])
         self.assert_runs(1)
+
+    def test_max_age_argument(self):
+        data = output(provider(weekly=window()))
+        for max_age in (True, False, -1, -0.5, float("nan"), float("inf"), float("-inf"),
+                        "1800", "", b"1", [], {}):
+            with self.subTest(max_age=max_age):
+                with self.assertRaises(ValueError):
+                    self.read(["bistro"], data, max_age=max_age)
+                self.assertEqual(self.calls, [])
+        for max_age in (None, 60, 60.5, 10 ** 400):
+            self.assertEqual(self.read(["bistro"], data, max_age=max_age)["problems"], [])
+        self.assertEqual(self.read(["bistro"], data, now=NOW - 60, max_age=0)["problems"], [])
+
+    def test_unavailable_prefix_does_not_hide_a_provider_without_a_window(self):
+        data = output(provider(status="error"), provider("bistro-go"))
+        self.assertEqual(self.read(["bistro_go"], data, data)["problems"],
+                         [problem("bistro_go", "missing")])
+        self.assert_runs(2)
 
     def test_unavailable_prefix_needs_the_separator(self):
         data = output(provider(status="error"))
