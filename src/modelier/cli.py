@@ -11,7 +11,7 @@ from datetime import datetime
 
 from .policy import DOMAINS, TIERS, PolicyError, _time, load_policy
 from .route import _cell, select_route
-from .usage_orca import read_usage
+from .usage_orca import _NAME, _permitted, read_usage
 
 
 _ORCA = "orca"
@@ -145,12 +145,19 @@ def _read_file(source) -> list:
     for index, reading in enumerate(readings):
         if not isinstance(reading, dict):
             raise _InputError(f"--usage: readings[{index}] must be an object")
+        if not _permitted(_NAME, reading.get("window")):  # its text goes into the output
+            raise _InputError(f"--usage: readings[{index}].window must have 1 to 64 ASCII letters, "
+                              "digits, spaces, - or _, and not only spaces")
     return readings
 
 
 def _lines(result):
     """Yield the text output, with one line for each item."""
-    selected = [("primary", result["primary"])] if result["primary"] else []
+    if result["primary"]:
+        selected = [("primary", result["primary"])]
+    else:
+        selected = []
+        yield "no route is available"
     selected += [("alternative", route) for route in result["alternatives"]]
     for label, route in selected:
         effort = f", effort {route['effort']}" if route["effort"] else ""

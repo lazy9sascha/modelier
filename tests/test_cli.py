@@ -305,6 +305,19 @@ class UsageFileTests(CommandCase):
                     self.assertEqual((code, err), (0, ""))
                     self.assertNotIn(MARKER, out)
 
+    def test_window_is_a_permitted_name(self):
+        for window in ("weekly", "5h", "Deep_red-7 day", "a" * 64):
+            with self.subTest(window):
+                self.result([reading("bistro", 14, window)])
+        for window in (None, 7, True, [MARKER], {MARKER: 1}, "", "  ", "a" * 65, MARKER + "\n",
+                       MARKER + "@example.com", MARKER + "\u00e9"):
+            for pool in ("bistro", "market", "attic", None):  # also a pool that the cell does not use
+                with self.subTest(window, pool=pool):
+                    self.assert_error(self.with_file(BOTH + [reading(pool, 14, window)]),
+                                      "readings[2].window")
+        self.assert_error(self.with_file([{"pool": "bistro", "used_pct": MARKER}]),
+                          "readings[0].window")
+
 
 class OutputTests(CommandCase):
     def test_text_has_one_line_for_each_item(self):
@@ -324,7 +337,8 @@ class OutputTests(CommandCase):
     def test_no_route(self):
         code, out, err = self.with_file([], "--exclude-vendor", "garden")
         self.assertEqual((code, err), (3, ""))
-        self.assertEqual([line.split(":")[0] for line in out.splitlines()], ["rejected"] * 3)
+        self.assertEqual([line.split(":")[0] for line in out.splitlines()],
+                         ["no route is available"] + ["rejected"] * 3)
         result = self.result([], "--exclude-vendor", "garden", code=3)
         self.assertEqual((result["primary"], result["alternatives"]), (None, []))
         self.assertEqual(set(result), set(self.result(BOTH)))
@@ -333,6 +347,8 @@ class OutputTests(CommandCase):
         policy = self.policy(lambda data: data["cells"].pop("fast"))
         result = self.result([], tier="fast", policy=policy, code=3)
         self.assertEqual((result["primary"], result["rejected"]), (None, []))
+        code, out, err = self.with_file([], tier="fast", policy=policy)
+        self.assertEqual((code, out, err), (3, "no route is available\n", ""))
 
     def test_names_cannot_break_the_text(self):
         def change(data):
