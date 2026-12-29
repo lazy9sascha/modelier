@@ -66,6 +66,25 @@ def _bucket_target(pool, bucket):
     return (pool, name.lower()) if _permitted(_NAME, name) else None
 
 
+def _bad_bucket_pools(entries):
+    """Return the pools that a bucket without a known pool can belong to."""
+    targets = {}  # All values of a provider count together.
+    readable = set()
+    for pool, entry in entries:
+        buckets = entry.get("buckets")
+        if isinstance(buckets, list) and buckets:
+            targets.setdefault(pool, []).extend(_bucket_target(pool, b) for b in buckets)
+            if entry.get("status") == "ok":
+                readable.add(pool)
+
+    bad = set()
+    for pool in readable:
+        names = {target and target[0] for target in targets[pool]}
+        if None in names or (pool in names and len(names) > 1):
+            bad |= names - {None} | {pool}
+    return bad
+
+
 def parse_usage(data) -> dict:
     """Convert the decoded output of `orca account list --json`."""
     result = data.get("result") if isinstance(data, dict) else None
@@ -73,37 +92,29 @@ def parse_usage(data) -> dict:
     if not isinstance(limits, dict):
         raise ValueError("Orca output has no rateLimits object") from None
 
+    entries = [(_pool_id(entry["provider"]), entry) for entry in limits.values()
+               if isinstance(entry, dict) and _permitted(_ID, entry.get("provider"))]
     readings = []
-    problems = {}  # Ordered set of (pool, reason).
-    withheld = set()  # Pools that must not have readings.
-    for entry in limits.values():
-        if not isinstance(entry, dict) or not _permitted(_ID, entry.get("provider")):
-            continue
-        pool = _pool_id(entry["provider"])
+    withheld = _bad_bucket_pools(entries)  # Pools that must not have readings.
+    problems = {(pool, "bad_value") for pool in withheld}
+    for pool, entry in entries:
         status = entry.get("status")
         if status != "ok":
-            problems[pool, "missing" if status == "fetching" else "unavailable"] = None
+            problems.add((pool, "missing" if status == "fetching" else "unavailable"))
             withheld.add(pool)
             continue
 
         buckets = entry.get("buckets")
         if isinstance(buckets, list) and buckets:
-            targets = [_bucket_target(pool, bucket) for bucket in buckets]
-            grouped = {target[0] != pool for target in targets if target}
-            if None in targets or len(grouped) > 1:
-                # A bucket without a known group can belong to any of these pools.
-                for name in [pool] + [target[0] for target in targets if target]:
-                    problems[name, "bad_value"] = None
-                    withheld.add(name)
-                continue
-            windows = [(*target, bucket) for target, bucket in zip(targets, buckets)]
+            targets = [(_bucket_target(pool, bucket), bucket) for bucket in buckets]
+            windows = [(*target, bucket) for target, bucket in targets if target]
         else:
             if buckets is not None and not isinstance(buckets, list):
-                problems[pool, "bad_value"] = None
+                problems.add((pool, "bad_value"))
             windows = [(pool, name, entry[name]) for name in _WINDOWS
                        if entry.get(name) is not None]
             if not windows:
-                problems[pool, "missing"] = None
+                problems.add((pool, "missing"))
 
         updated = _positive(entry.get("updatedAt"))
         observed = updated and updated / 1000 or None
@@ -111,11 +122,11 @@ def parse_usage(data) -> dict:
             reading, valid = _reading(target, name, window, observed)
             readings.append(reading)
             if not valid:
-                problems[target, "bad_value"] = None
+                problems.add((target, "bad_value"))
 
     return {
         "readings": [r for r in readings if r["pool"] not in withheld],
-        "problems": [{"pool": pool, "reason": reason} for pool, reason in problems],
+        "problems": [{"pool": pool, "reason": reason} for pool, reason in sorted(problems)],
     }
 
 
@@ -153,7 +164,7 @@ def _select(usage, pools, max_age, now):
             continue
         if observed > now and "bad_value" not in found:
             found.append("bad_value")
-        if max_age is not None and now - observed > max_age and "too_old" not in found:
+        if max_age is not None and round(now - observed, 3) > max_age and "too_old" not in found:
             found.append("too_old")
 
     present = {r["pool"] for r in readings}
@@ -176,12 +187,14 @@ def read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.slee
                                 or not 0 <= max_age < float("inf")):
         raise ValueError("max_age must be None or a finite number of 0 or more")
     names = sorted(set(pools))
+    run = _run if run is None else run
 
-    result = None
+    usage = result = None
     for attempt in range(2):
         if attempt:
             wait(_RETRY_DELAY)
-        usage = _fetch(run or _run)
+        latest = _fetch(run)
+        usage = usage if latest is None else latest
         if usage is not None:
             result = _select(usage, names, max_age, clock())
             if all(p["reason"] == "unavailable" for p in result["problems"]):
