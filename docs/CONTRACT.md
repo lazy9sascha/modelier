@@ -215,10 +215,10 @@ Both functions return `{"readings": [], "problems": []}`. A problem is `{"pool":
 - **Bad values.** If the percentage, the length, the reset or the time is not valid, `used_pct` is `null` and the pool has the problem `bad_value`. A `null` reset or length is valid, and a missing one is the same as `null`. The number rules of `Rules for readings` apply. A bad field is `null` in the reading.
 - **Bad windows.** A window that is not `null` and not an object gives one reading with `used_pct` of `null`, and `bad_value`. If `buckets` is not `null` and not a list, the provider pool has `bad_value`, and the function reads the three windows.
 - **Bad buckets.** The pool of a bucket is not known if the bucket is not an object or has no permitted name. It is also not known if some buckets of the provider have an ID with a group and a window, and this bucket does not. Then the provider pool and each bucket pool of the provider have `bad_value` and no readings. If not, the good windows could hide an empty one.
-- **Status.** If `status` is not `ok`, the pool has no readings and the problem `unavailable`. The status `fetching` gives the problem `missing`, because a second run can help.
+- **Status.** If `status` is not `ok`, the pool has no readings and the problem `unavailable`. The status `fetching` gives the problem `missing`, because a second run can help. A provider with the status `ok` and without a window also has the problem `missing`.
 - **Privacy.** The result contains only the fields of a normalized reading and the reasons in this section. Never copy an email, an account ID, a plan, an error text or a description. An exception must not contain a part of the output.
 
-`read_usage` runs the command and calls `parse_usage`. `pools` contains the pool IDs that the policy uses and that have quota. The result has only these pools. One string, or an item that is not a string, raises `ValueError`.
+`read_usage` runs the command and calls `parse_usage`. `pools` contains the pool IDs that the policy uses and that have quota. The result has only these pools. `pools` is a list, a tuple or a set of strings. Each other type raises `ValueError`.
 
 - The command is the value of `ORCA_CLI_COMMAND`. Use the value as one argument, because a path can have spaces. If it is not set or is empty, the command is `orca-ide` on Linux and `orca` on other systems. On Linux, `orca` can be a screen reader.
 - `run` gets the list of arguments and returns the standard output. The default runs the command without a shell and stops it after 20 seconds.
