@@ -11,5 +11,8 @@ requires-python = ">=3.9"
 license = { text = "MIT" }
 dependencies = []
 
+[project.scripts]
+modelier = "modelier.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
