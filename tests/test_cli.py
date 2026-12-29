@@ -276,6 +276,15 @@ class UsageFileTests(CommandCase):
             with self.subTest(source):
                 self.assert_error(self.route("--usage", source), "--usage: cannot read")
 
+    def test_nan_and_infinity_are_not_valid_json(self):
+        expected = (2, "", "modelier: error: --usage: is not valid JSON: "
+                          "NaN and Infinity are not permitted\n")
+        for token in ("NaN", "Infinity", "-Infinity"):
+            content = json.dumps(BOTH).replace("14", token, 1)
+            for arguments in ((), ("--json",)):
+                with self.subTest(token, arguments=arguments):
+                    self.assertEqual(self.with_file(content, *arguments), expected)
+
     def test_bad_file_does_not_show_its_content(self):
         cases = {
             "text": MARKER,

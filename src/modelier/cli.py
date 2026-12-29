@@ -128,9 +128,13 @@ def _read_file(source) -> list:
     except (OSError, ValueError) as error:
         reason = getattr(error, "strerror", None) or "the path is not valid"
         raise _InputError(f"--usage: cannot read the source: {reason}") from None
+
+    def constant(value):
+        raise _InputError("--usage: is not valid JSON: NaN and Infinity are not permitted") from None
+
     try:
         # float() has no digit limit, and grade.py changes each number to a float.
-        data = json.loads(content.decode("utf-8"), parse_int=float)
+        data = json.loads(content.decode("utf-8"), parse_int=float, parse_constant=constant)
     except UnicodeDecodeError:
         raise _InputError("--usage: is not valid UTF-8") from None
     except json.JSONDecodeError as error:  # its message can contain a character of the file
