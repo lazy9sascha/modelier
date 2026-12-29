@@ -251,10 +251,10 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 | `--now <time>` | The clock for tests, in the form of `until` in a policy. It is not valid with `--usage orca`. |
 | `--json` | One JSON object. Without it, the output is text for a person. |
 
-- A usage file is a JSON list of normalized readings, or an object with this list in `readings`. An item that is not an object is an error.
+- A usage file is a JSON list of normalized readings, or an object with this list in `readings`. An item that is not an object is an error. Each `window` must be a permitted bucket name from `Orca usage`, because its text goes into the output. A missing or different `window` is an error. These rules apply to all readings in the file.
 - With `--usage orca`, the command reads the pools of the routes in the cell and the pools in their `vetoed_by`. It does not read unmetered pools. It takes `now` after the read.
 - The JSON output is the result of `select_route` with one more field, `usage_problems`. This field has the problems of `read_usage`, or an empty list.
-- The text output has one line for each selected route, each rejected route, each warning and each usage problem.
+- The text output has one line for each selected route, each rejected route, each warning and each usage problem. With exit 3, it also has the line `no route is available`.
 - Exit 0: a route is available. Exit 3: no route is available. Exit 2: an option, the policy or the usage file is not valid.
 - With exit 3, the output has the same form, and `primary` is `null`.
 - An error goes to the standard error stream as one line, without a traceback. It names the option or the field. It never contains a value from the usage data.
