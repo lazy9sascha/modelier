@@ -63,7 +63,7 @@ The order of the input never changes the result. If the evidence is not sufficie
 - `used_pct` is a number of 0 or more. A value above 100 is valid and is `RED`. Each other value is unknown usage.
 - `reset_ts` is `null` or a positive epoch time up to 253402214400. Each other value, also 0 and `false`, makes the usage unknown.
 - `window_minutes` is `null` or a number above 0 and up to 527040 (366 days). Each other value makes the usage unknown.
-- If the window name gives a length and `window_minutes` is a different number, the usage is unknown. The next rule tells which names give a length.
+- If the window name gives a length and `window_minutes` is a different number, the usage is unknown. The last rule of this step tells which names give a length. The name `session` is an exception: its length of 5 hours is only a default, and `window_minutes` can have a different number.
 - For a known length of 7 days or less, `reset_ts` can be a maximum of that length plus 300 seconds after `observed_ts`. If it is later, the usage is unknown. The length comes from `window_minutes` or from the window name. Longer windows do not have this rule, because a month can have 31 days.
 - A reading without `reset_ts` that is older than its window has unknown usage. If `window_minutes` is `null`, the last part of the window name gives the length: `weekly` is 7 days, `session` is 5 hours, and `<number>h` is that number of hours. A number of hours that is 0 or above 8784 does not count. Each other window counts as 31 days for this rule.
 
