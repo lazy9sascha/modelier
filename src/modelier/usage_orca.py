@@ -87,25 +87,38 @@ def _bad_bucket_pools(entries):
 
 def parse_usage(data) -> dict:
     """Convert the decoded output of `orca account list --json`."""
+    return _parse_usage(data, None)
+
+
+def _parse_usage(data, requested):
     result = data.get("result") if isinstance(data, dict) else None
     limits = result.get("rateLimits") if isinstance(result, dict) else None
     if not isinstance(limits, dict):
         raise ValueError("Orca output has no rateLimits object") from None
 
-    entries = [(_pool_id(entry["provider"]), entry) for entry in limits.values()
-               if isinstance(entry, dict) and _permitted(_ID, entry.get("provider"))]
+    entries = []
+    providers = set()
+    for entry in limits.values():
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("provider")
+        pool = _pool_id(name) if _permitted(_ID, name) else None
+        if any(entry.get(key) is not None for key in (*_WINDOWS, "buckets")):
+            providers.add(pool)  # None means the usage could belong to any provider.
+        if pool is not None:
+            entries.append((pool, entry))
+
     readings = []
     blocked = _bad_bucket_pools(entries)
-    seen = blocked.copy()
     problems = {(pool, "bad_value") for pool in blocked}
+    known = set()
     for pool, entry in entries:
+        known.add(pool)
         buckets = entry.get("buckets")
-        if buckets is not None or any(entry.get(name) is not None for name in _WINDOWS):
-            seen.add(pool)
         targets = []
         if isinstance(buckets, list):
             targets = [(_bucket_target(pool, bucket), bucket) for bucket in buckets]
-            seen.update(target[0] for target, _ in targets if target)
+            known.update(target[0] for target, _ in targets if target)
 
         status = entry.get("status")
         if status != "ok":
@@ -132,9 +145,13 @@ def parse_usage(data) -> dict:
                 problems.add((target, "bad_value"))
 
     readings = [r for r in readings if r["pool"] not in blocked]
+    missing = (known if requested is None else set(requested)) - {r["pool"] for r in readings}
+    if None not in providers:
+        prefixes = tuple(provider + "_" for provider in providers)
+        missing = {pool for pool in missing if pool in providers or pool.startswith(prefixes)}
     return {
         "readings": readings,
-        "withheld": sorted(seen - {r["pool"] for r in readings}),
+        "withheld": sorted(missing),
         "problems": [{"pool": pool, "reason": reason} for pool, reason in sorted(problems)],
     }
 
@@ -145,12 +162,12 @@ def _run(arguments):
                           stderr=subprocess.DEVNULL, timeout=_TIMEOUT, check=True).stdout
 
 
-def _fetch(run):
+def _fetch(run, pools):
     """Return the parsed output, or None if the command or its output fails."""
     default = "orca-ide" if sys.platform.startswith("linux") else "orca"
     command = os.environ.get("ORCA_CLI_COMMAND") or default
     try:
-        return parse_usage(json.loads(run([command, "account", "list", "--json"])))
+        return _parse_usage(json.loads(run([command, "account", "list", "--json"])), pools)
     except Exception:  # A decoder error holds the raw output; it must not leave here.
         return None
 
@@ -203,7 +220,7 @@ def read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.slee
     for attempt in range(2):
         if attempt:
             wait(_RETRY_DELAY)
-        latest = _fetch(run)
+        latest = _fetch(run, names)
         usage = usage if latest is None else latest
         if usage is not None:
             result = _select(usage, names, max_age, clock())
@@ -214,5 +231,5 @@ def read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.slee
     if result is None:
         return {"readings": [], "withheld": [],
                 "problems": [{"pool": pool, "reason": "command_failed"} for pool in names]}
-    result["withheld"] = sorted(seen.intersection(names) - {r["pool"] for r in result["readings"]})
+    result["withheld"] = sorted(seen - {r["pool"] for r in result["readings"]})
     return result

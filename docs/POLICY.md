@@ -86,7 +86,9 @@ For a subscription that shows its usage only on a web page, you can permit this 
 
 If the input has no reading for this pool and the source withheld no usage data, the pool stays `UNKNOWN` with the reason `no reading, blind`. A source failure such as `command_failed` does not block this choice. Any reading for this pool disables the exception, even if the reading is old or its usage is invalid or unknown.
 
-Orca can discard usage data when a bucket is malformed or a provider reports conflicting statuses. Modelier blocks blind selection if either attempt supplied usage data for the pool but the final result has no reading. A provider error without usage data still permits blind selection. Python callers must pass the reader’s `withheld` list to `select_route` along with the readings. The command does this automatically.
+With Orca, blind selection requires a provider that supplied no usage data on either attempt. Any non-null window or `buckets` value counts, even an empty list or malformed data with status `error` or `fetching`. Data from `bistro` blocks blind selection for `bistro` and every pool starting with `bistro_`, including `bistro_tea` when only the coffee bucket has a reading. A status alone, an absent provider or data from an unrelated provider still permits blind selection.
+
+If an entry has usage data and a missing or invalid provider name, Modelier blocks blind selection for all requested pools. Pools with final readings use the usual grading rules. Python callers should use `read_usage` with all requested pool IDs and pass its `withheld` list to `select_route` along with the readings. The command does this automatically.
 
 For example, if the only reading has a missing or future `observed_ts`, Modelier ignores it when grading usage. The pool stays `UNKNOWN` with the reason `no reading`. Routes that use it as a main or extra pool are unavailable.
 

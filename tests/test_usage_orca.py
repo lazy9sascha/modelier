@@ -10,6 +10,8 @@ from unittest import mock
 
 from modelier import usage_orca
 from modelier.grade import grade_pool
+from modelier.policy import parse_policy
+from modelier.route import select_route
 from modelier.usage_orca import parse_usage, read_usage
 
 
@@ -546,6 +548,58 @@ class ReadTests(unittest.TestCase):
         data = output(provider(session=window(None), weekly=window(), updatedAt=MS))
         self.assertEqual(self.read(["bistro"], data, data)["problems"],
                          [problem("bistro", "bad_value"), problem("bistro", "too_old")])
+
+    def test_blind_main_and_extra_require_a_provider_without_data(self):
+        empty = output()
+        data = output(provider(buckets=[window(100, id="coffee-weekly")]))
+        cases = [
+            (data, empty, True),
+            (empty, data, True),
+            (data, data, True),
+            (output(provider(status="error", weekly=window(100))), empty, True),
+            (empty, output(provider(status="fetching", monthly=window(100))), True),
+            (empty, output({"weekly": window(100)}), True),
+            (output(provider("bad name", buckets=[])), empty, True),
+            (output(provider("bist", weekly=window(100))), empty, False),
+            (output(provider(status="error")), empty, False),
+            (empty, output(provider(status="fetching")), False),
+            (empty, empty, False),
+        ]
+        for buckets in ("bad", 7, [], [{"usedPercent": 100}]):
+            malformed = output(provider(buckets=buckets))
+            cases.append((malformed, malformed, True))
+
+        for pool in ("bistro", "bistro_tea"):
+            for extra in (False, True):
+                policy = parse_policy({
+                    "schema": 1,
+                    "settings": {"pools": {pool: {"blind": True}, "local": {"unmetered": True}}},
+                    "routes": {"brew": {"agent": "brew-cli", "model": "leaf", "vendor": "garden",
+                                        "pool": "local" if extra else pool,
+                                        "extra_pools": [pool] if extra else []}},
+                    "cells": {"fast": {"*": [{"route": "brew", "rank": 1}]}},
+                })
+                for first, second, blocked in cases:
+                    with self.subTest(pool=pool, extra=extra, first=first, second=second):
+                        usage = self.read([pool], first, second)
+                        self.assertEqual(usage["withheld"], [pool] if blocked else [])
+                        result = select_route(policy, "fast", "coding", usage["readings"], NOW,
+                                              withheld=usage["withheld"])
+                        if blocked:
+                            self.assertIsNone(result["primary"])
+                            reason = f"limited_by_{pool}" if extra else "pool_UNKNOWN"
+                            self.assertEqual(result["rejected"][0]["reason"], reason)
+                        else:
+                            self.assertTrue(result["primary"]["blind"])
+
+    def test_withheld_excludes_final_readings_and_unrelated_names(self):
+        pools = ["bistro", "bistro_tea", "bistro_tea_hot", "bistrot"]
+        data = output(provider(buckets=[window(100, id="tea-weekly")]))
+        result = self.read(pools, data, data)
+        self.assertEqual(result["withheld"], ["bistro", "bistro_tea_hot"])
+        result = self.read(pools, output({"buckets": "bad"}), data)
+        self.assertEqual(result["withheld"], ["bistro", "bistro_tea_hot", "bistrot"])
+        self.assertEqual([r["pool"] for r in result["readings"]], ["bistro_tea"])
 
     def test_withheld_across_attempts_and_requested_pools(self):
         first = output(provider(buckets="bad"), provider("tea", status="error", weekly=window()),
