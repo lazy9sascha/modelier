@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime
 from typing import NamedTuple, Optional
 from zoneinfo import ZoneInfo
@@ -28,7 +29,10 @@ _BONUS_DAYS = 2.0
 
 
 def _number(value):
-    if isinstance(value, bool):
+    if isinstance(value, str):
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
+            return None
+    elif isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
         number = float(value)
@@ -101,8 +105,6 @@ class _Reading(NamedTuple):
 
 
 def _positive(value):
-    if not isinstance(value, (int, float)):
-        return None
     return _number(value) or None
 
 

@@ -419,3 +419,31 @@ class GradeTests(unittest.TestCase):
                 self.assertEqual(self.grade(reading(5, name, observed_ts=cutoff))["grade"], "GREEN")
                 older = reading(5, name, observed_ts=cutoff - 1)
                 self.assertEqual(self.grade(older)["grade"], "UNKNOWN")
+
+    def test_decimal_strings_match_numbers_in_all_reading_fields(self):
+        row = reading(42.5, observed_ts=NOW - 0.25, reset_ts=NOW + HOUR + 0.5,
+                      window_minutes=300.5)
+        for field in ("used_pct", "observed_ts", "reset_ts", "window_minutes"):
+            with self.subTest(field=field):
+                text = "0" * 10000 + str(row[field])
+                self.assertEqual(self.grade({**row, field: text}), self.grade(row))
+                for zero in ("0", "00.00"):
+                    self.assertEqual(self.grade({**row, field: zero}), self.grade({**row, field: 0}))
+
+    def test_invalid_number_forms_in_all_reading_fields(self):
+        row = reading(5, reset_ts=NOW + DAY, window_minutes=10080)
+        invalid = (b"42", True, "42_5", "nan", "inf", " 42", "42 ", "42\n", "+42",
+                   "-0", "4e2", "4E2", "", ".5", "5.", "4.2.5", "４２", "9" * 10000)
+        for field in ("used_pct", "observed_ts", "reset_ts", "window_minutes"):
+            expected = self.grade({**row, field: False})
+            for value in invalid:
+                with self.subTest(field=field, value=str(value)[:12]):
+                    self.assertEqual(self.grade({**row, field: value}), expected)
+
+    def test_string_observation_time_does_not_hide_new_exhausted_reading(self):
+        older = reading(5, observed_ts=NOW - 120)
+        newer = reading(100, observed_ts=str(NOW))
+        result = self.check_orders(older, newer)
+        self.assertEqual(result["grade"], "RED")
+        self.assertEqual(result["used_pct"], 100)
+        self.assertEqual(result["windows"]["weekly"]["observed_ts"], NOW)
