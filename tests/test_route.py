@@ -10,6 +10,7 @@ from unittest import mock
 from zoneinfo import ZoneInfoNotFoundError
 
 from modelier import route as route_module
+from modelier.grade import grade_pool
 from modelier.policy import DOMAINS, TIERS, load_policy, parse_policy
 from modelier.route import select_route
 
@@ -69,6 +70,34 @@ class RouteCase(unittest.TestCase):
     def assert_rejected(self, result, *expected):
         self.assertEqual([(item["route"], item["reason"]) for item in result["rejected"]],
                          list(expected))
+
+
+class AmountTests(RouteCase):
+    def test_monthly_request_count_and_invoice_budget(self):
+        for pool, settings, amounts, expected in [
+            ("lumen", {}, {"used": 120, "limit": 300}, ("GREEN", 16.0, "monthly 40%")),
+            ("invoice", {"limits": {"monthly": 30}}, {"used": 21}, ("AMBER", 125.5, "monthly 70%")),
+        ]:
+            with self.subTest(pool=pool):
+                policy = build((pool, 10), pools={pool: settings})
+                row = {"pool": pool, "window": "monthly", "observed_ts": NOW,
+                       "reset_ts": NOW + 15 * DAY, "window_minutes": 43200, **amounts}
+                result = self.select(policy, row)
+                primary = result["primary"]
+                self.assertEqual((primary["grade"], primary["score"], primary["reason"]), expected)
+                self.assertEqual(result["rejected"], [])
+
+    def test_daily_request_limit_reached(self):
+        policy = build(("mint", 10))
+        row = {"pool": "mint", "window": "24h", "used": 50, "limit": 50,
+               "observed_ts": NOW, "reset_ts": NOW + 6 * HOUR, "window_minutes": 1440}
+        grade = grade_pool("mint", [row], policy["settings"], NOW)
+        self.assertEqual((grade["grade"], grade["penalty"], grade["reason"]),
+                         ("RED", 21.25, "24h 100%"))
+        self.assertEqual(grade["windows"]["24h"]["window_minutes"], 1440)
+        result = self.select(policy, row)
+        self.assertIsNone(result["primary"])
+        self.assertEqual(result["rejected"][0]["reason"], "pool_RED")
 
 
 class ResultTests(RouteCase):

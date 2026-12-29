@@ -33,6 +33,30 @@ class GradeTests(unittest.TestCase):
     def grade(self, *rows, now=NOW):
         return grade_pool("paint", list(rows), self.settings, now)
 
+    def test_amount_and_limit(self):
+        row = {"pool": "paint", "window": "weekly", "observed_ts": NOW, "used": "4.25"}
+        self.assertEqual(self.grade(row)["grade"], "UNKNOWN")
+        self.pool["limits"] = {"weekly": 5, "team-weekly": 10}
+        self.assertEqual(self.grade(row), self.grade(reading(85)))
+        self.assertEqual(self.grade(dict(row, limit=10)), self.grade(reading(85)))
+        over = self.grade(dict(row, limit="4.0"))
+        self.assertEqual((over["grade"], over["used_pct"]), ("RED", 106.25))
+        self.assertEqual(self.grade(dict(row, used=0)), self.grade(reading(0)))
+        self.assertEqual(self.grade(dict(row, window="other-weekly"))["grade"], "UNKNOWN")
+        self.assertEqual(self.grade(dict(row, used=0.51, limit=0.6)), self.grade(reading(85)))
+
+    def test_invalid_amount_or_limit(self):
+        self.pool["limits"] = {"weekly": 10}
+        row = {"pool": "paint", "window": "weekly", "observed_ts": NOW, "used": 1}
+        for bad in (None, True, -1, "1e2", " 1", "1" * 16, b"1", float("nan"), float("inf")):
+            for field in ("used", "limit"):
+                with self.subTest(field=field, bad=bad):
+                    self.assertEqual(self.grade({**row, field: bad})["grade"], "UNKNOWN")
+        for fields in ({"limit": 0}, {"limit": "0"}, {"used_pct": None}, {"used_pct": 10}):
+            self.assertEqual(self.grade({**row, **fields})["grade"], "UNKNOWN")
+        self.assertEqual(self.grade(reading(10, limit=None))["grade"], "UNKNOWN")
+        self.assertEqual(self.grade(reading(10), dict(row, limit=0)), self.grade(reading(10)))
+
     def test_named_lengths_apply_to_penalty_and_pace(self):
         for name, hours in [("session", 5), ("team-session", 5), ("4h", 4),
                             ("team-168h", 168), ("720h", 720)]:

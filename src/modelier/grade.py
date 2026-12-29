@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from datetime import datetime, timezone
+from fractions import Fraction
 from typing import NamedTuple, Optional
 from zoneinfo import ZoneInfo
 
@@ -128,13 +129,33 @@ def _hour_minutes(suffix):
     return None
 
 
-def _check(row, now):
+def _used_percentage(row, limits):
+    if "used_pct" in row:
+        if "used" in row or "limit" in row:
+            return None
+        return _number(row["used_pct"])
+
+    used = _number(row.get("used"))
+    configured = limits.get(row["window"])
+    limit = _positive(row.get("limit", configured))
+    if used is None or limit is None:
+        return None
+    if configured is not None:
+        limit = min(limit, configured)
+    # Round once, so decimal amounts at a grade boundary stay on that boundary.
+    try:
+        return float(100 * Fraction(str(used)) / Fraction(str(limit)))
+    except OverflowError:
+        return None
+
+
+def _check(row, now, limits):
     observed = _positive(row.get("observed_ts"))
     if observed is None or observed > now:
         return None
     reset = _positive(row.get("reset_ts"))
     minutes = _positive(row.get("window_minutes"))
-    used = _number(row.get("used_pct"))
+    used = _used_percentage(row, limits)
     if row.get("reset_ts") is not None and (reset is None or reset > _MAX_RESET):
         reset = used = None
     if row.get("window_minutes") is not None and (minutes is None or minutes > _MAX_MINUTES):
@@ -222,12 +243,12 @@ def _window(name, reading, now):
     return window
 
 
-def _merge_readings(pool_id, readings, now):
+def _merge_readings(pool_id, readings, now, limits):
     groups = {}
     for row in readings:
         if row.get("pool") != pool_id:
             continue
-        checked = _check(row, now)
+        checked = _check(row, now, limits)
         if checked is not None:
             groups.setdefault(row["window"], []).append(checked)
     for name in sorted(groups):
@@ -347,7 +368,7 @@ def grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict
     windows = {}
     calendar = _ActiveTime(settings)
     pace = None
-    for name, window, compatible in _merge_readings(pool_id, readings, now):
+    for name, window, compatible in _merge_readings(pool_id, readings, now, pool.get("limits", {})):
         windows[name] = window
         candidate = _grade_window(window, now, calendar, settings, pool, compatible)
         if candidate and (pace is None or candidate[0] > pace[0]):

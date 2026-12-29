@@ -90,10 +90,24 @@ class DefaultsTest(PolicyCase):
                 with self.subTest(field=field, value=value), self.assertRaisesRegex(PolicyError, field):
                     parse_policy(changed(path + (field,), value))
 
+    def test_window_limits(self):
+        path = ("settings", "pools", "bistro", "limits")
+        limits = {"tea weekly": 50, "monthly": 12.5}
+        pool = parse_policy(changed(path, limits))["settings"]["pools"]["bistro"]
+        self.assertEqual(pool["limits"], limits)
+        for bad in (None, [], {"bad!": 2}, {" ": 1}, {"a" * 65: 1}, {1: 1}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(PolicyError, "limits"):
+                parse_policy(changed(path, bad))
+        for bad in (0, -1, True, "30", None, float("inf"), float("nan"), 10 ** 400):
+            with self.subTest(bad=bad), self.assertRaisesRegex(PolicyError, "limits.monthly"):
+                parse_policy(changed(path, {"monthly": bad}))
+        with self.assertRaisesRegex(PolicyError, "limits.monthly"):
+            load_text(json.dumps(changed(path, {"monthly": 10 ** 400})))
+
     def test_all_defaults(self):
         penalty = {"each": 5, "max": 40, "expiring_each": 2, "expiring_max": 16}
         pool = {"unmetered": False, "never_expiring": False, "expiring_max_pct": 98,
-                "max_age": None, "required_windows": [],
+                "max_age": None, "required_windows": [], "limits": {},
                 "vetoed_by": None, "overflow": False, "session_penalty": penalty}
         slot = {"effort": None, "rank_when_expiring": None, "emergency": False}
         every = {"tiers": list(TIERS), "domains": list(DOMAINS)}

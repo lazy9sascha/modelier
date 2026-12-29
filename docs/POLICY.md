@@ -58,6 +58,7 @@ A pool is one quota that one or more routes use. You select its ID. Give a pool 
 |---|---|---|
 | `unmetered` | `false` | `true` if the pool has no quota reading. Its grade is then always `GREEN`. |
 | `max_age` | `null` | Maximum age in seconds, a finite number of 0 or more. The smaller of this limit and `--max-age` applies. |
+| `limits` | `{}` | A finite JSON number above 0 for each window you want to limit. Use the exact window names permitted for `required_windows`. |
 | `required_windows` | `[]` | A list of distinct window names. An empty list permits any combination. Names must match the normalized readings exactly. |
 | `never_expiring` | `false` | `true` if the `expiring` rules do not apply to this pool. |
 | `expiring_max_pct` | `expiring.max_pct` | A different maximum for this pool, from 0 to 100. |
@@ -65,13 +66,33 @@ A pool is one quota that one or more routes use. You select its ID. Give a pool 
 | `overflow` | `false` | `true` if the pool can use paid extra usage. The command must also permit it with `--allow-overflow`. |
 | `session_penalty` | See below | How much a busy pool moves back. |
 
-For example, this pool needs a monthly reading. Each window must have a reading at most six hours old. A shorter command limit still applies.
+For example, this pool needs a monthly reading and has a monthly budget of 30. Each window must have a reading at most six hours old. A shorter command limit still applies.
 
 ```json
-{"max_age": 21600, "required_windows": ["monthly"]}
+{"max_age": 21600, "required_windows": ["monthly"], "limits": {"monthly": 30}}
 ```
 
 If a required window is missing or any reading used as a window base is too old, a metered pool becomes `UNKNOWN`. A `RED` pool stays `RED` and cannot use paid extra usage in either case.
+
+### Counts and budgets
+
+Give `used` and `limit` in the same unit. Modelier calculates `100 × used ÷ limit`. For example, this reading uses 120 of 300 requests (40%).
+
+```json
+{"pool": "lumen", "window": "monthly", "used": 120, "limit": 300, "observed_ts": 1893456000}
+```
+
+For an API key, the pool setting `{"limits": {"monthly": 30}}` is sufficient. Report the amount spent this month in the same currency as the budget. This reading uses 70% of the budget.
+
+```json
+{"pool": "invoice", "window": "monthly", "used": 21, "observed_ts": 1893456000}
+```
+
+The budget affects route selection. Set a spending cap with the provider to control the bill. Keep API keys out of the policy.
+
+A reading can omit `limit` when the policy supplies it. If both give a limit, the lower one applies. A limit alone does not require a reading for that window. Use `required_windows` for that.
+
+In readings, `used` must be 0 or more and `limit` must be above 0. Both accept decimal strings under the [reading number rules](CONTRACT.md#rules-for-readings). Invalid values, a missing limit from both sources, or mixing `used_pct` with either field make usage unknown. Usage above 100% is valid and grades `RED`.
 
 ## `settings.pools.<id>.session_penalty`
 

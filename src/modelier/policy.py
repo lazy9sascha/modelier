@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import sys
 import zoneinfo
 
 
@@ -124,14 +125,26 @@ def _window_name(value, path):
     return value
 
 
+def _limits(value, path):
+    result = {}
+    for name, limit in _mapping(value, path).items():
+        field = _join(path, name)
+        _window_name(name, field)
+        if type(limit) not in (int, float) or not 0 < limit <= sys.float_info.max:
+            raise PolicyError(f"{field}: must be a finite number above 0")
+        result[name] = limit
+    return result
+
+
 def _pools(value, max_pct) -> dict:
     result = {}
     for pool, item, path in _named(value, "settings.pools"):
         item = _object(item, path, (), ("unmetered", "never_expiring", "expiring_max_pct",
                                         "vetoed_by", "overflow", "session_penalty",
-                                        "max_age", "required_windows"))
+                                        "max_age", "required_windows", "limits"))
         age = item.get("max_age")
         result[pool] = {
+            "limits": _limits(item.get("limits", {}), f"{path}.limits"),
             "max_age": None if age is None else _number(age, f"{path}.max_age", 0, math.inf),
             "required_windows": _unique(item.get("required_windows", []),
                                         f"{path}.required_windows", _window_name, empty=True),
@@ -289,9 +302,9 @@ def _pairs(pairs):
 
 def _parse_int(text: str) -> int:
     """Read a JSON integer. int() has a digit limit in new Python versions, and no path for its error."""
-    if len(text) <= 100:
+    if len(text) <= 310:
         return int(text)
-    return -10 ** 100 if text[0] == "-" else 10 ** 100  # out of range for each field
+    return -10 ** 310 if text[0] == "-" else 10 ** 310  # exceeds the largest finite float
 
 
 def _join(path: str, key: str) -> str:
