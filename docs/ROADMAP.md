@@ -30,7 +30,20 @@ Rules for `plan`:
 - The score suggests a tier. The user makes the decision.
 - An agent that cannot start with a selected model gets a mark. In Orca 1.4.326, Devin is one of these agents.
 
-**Score source.** The coding agent index of Artificial Analysis is the first candidate. Its page says that the index has no public API. The free API of the site has other data and needs a key and attribution. Thus version 0.2 does not read the page automatically. The user supplies the score file. Read the terms before a release includes any scores.
+**Score source.** The coding agent index of Artificial Analysis is available through two official APIs. This information is from 2026-12-29.
+
+| API | Data | Access |
+|---|---|---|
+| OpenRouter `GET /api/v1/models` | `benchmarks.artificial_analysis.coding_agent_index`: the best score of each model | No key |
+| Artificial Analysis `GET /api/v2/language/agents/coding` | One row for each agent, model and effort, with cost and time | Key. The list of the free tier does not include it |
+
+- Version 0.2 uses the OpenRouter API as the default. The second API is an option for a user with a key.
+- `plan` shows the source, the date and a credit to Artificial Analysis. Both APIs ask for this credit.
+- The package and the repository contain no score data. Each user gets the scores on their machine. Read the terms of both services again before the release.
+- The OpenRouter score is the best of all agents and efforts. It is not the score of one effort.
+- Orca and OpenRouter use different model IDs. A reviewed table joins them. An ID without a sure match goes to `unrated`.
+- Some IDs do not show the model build. For example, `deepseek-v4.1-flash` has two builds with different scores. Such an ID also goes to `unrated`.
+- If the API is not available, `plan` uses the last saved scores and shows their age.
 
 ## Version 0.3: handoff and failover
 
