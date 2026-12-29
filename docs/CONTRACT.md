@@ -118,3 +118,7 @@ If a window has no active time in its full length, do not apply the pace and exp
 - If an `order` item cannot obey both `after` and `before`, `before` wins.
 
 The caller filters routes for launch support, privacy, capabilities and catalog state before it calls `route.py`. The caller also selects advisory reviewers.
+- `until` has the form `YYYY-MM-DDTHH:MM:SS`, then `Z` or an offset such as `+09:00`. Offset hours are from 00 to 23 and offset minutes are from 00 to 59. Fractions of a second are not valid.
+- An `until` time that Python cannot change to UTC is not valid.
+- A time zone is `UTC` or an exact name from `zoneinfo.available_timezones()`. Upper case and lower case must match.
+- `load_policy` accepts a string or a path object. Each other type raises `PolicyError`, and the function does not open or close a file.
