@@ -16,6 +16,7 @@ from .usage_orca import _NAME, _permitted, read_usage
 
 
 _ORCA = "orca"
+_UNKNOWN_ARGUMENT = "unknown option or extra argument"
 
 
 class _InputError(Exception):
@@ -29,15 +30,8 @@ class _Parser(argparse.ArgumentParser):
 
 def main(argv=None) -> int:
     """Run the command and return its exit code."""
-    argv = sys.argv[1:] if argv is None else list(argv)
     try:
-        try:
-            args = _parser().parse_args(argv)
-        except _InputError:
-            # argparse can repeat unrecognized arguments, including the program text.
-            if any(arg.partition("=")[0] == "--usage-command" for arg in argv):
-                raise _InputError("invalid arguments with --usage-command") from None
-            raise
+        args = _parse_args(argv)
         result = _route(args)
     except (_InputError, PolicyError) as error:
         _print(f"modelier: error: {error}", sys.stderr)
@@ -50,12 +44,28 @@ def main(argv=None) -> int:
     return 0 if result["primary"] else 3
 
 
+def _parse_args(argv):
+    # parse_args would include every leftover argument in the error.
+    try:
+        args, extra = _parser().parse_known_args(argv)
+    except argparse.ArgumentError as error:
+        # A misplaced option's value can become the command. Flags can also
+        # echo an unexpected attached value, for example --json=TEXT.
+        if error.argument_name in ("command", "--json", "-h/--help"):
+            raise _InputError(_UNKNOWN_ARGUMENT) from None
+        raise _InputError(str(error)) from None
+    if extra:
+        raise _InputError(_UNKNOWN_ARGUMENT)
+    return args
+
+
 def _parser():
     # Without allow_abbrev=False, a short form could permit paid extra usage.
-    parser = _Parser(prog="modelier", allow_abbrev=False,
+    parser = _Parser(prog="modelier", allow_abbrev=False, exit_on_error=False,
                      description="Select the agent, model and effort for one task.")
     commands = parser.add_subparsers(dest="command", required=True)
-    route = commands.add_parser("route", allow_abbrev=False, help="select a route for one task")
+    route = commands.add_parser("route", allow_abbrev=False, exit_on_error=False,
+                                help="select a route for one task")
     route.add_argument("--policy", required=True, metavar="FILE", help="the policy file")
     route.add_argument("--tier", required=True, choices=TIERS)
     route.add_argument("--domain", required=True, choices=DOMAINS)

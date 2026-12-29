@@ -105,14 +105,20 @@ class OptionTests(CommandCase):
 
     def test_unknown_values_and_options(self):
         self.assert_error(self.main(), "command")
-        self.assert_error(self.main("cook"), "invalid choice")
         self.assert_error(self.route(tier="large"), "--tier")
         self.assert_error(self.route(domain="*"), "--domain")
-        self.assert_error(self.route("--wine"), "--wine")
-        self.assert_error(self.route("--wine\nred"), "--wine\\nred")
 
-    def test_short_form_does_not_permit_overflow(self):
-        self.assert_error(self.route("--allow", "bistro"), "--allow")
+    def test_unknown_options_and_extra_arguments_are_private(self):
+        expected = (2, "", "modelier: error: unknown option or extra argument\n")
+        program = f"x {MARKER}"
+        for args in (("--usage-comand", program), ("--usage-c", program),
+                     ("--allow", "bistro"), ("--wine\nred",), (program,),
+                     ("--usage-command", "x", MARKER), (f"--json={MARKER}",)):
+            with self.subTest(args=args):
+                self.assertEqual(self.route(*args), expected)
+        for option in ("--usage-command", "--usage-comand"):
+            self.assertEqual(self.main(option, program, "route"), expected)
+        self.assertEqual(self.main("cook"), expected)
 
     def test_tier_and_domain_select_the_cell(self):
         result = self.result(BOTH, tier="frontier", domain="review")
@@ -505,7 +511,6 @@ print(%r)
         self.assertEqual(result["usage_problems"], [
             {"source": f"command {i}", "reason": "command_failed"} for i in range(2, len(failed) + 2)])
         self.assertEqual([r["route"] for r in result["rejected"]], ["sommelier"])
-        self.assert_error(self.main("--usage-command", MARKER, "route"), "--usage-command")
 
     def test_failure_blocks_blind_and_keeps_orca_problems(self):
         policy = self.policy(lambda data: data["settings"]["pools"]["cellar"].update(blind=True))

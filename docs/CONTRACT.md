@@ -306,4 +306,4 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 - The text output has one line for each selected route, each rejected route, each warning and each usage problem. It marks each blind route with `blind`. With exit 3, it also has the line `no route is available`.
 - Exit 0: a route is available. Exit 3: no route is available. Exit 2: an option, the policy or the usage file is not valid.
 - With exit 3, the output has the same form, and `primary` is `null`.
-- An error goes to the standard error stream as one line, without a traceback. It names the option or the field. It never copies usage data except for a duplicate pool ID already in the policy.
+- An error goes to the standard error stream as one line, without a traceback. For an unknown option, an unknown command or an extra argument, the full line is `modelier: error: unknown option or extra argument`. It never repeats the unrecognized text. Other errors name the option or field. An error never copies usage data except for a duplicate pool ID already in the policy.
