@@ -141,6 +141,13 @@ class GradeTests(unittest.TestCase):
         self.assertFalse(result["expiring"])
         self.assertIn("pace", result["reason"])
 
+    def test_monthly_window_accepts_31_day_length(self):
+        row = reading(5, "monthly", window_minutes=44640, reset_ts=NOW + 31 * DAY)
+        result = self.grade(row)
+        self.assertEqual(result["grade"], "GREEN")
+        self.assertEqual(result["windows"]["monthly"]["window_minutes"], 44640)
+        self.assertEqual(result["windows"]["monthly"]["window_minutes_source"], "provider")
+
     def test_expiring_boundaries_and_pool_limits(self):
         for cap, used, expected in [(98, 60, "GREEN"), (98, 85, "GREEN"), (98, 95, "GREEN"),
                                     (98, 98, "GREEN"), (98, 98.1, "RED"),
@@ -420,9 +427,25 @@ class GradeTests(unittest.TestCase):
         stale = reading(5, "5h", observed_ts=NOW - 19 * HOUR, window_minutes=300)
         self.assertTrue(self.check_orders(passed, stale)["windows"]["5h"]["pending"])
 
+    def test_session_length_defaults_to_five_hours_only_when_missing(self):
+        for minutes, length in [(90, 90 * 60), (1440, DAY), (None, 5 * HOUR)]:
+            with self.subTest(minutes=minutes):
+                row = reading(5, "session", window_minutes=minutes)
+                dated = dict(row, reset_ts=NOW + length + 300)
+                result = self.grade(dated)
+                self.assertEqual(result["grade"], "GREEN")
+                if minutes is not None:
+                    self.assertEqual(result["windows"]["session"]["window_minutes"], minutes)
+                late = dict(row, reset_ts=NOW + length + 301)
+                self.assertEqual(self.grade(late)["grade"], "UNKNOWN")
+                current = dict(row, observed_ts=NOW - length)
+                stale = dict(row, observed_ts=NOW - length - 1)
+                self.assertEqual(self.grade(current)["grade"], "GREEN")
+                self.assertEqual(self.grade(stale)["grade"], "UNKNOWN")
+
     def test_explicit_length_must_agree_with_window_name(self):
         for name, minutes in [("5h", 10080), ("weekly", 15), ("group-weekly", 300),
-                              ("session", 60), ("group-2h", "120.5")]:
+                              ("group-2h", "120.5")]:
             row = reading(95, name, reset_ts=NOW + HOUR, window_minutes=minutes)
             with self.subTest(name=name):
                 self.assertEqual(self.grade(row)["grade"], "UNKNOWN")

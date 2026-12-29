@@ -118,13 +118,10 @@ def _positive(value):
     return _number(value) or None
 
 
-def _named_minutes(name):
-    """Return only lengths specified by the window name."""
-    suffix = name.rsplit("-", 1)[-1]
+def _required_minutes(suffix):
+    """Return the length that an explicit duration must match."""
     if suffix == "weekly":
         return _WEEK_MINUTES
-    if suffix == "session":
-        return _SHORT_MINUTES
     if suffix.endswith("h"):
         digits = suffix[:-1].lstrip("0")
         if len(digits) <= 4 and digits.isascii() and digits.isdigit():
@@ -145,10 +142,13 @@ def _check(row, now):
         reset = used = None
     if row.get("window_minutes") is not None and (minutes is None or minutes > _MAX_MINUTES):
         minutes = used = None
-    named = _named_minutes(row["window"])
-    if named is not None and minutes is not None and minutes != named:
+    suffix = row["window"].rsplit("-", 1)[-1]
+    required = _required_minutes(suffix)
+    if required is not None and minutes is not None and minutes != required:
         used = None
-    length = minutes or named
+    length = minutes or required
+    if length is None and suffix == "session":
+        length = _SHORT_MINUTES
     if reset is None:
         lifetime = length * 60 if length else 31 * _DAY
         if now > observed + lifetime:
