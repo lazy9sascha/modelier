@@ -130,6 +130,8 @@ def _hour_minutes(suffix):
 
 
 def _used_percentage(row, limits):
+    if "balance" in row:
+        return None
     if "used_pct" in row:
         if "used" in row or "limit" in row:
             return None
@@ -148,10 +150,7 @@ def _used_percentage(row, limits):
     return math.nextafter(percentage, math.inf) if percentage < exact else percentage
 
 
-def _check(row, now, limits):
-    observed = _positive(row.get("observed_ts"))
-    if observed is None or observed > now:
-        return None
+def _check(row, observed, now, limits):
     reset = _positive(row.get("reset_ts"))
     minutes = _positive(row.get("window_minutes"))
     used = _used_percentage(row, limits)
@@ -242,17 +241,61 @@ def _window(name, reading, now):
     return window
 
 
-def _merge_readings(pool_id, readings, now, limits):
+def _balance_amount(row):
+    incompatible = ("used_pct", "used", "limit", "reset_ts", "window_minutes")
+    if any(row.get(field) is not None for field in incompatible):
+        return None
+    value = row.get("balance")
+    if type(value) is int and value < 0:
+        return value
+    if type(value) is float and value < 0 and math.isfinite(value):
+        return value
+    amount = _number(value)
+    return amount if amount is not None and amount <= 10**15 else None
+
+
+def _balance_window(rows, now, thresholds):
+    newest = max(ts for ts, _ in rows)
+    recent = [(ts, amount) for ts, amount in rows
+              if newest - ts <= _CONFLICT_SECONDS and amount is not None]
+    # An invalid update cannot make an older known balance look fresh.
+    observed = max((ts for ts, _ in recent), default=newest)
+    amount = min((value for _, value in recent), default=None)
+    base = _Reading(observed, None, None, None)
+    window = _window("balance", base, now)
+    grade = "UNKNOWN"
+    if amount is not None and thresholds is not None:
+        if amount <= thresholds["minimum"]:
+            grade = "RED"
+        elif amount < thresholds["warning"]:
+            grade = "AMBER"
+        else:
+            grade = "GREEN"
+    window.update(balance=amount, grade=grade, usage_grade=grade, expiring=False)
+    return window
+
+
+def _merge_readings(pool_id, readings, now, pool):
     groups = {}
     for row in readings:
         if row.get("pool") != pool_id:
             continue
-        checked = _check(row, now, limits)
-        if checked is not None:
-            groups.setdefault(row["window"], []).append(checked)
+        observed = _positive(row.get("observed_ts"))
+        if observed is None or observed > now:
+            continue
+        name = row["window"]
+        if name == "balance":
+            amount = _balance_amount(row) if now <= observed + 31 * _DAY else None
+            checked = (observed, amount)
+        else:
+            checked = _check(row, observed, now, pool.get("limits", {}))
+        groups.setdefault(name, []).append(checked)
     for name in sorted(groups):
-        reading, compatible = _join(groups[name], now)
-        yield name, _window(name, reading, now), compatible
+        if name == "balance":
+            yield name, _balance_window(groups[name], now, pool.get("balance")), False
+        else:
+            reading, compatible = _join(groups[name], now)
+            yield name, _window(name, reading, now), compatible
 
 
 def _usage_grade(used, thresholds):
@@ -337,6 +380,9 @@ def _reason(windows, pace_state):
         label = "reset pending" if window["pending"] else "unknown"
         if used is not None:
             label = f"{used:g}%"
+        if name == "balance" and window["balance"] is not None:
+            amount = window["balance"]
+            label = f"{amount}.00" if type(amount) is int else f"{amount:.2f}"
         if window["expiring"]:
             label += " expiring"
         elif window["grade"] != window["usage_grade"]:
@@ -349,6 +395,8 @@ def _reason(windows, pace_state):
 
 def _evidence_problem(pool, windows, now):
     missing = [name for name in pool.get("required_windows", ()) if name not in windows]
+    if "balance" in pool and "balance" not in windows and "balance" not in missing:
+        missing.append("balance")
     if missing:
         return "missing " + ", ".join(missing)
     limit = pool.get("max_age")
@@ -367,22 +415,28 @@ def grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict
     windows = {}
     calendar = _ActiveTime(settings)
     pace = None
-    for name, window, compatible in _merge_readings(pool_id, readings, now, pool.get("limits", {})):
+    for name, window, compatible in _merge_readings(pool_id, readings, now, pool):
         windows[name] = window
+        if name == "balance":
+            continue
         candidate = _grade_window(window, now, calendar, settings, pool, compatible)
         if candidate and (pace is None or candidate[0] > pace[0]):
             pace = candidate
 
     peak = max((w["used_pct"] for w in windows.values() if w["used_pct"] is not None),
                default=None)
-    grade = max((w["grade"] for w in windows.values()),
-                key=("GREEN", "AMBER", "UNKNOWN", "RED").index, default="UNKNOWN")
+    severity = ("GREEN", "AMBER", "UNKNOWN", "RED").index
+    grade = max((w["grade"] for w in windows.values()), key=severity, default="UNKNOWN")
     problem = _evidence_problem(pool, windows, now)
     if problem and grade != "RED":
         grade = "UNKNOWN"
     usage_grade = "UNKNOWN" if grade == "UNKNOWN" else _usage_grade(peak, settings["thresholds"])
     expiring = any(w["expiring"] for w in windows.values())
+    # Only percentage usage affects the weekly bonus.
     penalty, state = _score(windows, peak or 0, usage_grade, expiring, pace)
+    if "balance" in windows and grade != "UNKNOWN":
+        balance_grade = windows["balance"]["grade"]
+        usage_grade = balance_grade if peak is None else max(usage_grade, balance_grade, key=severity)
     reason = _reason(windows, state)
     if problem:
         reason += ", " + problem

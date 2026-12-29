@@ -60,6 +60,7 @@ A pool is one quota that one or more routes use. You select its ID. Give a pool 
 | `max_age` | `null` | Maximum age in seconds, a finite number of 0 or more. The smaller of this limit and `--max-age` applies. |
 | `limits` | `{}` | A JSON number from 0.000001 to 1000000000000000 inclusive for each window you want to limit. Use the exact window names permitted for `required_windows`. |
 | `required_windows` | `[]` | A list of distinct window names. An empty list permits any combination. Names must match the normalized readings exactly. |
+| `balance` | Absent | A prepaid balance with required `warning` and `minimum` amounts. Use the range of `limits` for each. The minimum can also be 0. The warning must be higher than the minimum. |
 | `never_expiring` | `false` | `true` if the `expiring` rules do not apply to this pool. |
 | `expiring_max_pct` | `expiring.max_pct` | A different maximum for this pool, from 0 to 100. |
 | `vetoed_by` | `null` | The ID of a different pool. When that pool is `RED`, the routes of this pool are not available. Vetoes must not make a cycle. |
@@ -93,6 +94,24 @@ The budget affects route selection. Set a spending cap with the provider to cont
 `limits` has no effect on a reading that gives `used_pct`. A reading can omit `limit` when the policy supplies it. If both give a limit, the lower one applies. A limit alone does not require a reading for that window. Use `required_windows` for that.
 
 In readings, `used` must be at least 0 and `limit` must be at least 0.000001. Both have a maximum of 1000000000000000. Both accept decimal strings under the [reading number rules](CONTRACT.md#rules-for-readings). Invalid values, a missing limit from both sources, or mixing `used_pct` with either field make usage unknown. Usage above 100% is valid and grades `RED`.
+
+### Prepaid balance
+
+For a prepaid pool named `meadow`, set both amounts in the same currency as the provider. You cannot enable `overflow` on this pool.
+
+```json
+{"balance": {"warning": 12, "minimum": 2}}
+```
+
+Supply a normalized reading in a usage file or on standard input.
+
+```json
+{"pool": "meadow", "window": "balance", "balance": 12, "observed_ts": 1893456000}
+```
+
+This reading gives `GREEN` with the reason `balance 12.00`. An amount above 2 and below 12 gives `AMBER`. An amount of 2 or less gives `RED`. Report debt as a negative JSON number. Omit usage, limit, reset and duration fields or give them as `null`. Only the `balance` window accepts a balance field.
+
+The lowest known balance within 60 seconds of the newest observation counts. Without a reading or without the setting, the balance grade is `UNKNOWN`. The pool can also have other windows. The worst grade counts, and the balance adds no quota penalty or pace and cannot expire. Age limits still apply. You can use the pool in `extra_pools` or as a veto.
 
 ## `settings.pools.<id>.session_penalty`
 

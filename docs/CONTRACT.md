@@ -34,6 +34,7 @@
 - A pool's `max_age` is `null` by default or a finite number of seconds of 0 or more. Apply the lower of the pool and caller limits. If only one limit is set, use it.
 - `required_windows` defaults to `[]`. Each entry must be a distinct permitted bucket name from `Orca usage`. Compare the full normalized window names exactly.
 - `limits` defaults to `{}`. Each key is a permitted bucket name and must match the full normalized window name exactly. Each value is a JSON number from 0.000001 to 1000000000000000 inclusive. A limit does not make a window required.
+- The optional pool setting `balance` has exactly two required fields, `warning` and `minimum`. Both use the range and type of a `limits` value. The minimum can also be zero. The warning must exceed the minimum. There is no default setting or amount. A policy with `balance` and `overflow: true` in one pool is invalid.
 - A pool without `expiring_max_pct` gets the value of `expiring.max_pct`.
 
 ## Grade function
@@ -77,6 +78,14 @@ The order of the input never changes the result. If the evidence is not sufficie
 - If the window name gives a length and `window_minutes` is a different number, the usage is unknown. The last rule of this step tells which names give a length. The name `session` is an exception: its length of 5 hours is only a default, and `window_minutes` can have a different number.
 - For a known length of 7 days or less, `reset_ts` can be a maximum of that length plus 300 seconds after `observed_ts`. If it is later, the usage is unknown. The length comes from `window_minutes` or from the window name. Longer windows do not have this rule, because a month can have 31 days.
 - A reading without `reset_ts` that is older than its window has unknown usage. If `window_minutes` is `null`, the last part of the window name gives the length: `weekly` is 7 days, `session` is 5 hours, and `<number>h` is that number of hours. A number of hours that is 0 or above 8784 does not count. Each other window counts as 31 days for this rule.
+
+**Prepaid balance.** For the exact window name `balance`, use these rules in place of the percentage, cycle and join rules. The pool, observation time and 31-day lifetime checks still apply.
+
+- The field `balance` gives the remaining amount from 0 to 1000000000000000 inclusive. The reading number rules apply. A finite negative JSON number represents debt and is always `RED` for a configured balance. A signed string is invalid.
+- Each of `used_pct`, `used`, `limit`, `reset_ts` and `window_minutes` must be absent or `null`. Any other value makes the balance unknown. In any other window, the presence of a `balance` field makes usage unknown, even with `null`.
+- Take the newest observation and those at most 60 seconds older. Use the lowest known balance among them and the time of the newest known observation for age checks. With no known amount in that interval, use an unknown balance and the newest time.
+- At or below `minimum` the grade is `RED`. Above it and below `warning` the grade is `AMBER`. At or above `warning` the grade is `GREEN`. A metered pool with the setting requires a balance reading. A balance window without the setting is `UNKNOWN`.
+- The window has numeric `balance` or `null` and `used_pct: null`. Its reason gives the amount to two decimal places, for example `balance 12.00`, or `balance unknown`. Copy no reading text. The balance contributes no pace, expiry or quota penalty. The worst window grade counts. The usual age, required window, veto and extra pool rules apply.
 
 **Step 2. Find the current cycle.** Let B be the latest `reset_ts` that is not later than `now`. A reading is from the current cycle only if both of these conditions are true:
 

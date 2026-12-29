@@ -133,12 +133,23 @@ def _limits(value, path):
     return result
 
 
+def _balance(value, path):
+    amounts = _object(value, path, ("warning", "minimum"))
+    warning = _number(amounts["warning"], f"{path}.warning", 1e-6, 10**15)
+    minimum = _number(amounts["minimum"], f"{path}.minimum", 0, 10**15)
+    if 0 < minimum < 1e-6:
+        raise PolicyError(f"{path}.minimum: must be zero or at least 0.000001")
+    if warning <= minimum:
+        raise PolicyError(f"{path}.warning: must be higher than minimum")
+    return {"warning": warning, "minimum": minimum}
+
+
 def _pools(value, max_pct) -> dict:
     result = {}
     for pool, item, path in _named(value, "settings.pools"):
         item = _object(item, path, (), ("unmetered", "never_expiring", "expiring_max_pct",
                                         "vetoed_by", "overflow", "session_penalty",
-                                        "max_age", "required_windows", "limits"))
+                                        "max_age", "required_windows", "limits", "balance"))
         age = item.get("max_age")
         result[pool] = {
             "limits": _limits(item.get("limits", {}), f"{path}.limits"),
@@ -154,6 +165,10 @@ def _pools(value, max_pct) -> dict:
             "session_penalty": _numbers(item.get("session_penalty", {}),
                                         f"{path}.session_penalty", _SESSION_PENALTY),
         }
+        if "balance" in item:
+            if result[pool]["overflow"]:
+                raise PolicyError(f"{path}.overflow: cannot be true with balance")
+            result[pool]["balance"] = _balance(item["balance"], f"{path}.balance")
     _check_vetoes(result)
     return result
 
