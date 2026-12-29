@@ -84,7 +84,9 @@ For a subscription that shows its usage only on a web page, you can permit this 
 {"blind": true}
 ```
 
-If the input has no reading for this pool, the pool stays `UNKNOWN` with the reason `no reading, blind`. A source failure such as `command_failed` does not block this choice. Any reading for this pool disables the exception, even if the reading is old or its usage is invalid or unknown.
+If the input has no reading for this pool and the source withheld no usage data, the pool stays `UNKNOWN` with the reason `no reading, blind`. A source failure such as `command_failed` does not block this choice. Any reading for this pool disables the exception, even if the reading is old or its usage is invalid or unknown.
+
+Orca can discard usage data when a bucket is malformed or a provider reports conflicting statuses. Modelier blocks blind selection if either attempt supplied usage data for the pool but the final result has no reading. A provider error without usage data still permits blind selection. Python callers must pass the reader’s `withheld` list to `select_route` along with the readings. The command does this automatically.
 
 For example, if the only reading has a missing or future `observed_ts`, Modelier ignores it when grading usage. The pool stays `UNKNOWN` with the reason `no reading`. Routes that use it as a main or extra pool are unavailable.
 
@@ -164,7 +166,7 @@ Use `extra_pools` when each request counts against several quotas. For example, 
 
 If `orchard_large` is full, the shared quota can still serve `sprout`. If `orchard` is `RED` or is `UNKNOWN` without the blind exception, Modelier rejects `crown` with `limited_by_orchard`, even with paid usage enabled. The first such extra pool in list order gives the reason. Each pool has its own age and required window checks.
 
-The worst grade and the highest quota penalty count, even if they come from different pools. The `AMBER` penalty applies once. Only the main pool controls the session penalty, `rank_when_expiring` and paid usage.
+The worst grade and the highest quota penalty count, even if they come from different pools. If any pool is `AMBER`, the 100-point penalty applies once, even if a blind pool makes the route `UNKNOWN`. Paid overflow keeps its own score. Only the main pool controls the session penalty, `rank_when_expiring` and paid usage.
 
 Use `vetoed_by` on a pool when a separate pool should block all its routes only at `RED`. A veto takes priority over extra limits. An `UNKNOWN` veto pool does not block a route, and a veto alone never changes the score.
 

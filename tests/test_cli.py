@@ -177,6 +177,42 @@ class OptionTests(CommandCase):
 
 
 class OrcaTests(CommandCase):
+    def test_blind_requires_no_orca_usage_data(self):
+        full = {"provider": "cellar", "status": "ok", "updatedAt": NOW * 1000,
+                "weekly": {"usedPercent": 100}}
+        error = {"provider": "cellar", "status": "error"}
+        cases = [
+            ([{**full, "buckets": [{"name": "weekly", "usedPercent": 100}, None]}], 3),
+            ([full, error], 3),
+            ([full, {**error, "status": "fetching"}], 3),
+            ([{"provider": "cellar", "status": "ok", "buckets": "bad"}], 3),
+            ([error], 0),
+        ]
+        for extra in (False, True):
+            def change(data):
+                data["settings"]["pools"]["cellar"]["blind"] = True
+                route = "gardener" if extra else "sommelier"
+                if extra:
+                    data["routes"][route]["extra_pools"] = ["cellar"]
+                data["cells"]["standard"]["coding"] = [{"route": route, "rank": 1}]
+
+            policy = self.policy(change)
+            for entries, expected in cases:
+                with self.subTest(extra=extra, entries=entries):
+                    raw = json.dumps({"result": {"rateLimits": dict(enumerate(entries))}})
+                    reader = functools.partial(read_usage, run=lambda args: raw, wait=lambda secs: None)
+                    with mock.patch.object(cli, "read_usage", reader):
+                        code, out, err = self.route("--json", policy=policy)
+                    self.assertEqual((code, err), (expected, ""))
+                    result = json.loads(out)
+                    self.assertNotIn("withheld", result)
+                    if expected == 3:
+                        self.assertIsNone(result["primary"])
+                        reason = "limited_by_cellar" if extra else "pool_UNKNOWN"
+                        self.assertEqual(result["rejected"][0]["reason"], reason)
+                    else:
+                        self.assertTrue(result["primary"]["blind"])
+
     def test_blind_route_after_command_failure(self):
         policy = self.policy(lambda data: data["settings"]["pools"]["cellar"].update(blind=True))
         usage = {"readings": [], "problems": [{"pool": "cellar", "reason": "command_failed"}]}

@@ -85,7 +85,7 @@ class ParseTests(unittest.TestCase):
     def test_normalized_reading_and_no_mutation(self):
         data = output(provider("corner-shop", weekly=window(42.5)))
         original = deepcopy(data)
-        self.assertEqual(parse_usage(data), {"problems": [], "readings": [{
+        self.assertEqual(parse_usage(data), {"problems": [], "withheld": [], "readings": [{
             "pool": "corner_shop", "window": "weekly", "used_pct": 42.5,
             "window_minutes": 10080, "reset_ts": NOW + 86400, "observed_ts": NOW - 60,
         }]})
@@ -102,7 +102,7 @@ class ParseTests(unittest.TestCase):
                 self.assertEqual(str(caught.exception), "Orca output has no rateLimits object")
                 self.assertIsNone(caught.exception.__cause__)
                 self.assertIsNone(caught.exception.__context__)
-        self.assertEqual(parse_usage(output()), {"readings": [], "problems": []})
+        self.assertEqual(parse_usage(output()), {"withheld": [], "readings": [], "problems": []})
 
     def test_invalid_top_level_hides_the_context_of_the_caller(self):
         with self.assertRaises(ValueError) as caught:
@@ -120,7 +120,8 @@ class ParseTests(unittest.TestCase):
                  "bistro\n", "x" * 65)
         entries = [provider(name, weekly=window()) for name in names]
         entries += [None, *WRONG_TYPES, [provider(weekly=window())]]
-        self.assertEqual(parse_usage(output(*entries)), {"readings": [], "problems": []})
+        self.assertEqual(parse_usage(output(*entries)), {"withheld": [], "readings": [],
+                                                         "problems": []})
         self.assertEqual(self.names(provider("x" * 64, weekly=window())), [("x" * 64, "weekly")])
 
     def test_three_windows_and_no_other(self):
@@ -133,8 +134,9 @@ class ParseTests(unittest.TestCase):
         missing = problem("bistro", "missing")
         for fields in ({}, {"buckets": None}, {"buckets": []}, {"updatedAt": None}):
             with self.subTest(fields=fields):
+                withheld = ["bistro"] if fields.get("buckets") is not None else []
                 self.assertEqual(parse_usage(output(provider(**fields))),
-                                 {"readings": [], "problems": [missing]})
+                                 {"withheld": withheld, "readings": [], "problems": [missing]})
         self.assertEqual(parse_usage(output(provider(buckets=7)))["problems"],
                          [problem("bistro", "bad_value"), missing])
 
@@ -307,15 +309,18 @@ class ParseTests(unittest.TestCase):
             with self.subTest(status=status):
                 entry = provider(status=status, weekly=window(), buckets=[7])
                 self.assertEqual(parse_usage(output(entry)), {
-                    "readings": [], "problems": [problem("bistro", "unavailable")]})
+                    "withheld": ["bistro"], "readings": [],
+                    "problems": [problem("bistro", "unavailable")]})
         self.assertEqual(parse_usage(output(provider(status="fetching", weekly=window()))),
-                         {"readings": [], "problems": [problem("bistro", "missing")]})
+                         {"withheld": ["bistro"], "readings": [],
+                          "problems": [problem("bistro", "missing")]})
 
     def test_unavailable_pool_has_no_readings_in_any_order(self):
         entries = [provider("corner-shop", weekly=window()), provider("corner_shop", status="error")]
         for order in (entries, entries[::-1]):
             self.assertEqual(parse_usage(output(*order)), {
-                "readings": [], "problems": [problem("corner_shop", "unavailable")]})
+                "withheld": ["corner_shop"], "readings": [],
+                "problems": [problem("corner_shop", "unavailable")]})
 
 
 class PrivacyTests(unittest.TestCase):
@@ -394,7 +399,7 @@ class PrivacyTests(unittest.TestCase):
 
         for run in (fail, lambda _: self.mark(), lambda _: '{"result": "' + self.mark()):
             result = read_usage(["bistro"], run=run, clock=lambda: NOW, wait=lambda _: None)
-            self.assertEqual(result, {"readings": [],
+            self.assertEqual(result, {"withheld": [], "readings": [],
                                       "problems": [problem("bistro", "command_failed")]})
 
 
@@ -440,7 +445,8 @@ class ReadTests(unittest.TestCase):
             with mock.patch.object(usage_orca.json, "loads", side_effect=ValueError("digit limit")):
                 result = self.read(["bistro"], data, data)
         self.assert_runs(2)
-        self.assertEqual(result, {"readings": [], "problems": [problem("bistro", "command_failed")]})
+        self.assertEqual(result, {"withheld": [], "readings": [],
+                                  "problems": [problem("bistro", "command_failed")]})
 
     def test_good_output_needs_one_run_and_keeps_requested_pools(self):
         data = output(provider(weekly=window()), provider("cellar", weekly=window(None)),
@@ -454,7 +460,7 @@ class ReadTests(unittest.TestCase):
         data = output(provider(weekly=window()))
         for pools in (("bistro",), {"bistro"}, ["bistro", "bistro"]):
             self.assertEqual(len(self.read(pools, data)["readings"]), 1)
-        self.assertEqual(self.read([], data), {"readings": [], "problems": []})
+        self.assertEqual(self.read([], data), {"withheld": [], "readings": [], "problems": []})
         for pools in ("bistro", "", b"bistro", b"", bytearray(), None, 7, {}, {"bistro": 1},
                       frozenset(["bistro"]), iter(["bistro"]), ["bistro", None], [["bistro"]]):
             with self.subTest(pools=pools):
@@ -502,7 +508,8 @@ class ReadTests(unittest.TestCase):
         for data in cases:
             with self.subTest(data=data):
                 self.assertEqual(self.read(["bistro"], data, data),
-                                 {"readings": [], "problems": [problem("bistro", "missing")]})
+                                 {"withheld": [], "readings": [],
+                                  "problems": [problem("bistro", "missing")]})
                 self.assert_runs(2)
         data = output(provider(status="fetching"))
         self.assertEqual(self.read(["bistro_tea"], data, data)["problems"],
@@ -540,13 +547,27 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(self.read(["bistro"], data, data)["problems"],
                          [problem("bistro", "bad_value"), problem("bistro", "too_old")])
 
+    def test_withheld_across_attempts_and_requested_pools(self):
+        first = output(provider(buckets="bad"), provider("tea", status="error", weekly=window()),
+                       provider("other", buckets="bad"))
+        second = output(provider("cellar", status="fetching", buckets=[window(id="red-weekly")]))
+        self.assertEqual(parse_usage(second)["withheld"], ["cellar", "cellar_red"])
+        pools = ["tea", "bistro", "cellar_red", "absent"]
+        result = self.read(pools, first, second)
+        self.assertEqual(result["withheld"], ["bistro", "cellar_red", "tea"])
+        self.assert_runs(2)
+        restored = output(provider(weekly=window(100)))
+        self.assertEqual(self.read(["bistro"], first, restored)["withheld"], [])
+        self.assertEqual(self.read(["bistro"], first, OSError())["withheld"], ["bistro"])
+
     def test_second_output_replaces_the_first(self):
         bad, good = output(provider(weekly=window(None))), output(provider(weekly=window(30)))
         result = self.read(["bistro"], bad, good)
         self.assertEqual((result["readings"][0]["used_pct"], result["problems"]), (30, []))
         self.assert_runs(2)
         self.assertEqual(self.read(["bistro"], bad, output()),
-                         {"readings": [], "problems": [problem("bistro", "missing")]})
+                         {"withheld": ["bistro"], "readings": [],
+                          "problems": [problem("bistro", "missing")]})
 
     def test_invalid_second_output_keeps_the_first(self):
         old = output(provider(weekly=window(95), updatedAt=MS))
@@ -586,8 +607,9 @@ class ReadTests(unittest.TestCase):
         for failure in failures:
             with self.subTest(failure=str(failure)[:20]):
                 self.assertEqual(self.read(["cellar", "bistro"], failure, failure), {
-                    "readings": [], "problems": [problem("bistro", "command_failed"),
-                                                 problem("cellar", "command_failed")]})
+                    "withheld": [], "readings": [],
+                    "problems": [problem("bistro", "command_failed"),
+                                 problem("cellar", "command_failed")]})
                 self.assert_runs(2)
                 self.assertEqual(self.read(["bistro"], failure, good)["problems"], [])
 
@@ -617,7 +639,7 @@ class ReadTests(unittest.TestCase):
                 pools = ["bistro", "cellar_ale", "cellar_tea", "market"]
                 with self.subTest(path=path, wrong=wrong):
                     result = self.read(pools, text, text)
-                    self.assertEqual(set(result), {"readings", "problems"})
+                    self.assertEqual(set(result), {"readings", "problems", "withheld"})
                     for reading in result["readings"]:
                         self.assertEqual(set(reading), FIELDS)
                     for pool in pools:

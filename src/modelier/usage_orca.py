@@ -95,18 +95,25 @@ def parse_usage(data) -> dict:
     entries = [(_pool_id(entry["provider"]), entry) for entry in limits.values()
                if isinstance(entry, dict) and _permitted(_ID, entry.get("provider"))]
     readings = []
-    withheld = _bad_bucket_pools(entries)  # Pools that must not have readings.
-    problems = {(pool, "bad_value") for pool in withheld}
+    blocked = _bad_bucket_pools(entries)
+    seen = blocked.copy()
+    problems = {(pool, "bad_value") for pool in blocked}
     for pool, entry in entries:
+        buckets = entry.get("buckets")
+        if buckets is not None or any(entry.get(name) is not None for name in _WINDOWS):
+            seen.add(pool)
+        targets = []
+        if isinstance(buckets, list):
+            targets = [(_bucket_target(pool, bucket), bucket) for bucket in buckets]
+            seen.update(target[0] for target, _ in targets if target)
+
         status = entry.get("status")
         if status != "ok":
             problems.add((pool, "missing" if status == "fetching" else "unavailable"))
-            withheld.add(pool)
+            blocked.add(pool)
             continue
 
-        buckets = entry.get("buckets")
-        if isinstance(buckets, list) and buckets:
-            targets = [(_bucket_target(pool, bucket), bucket) for bucket in buckets]
+        if targets:
             windows = [(*target, bucket) for target, bucket in targets if target]
         else:
             if buckets is not None and not isinstance(buckets, list):
@@ -124,8 +131,10 @@ def parse_usage(data) -> dict:
             if not valid:
                 problems.add((target, "bad_value"))
 
+    readings = [r for r in readings if r["pool"] not in blocked]
     return {
-        "readings": [r for r in readings if r["pool"] not in withheld],
+        "readings": readings,
+        "withheld": sorted(seen - {r["pool"] for r in readings}),
         "problems": [{"pool": pool, "reason": reason} for pool, reason in sorted(problems)],
     }
 
@@ -189,6 +198,7 @@ def read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.slee
     names = sorted(set(pools))
     run = _run if run is None else run
 
+    seen = set()
     usage = result = None
     for attempt in range(2):
         if attempt:
@@ -197,9 +207,12 @@ def read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.slee
         usage = usage if latest is None else latest
         if usage is not None:
             result = _select(usage, names, max_age, clock())
+            seen.update(usage["withheld"])
+            seen.update(r["pool"] for r in result["readings"])
             if all(p["reason"] == "unavailable" for p in result["problems"]):
                 break
     if result is None:
-        return {"readings": [],
+        return {"readings": [], "withheld": [],
                 "problems": [{"pool": pool, "reason": "command_failed"} for pool in names]}
+    result["withheld"] = sorted(seen.intersection(names) - {r["pool"] for r in result["readings"]})
     return result

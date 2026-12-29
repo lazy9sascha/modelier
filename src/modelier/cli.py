@@ -97,7 +97,7 @@ def _route(args) -> dict:
     try:
         result = select_route(policy, args.tier, args.domain, usage["readings"],
                               time.time() if now is None else now,
-                              exclude_vendors=args.exclude_vendor,
+                              withheld=usage.get("withheld", ()), exclude_vendors=args.exclude_vendor,
                               allow_overflow=args.allow_overflow, max_age=args.max_age)
     except (OverflowError, ValueError):
         if now is None:

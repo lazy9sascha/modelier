@@ -97,6 +97,36 @@ class BlindTests(RouteCase):
                 self.assert_rejected(self.select(extra, reading("oak", 0), row),
                                      ("oak", "limited_by_fern"))
 
+    def test_withheld_argument(self):
+        policy = build(("fern", 1), pools={"fern": {"blind": True}})
+        for value in ("fern", None, [1]):
+            with self.assertRaisesRegex(ValueError, "withheld"):
+                self.select(policy, withheld=value)
+        for value in (["fern"], ("fern",), {"fern"}):
+            self.assert_rejected(self.select(policy, withheld=value), ("fern", "pool_UNKNOWN"))
+            self.assert_routes(self.select(policy, reading("fern", 20), withheld=value), "fern")
+
+    def test_reading_generators(self):
+        policy = build(("oak", 1), ("fern", 2), pools={"fern": {"blind": True}})
+        rows = [reading("oak", 0), reading("fern", 100, observed_ts=NOW + 1)]
+        grade = grade_pool("fern", iter(rows), policy["settings"], NOW)
+        self.assertEqual(grade["reason"], "no reading")
+        result = select_route(policy, "fast", "coding", iter(rows), NOW)
+        self.assert_routes(result, "oak")
+        self.assert_rejected(result, ("fern", "pool_UNKNOWN"))
+
+    def test_amber_penalty_once_with_blind_and_overflow(self):
+        policy = build(("oak", 1), pools={"oak": {"overflow": True}, "elm": {},
+                                          "fern": {"blind": True}})
+        policy["routes"]["oak"]["extra_pools"] = ["elm", "fern"]
+        for main, extra in ((70, 0), (0, 70), (70, 70)):
+            result = self.select(policy, reading("oak", main), reading("elm", extra))
+            self.assertEqual(result["primary"]["grade"], "UNKNOWN")
+            self.assert_routes(result, ("oak", 111.5))
+        result = self.select(policy, reading("oak", 100), reading("elm", 70),
+                             allow_overflow=["oak"])
+        self.assert_routes(result, ("oak", 216))
+
     def test_accepted_readings_disable_blind(self):
         policy = build(("fern", 2), pools={"fern": {"blind": True}})
         for row in (reading("fern", 5, observed_ts=NOW - 2), reading("fern", None),

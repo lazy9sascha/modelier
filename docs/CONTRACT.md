@@ -42,10 +42,10 @@
 ## Grade function
 
 ```python
-grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict
+grade_pool(pool_id: str, readings: Iterable, settings: dict, now: float) -> dict
 ```
 
-`readings` contains normalized readings from the design. `now` is an epoch time in seconds. The result has these fields:
+`readings` contains normalized readings from the design. Both `grade_pool` and `select_route` accept an iterable and materialize it once so a generator works across checks and pools. `now` is an epoch time in seconds. The result has these fields:
 
 | Field | Value |
 |---|---|
@@ -177,8 +177,9 @@ The caller filters routes for availability, privacy, capabilities and catalog st
 ## Route function
 
 ```python
-select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *,
-             exclude_vendors=(), allow_overflow=(), sessions=None, max_age=None) -> dict
+select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: float, *,
+             exclude_vendors=(), allow_overflow=(), sessions=None, max_age=None,
+             withheld=()) -> dict
 ```
 
 `policy` is the object from `parse_policy`. `readings` has the readings of all pools. The function is pure and does not change its arguments.
@@ -189,7 +190,8 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 - `max_age` is `null`, or the maximum age of a reading in seconds: a finite number of 0 or more. A boolean or each other value raises `ValueError`. If not, a bad value could stop the age check.
 - `now` is a number from 86400 to 253402214400. Each other value raises `ValueError`, because a local time outside this range can be impossible.
 - An unknown tier, domain or pool ID in `allow_overflow` raises `ValueError`.
-- `exclude_vendors` and `allow_overflow` are a list, a tuple or a set of strings. One string, or an item that is not a string, raises `ValueError`. If not, the function could ignore an exclusion.
+- `withheld` contains pool IDs for which the source withheld usage data. A listed pool cannot use the blind exception. Without a reading its grade is `UNKNOWN` and its reason is `no reading`. If it has a reading, the usual rules apply.
+- `exclude_vendors`, `allow_overflow` and `withheld` are a list, a tuple or a set of strings. One string, or an item that is not a string, raises `ValueError`. If not, the function could ignore an exclusion.
 
 ### Result
 
@@ -225,7 +227,7 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 4. **Rank.** If the main pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies, and round the result to six decimals. An item applies before its `until` time, and in its `hours` if it has them. A range does not include its end. The time zone `UTC` works without time zone data on the system.
 5. **Score.** The worst grade of the main and extra pools sets the route grade. From best to worst the grades are `GREEN`, `AMBER`, `UNKNOWN` and `RED`. A blind main pool still has a session penalty. Add these values and round the result to two decimals:
    - the rank
-   - 100 once if the route grade is `AMBER`
+   - 100 once if any main or extra pool is `AMBER`, even when a blind pool makes the route grade `UNKNOWN`
    - the highest `penalty` of the main and extra pools
    - the session penalty of the main pool: `each` multiplied by the number of sessions, up to `max`. While the main pool is expiring, use `expiring_each` and `expiring_max`.
 
@@ -240,7 +242,7 @@ parse_usage(data) -> dict
 read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.sleep) -> dict
 ```
 
-Both functions return `{"readings": [], "problems": []}`. A problem is `{"pool": "claude", "reason": "too_old"}`.
+Both functions return `{"readings": [], "problems": [], "withheld": []}`. A problem is `{"pool": "claude", "reason": "too_old"}`.
 
 `parse_usage` is pure. It gets the decoded output of `orca account list --json` and reads only `result.rateLimits`. If this object does not exist, the function raises `ValueError` with a fixed text and without a cause. An empty object is valid.
 
@@ -253,6 +255,7 @@ Both functions return `{"readings": [], "problems": []}`. A problem is `{"pool":
 - **Bad values.** If the percentage, the length, the reset or the time is not valid, `used_pct` is `null` and the pool has the problem `bad_value`. A `null` reset or length is valid, and a missing one is the same as `null`. The number rules of `Rules for readings` apply. A bad field is `null` in the reading.
 - **Bad windows.** A window that is not `null` and not an object gives one reading with `used_pct` of `null`, and `bad_value`. If `buckets` is not `null` and not a list, the provider pool has `bad_value`, and the function reads the three windows.
 - **Bad buckets.** The pool of a bucket is not known if the bucket is not an object or has no permitted name. It is also not known if some buckets of the provider have an ID with a group and a window, and this bucket does not. The buckets of a provider are the buckets of all values with the same pool ID of the provider. Then the provider pool and each bucket pool of the provider have `bad_value` and no readings. If not, the good windows could hide an empty one.
+- **Withheld usage.** `withheld` is a sorted list of distinct pool IDs with usage data but no returned reading. Count any non-null window or `buckets` value for the provider, including malformed values and empty lists, regardless of status. Also count each identifiable bucket pool and each pool with `bad_value`. A status alone or an absent provider supplies no usage data.
 - **Status.** If `status` is not `ok`, the pool has no readings and the problem `unavailable`. The status `fetching` gives the problem `missing`, because a second run can help. A provider with the status `ok` and without a window also has the problem `missing`.
 - **Privacy.** The result contains only the fields of a normalized reading and the reasons in this section. Never copy an email, an account ID, a plan, an error text or a description. An exception that these functions make does not contain a part of the output, and has no cause. Python adds an exception that the caller handles at that time. That exception belongs to the caller. `read_usage` never lets an exception of the decoder out.
 
@@ -264,6 +267,7 @@ Both functions return `{"readings": [], "problems": []}`. A problem is `{"pool":
 - A pool without readings and without a problem has the problem `missing`. But if its ID starts with the pool ID of an unavailable provider and `_`, the problem is `unavailable`.
 - If the command fails or a pool has a problem that is not `unavailable`, wait 5 seconds and run the command one more time. Use the second output if `parse_usage` accepts it. Never run it a third time.
 - If no output is valid, `readings` is empty and each pool has the problem `command_failed`.
+- Limit `withheld` to requested pools. Count usage data from either successful parse, including readings replaced by the retry. Remove pools with a final reading. If both attempts fail, `withheld` is empty.
 - Keep an old reading in `readings`. `select_route` applies `max_age`, and a `RED` pool must stay `RED`.
 
 `orca account list` returns stored readings and has no option to refresh them. Thus the second run helps only if Orca refreshed the usage in this time.
@@ -291,6 +295,7 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 
 - A usage file is a JSON list of normalized readings, or an object with this list in `readings`. An item that is not an object is an error. Each `window` must be a permitted bucket name from `Orca usage`, because its text goes into the output. A missing or different `window` is an error. These rules apply to all readings in the file.
 - With `--usage orca`, the command reads the main and extra pools of the routes in the cell and the direct `vetoed_by` pools of the main pools. It does not read unmetered pools. It takes `now` after the read.
+- The command passes `withheld` from `read_usage` to `select_route` and omits it from the output.
 - The JSON output is the result of `select_route` with one more field, `usage_problems`. This field has the problems of `read_usage`, or an empty list.
 - The text output has one line for each selected route, each rejected route, each warning and each usage problem. It marks each blind route with `blind`. With exit 3, it also has the line `no route is available`.
 - Exit 0: a route is available. Exit 3: no route is available. Exit 2: an option, the policy or the usage file is not valid.

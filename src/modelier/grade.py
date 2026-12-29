@@ -6,7 +6,7 @@ import math
 import re
 from datetime import datetime, timezone
 from fractions import Fraction
-from typing import NamedTuple, Optional
+from typing import Iterable, NamedTuple, Optional
 from zoneinfo import ZoneInfo
 
 
@@ -407,8 +407,10 @@ def _is_blind(pool_id, pool, readings, windows):
             and not any(row.get("pool") == pool_id for row in readings))
 
 
-def grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict:
+def grade_pool(pool_id: str, readings: Iterable, settings: dict, now: float) -> dict:
     """Grade the selected pool without modifying the readings or settings."""
+    if not isinstance(readings, list):
+        readings = list(readings)
     pool = settings["pools"][pool_id]
     if pool["unmetered"]:
         return dict(grade="GREEN", usage_grade="GREEN", used_pct=None, penalty=0,

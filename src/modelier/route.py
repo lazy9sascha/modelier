@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
+from typing import Iterable
 from zoneinfo import ZoneInfo
 
 from .grade import _evidence_problem, _is_blind, grade_pool
@@ -21,8 +22,9 @@ _MIN_NOW = 86400
 _MAX_NOW = 253402214400
 
 
-def select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *,
-                 exclude_vendors=(), allow_overflow=(), sessions=None, max_age=None) -> dict:
+def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: float, *,
+                 exclude_vendors=(), allow_overflow=(), sessions=None, max_age=None,
+                 withheld=()) -> dict:
     """Return the best route, a maximum of two alternatives, and each rejected route."""
     if tier not in TIERS:
         raise ValueError(f"unknown tier: {tier!r}")
@@ -41,11 +43,16 @@ def select_route(policy: dict, tier: str, domain: str, readings: list, now: floa
         raise ValueError("max_age: must be null or a finite number of 0 or more")
     excluded = {vendor.casefold() for vendor in exclude_vendors}
 
+    withheld = set(_names(withheld, "withheld"))
+    readings = list(readings)
     grades = {}
 
     def pool_grade(pool):
         if pool not in grades:
-            grades[pool] = _grade(pool, readings, policy["settings"], now, max_age)
+            grade = _grade(pool, readings, policy["settings"], now, max_age)
+            if grade["blind"] and pool in withheld:
+                grade.update(blind=False, reason="no reading")
+            grades[pool] = grade
         return grades[pool]
 
     available, fallback, rejected = [], [], []
@@ -110,6 +117,7 @@ def _cell(policy, tier, domain):
 
 def _grade(pool, readings, settings, now, max_age):
     grade = grade_pool(pool, readings, settings, now)
+    grade["amber"] = grade["grade"] == "AMBER"
     grade["blind"] = _is_blind(pool, settings["pools"][pool], readings, grade["windows"])
     windows = grade["windows"].values()
     old = max_age is not None and any(now - window["observed_ts"] > max_age for window in windows)
@@ -156,7 +164,7 @@ def _route_grade(route, pool_grade):
         if grade["blind"] or grade["grade"] == worst or grade["penalty"] == penalty:
             reasons.append(f"{name}: {grade['reason']}")
     return dict(main, grade=worst, penalty=penalty, blind=any(g["blind"] for g in grades),
-                reason="; ".join(reasons))
+                amber=any(g["amber"] for g in grades), reason="; ".join(reasons))
 
 
 def _rank(slot, expiring):
@@ -206,7 +214,7 @@ def _score(rank, grade, pool, count):
     if grade["grade"] == "RED":  # only a route that uses permitted overflow gets here
         score += _OVERFLOW_PENALTY + _OVERFLOW_WEIGHT * min(grade["used_pct"], _MAX_OVERFLOW_USED)
     else:
-        score += grade["penalty"] + (_AMBER_PENALTY if grade["grade"] == "AMBER" else 0)
+        score += grade["penalty"] + (_AMBER_PENALTY if grade["amber"] else 0)
     return _round(score)
 
 
