@@ -84,3 +84,9 @@ An unmetered pool has the grade `GREEN`, the penalty 0 and no windows.
 - An `adjust` or `order` item without `tiers` or `domains` applies to all of them.
 - `before` is a list of route IDs, or `*` for each route that is not in `after`.
 - In `days`, 0 is Monday.
+- `effort` is optional. Its default is `null`.
+- `after`, `before` and `when_grade` are necessary in each `order` item.
+- When a pool is expiring, `rank_when_expiring` replaces the rank and removes the emergency state.
+- If an `order` item cannot obey both `after` and `before`, `before` wins.
+
+The caller filters routes for launch support, privacy, capabilities and catalog state before it calls `route.py`. The caller also selects advisory reviewers.
