@@ -59,6 +59,7 @@ The order of the input never changes the result. If the evidence is not sufficie
 
 - Ignore a reading without `pool`, and a reading of a different pool.
 - Ignore a reading if `observed_ts` is missing, is not a positive number, or is later than `now`.
+- A decimal string, for example `"42.5"`, counts as a number in a reading. A boolean, NaN or infinity does not.
 - `used_pct` is a number of 0 or more. A value above 100 is valid and is `RED`. Each other value is unknown usage.
 - `reset_ts` is `null` or a positive epoch time up to 253402214400. Each other value, also 0 and `false`, makes the usage unknown.
 - `window_minutes` is `null` or a number above 0 and up to 527040 (366 days). Each other value makes the usage unknown.
