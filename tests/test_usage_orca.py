@@ -1,0 +1,567 @@
+"""Orca usage behavior with fictional output. No test starts a command."""
+
+import json
+import subprocess
+import traceback
+import unittest
+from copy import deepcopy
+from unittest import mock
+
+from modelier import usage_orca
+from modelier.grade import grade_pool
+from modelier.usage_orca import parse_usage, read_usage
+
+
+NOW = 1893456000
+MS = 1000
+FIELDS = {"pool", "window", "used_pct", "window_minutes", "reset_ts", "observed_ts"}
+WRONG_TYPES = (True, False, 7, 1.5, "text", [], [1], {}, {"a": 1})
+
+
+def window(used=20, minutes=10080, reset=(NOW + 86400) * MS, **fields):
+    return {"usedPercent": used, "windowMinutes": minutes, "resetsAt": reset, **fields}
+
+
+def provider(name="bistro", **fields):
+    return {"provider": name, "status": "ok", "updatedAt": (NOW - 60) * MS,
+            "session": None, "weekly": None, "monthly": None, **fields}
+
+
+def output(*providers):
+    return {"result": {"rateLimits": {f"p{i}": p for i, p in enumerate(providers)}}}
+
+
+def problem(pool, reason):
+    return {"pool": pool, "reason": reason}
+
+
+def settings(*pools):
+    return {
+        "timezone": "UTC", "quiet_hours": None,
+        "thresholds": {"amber": 60, "red": 85, "pace_floor": 0.75},
+        "expiring": {"active_hours": 16, "max_pct": 98},
+        "pools": {p: {"unmetered": False, "never_expiring": False, "expiring_max_pct": 98}
+                  for p in pools},
+    }
+
+
+class ParseTests(unittest.TestCase):
+    def names(self, *providers):
+        return [(r["pool"], r["window"]) for r in parse_usage(output(*providers))["readings"]]
+
+    def one(self, **fields):
+        result = parse_usage(output(provider(**fields)))
+        self.assertEqual(len(result["readings"]), 1)
+        return result["readings"][0], result["problems"]
+
+    def test_normalized_reading_and_no_mutation(self):
+        data = output(provider("corner-shop", weekly=window(42.5)))
+        original = deepcopy(data)
+        self.assertEqual(parse_usage(data), {"problems": [], "readings": [{
+            "pool": "corner_shop", "window": "weekly", "used_pct": 42.5,
+            "window_minutes": 10080, "reset_ts": NOW + 86400, "observed_ts": NOW - 60,
+        }]})
+        self.assertEqual(data, original)
+
+    def test_invalid_top_level(self):
+        bad = [None, *WRONG_TYPES, {"rateLimits": {}}]
+        bad += [{"result": value} for value in (None, *WRONG_TYPES)]
+        bad += [{"result": {"rateLimits": value}} for value in (None, True, 7, "text", [], [1])]
+        for data in bad:
+            with self.subTest(data=data):
+                with self.assertRaises(ValueError) as caught:
+                    parse_usage(data)
+                self.assertEqual(str(caught.exception), "Orca output has no rateLimits object")
+                self.assertIsNone(caught.exception.__cause__)
+                self.assertIsNone(caught.exception.__context__)
+        self.assertEqual(parse_usage(output()), {"readings": [], "problems": []})
+
+    def test_invalid_top_level_hides_the_context_of_the_caller(self):
+        with self.assertRaises(ValueError) as caught:
+            try:
+                raise KeyError("private")
+            except KeyError:
+                parse_usage(None)
+        error = caught.exception
+        self.assertTrue(error.__suppress_context__)
+        self.assertNotIn("KeyError", "".join(
+            traceback.format_exception(type(error), error, error.__traceback__)))
+
+    def test_values_that_are_not_providers(self):
+        names = (None, True, 7, [], {}, "", "a b", "chef@example.test", "caf\u00e9",
+                 "bistro\n", "x" * 65)
+        entries = [provider(name, weekly=window()) for name in names]
+        entries += [None, *WRONG_TYPES, [provider(weekly=window())]]
+        self.assertEqual(parse_usage(output(*entries)), {"readings": [], "problems": []})
+        self.assertEqual(self.names(provider("x" * 64, weekly=window())), [("x" * 64, "weekly")])
+
+    def test_three_windows_and_no_other(self):
+        entry = provider(session=window(minutes=300), weekly=window(), monthly=window(minutes=43200),
+                         yearly=window())
+        self.assertEqual(self.names(entry),
+                         [("bistro", "5h"), ("bistro", "weekly"), ("bistro", "monthly")])
+
+    def test_ok_without_a_window_is_missing(self):
+        missing = problem("bistro", "missing")
+        for fields in ({}, {"buckets": None}, {"buckets": []}, {"updatedAt": None}):
+            with self.subTest(fields=fields):
+                self.assertEqual(parse_usage(output(provider(**fields))),
+                                 {"readings": [], "problems": [missing]})
+        self.assertEqual(parse_usage(output(provider(buckets=7)))["problems"],
+                         [problem("bistro", "bad_value"), missing])
+
+    def test_session_names(self):
+        cases = [(300, "5h"), ("300", "5h"), (60, "1h"), (1380, "23h"), (1440, "session"),
+                 (90, "session"), (30, "session"), (None, "session"), (0, "session")]
+        for minutes, name in cases:
+            with self.subTest(minutes=minutes):
+                self.assertEqual(self.one(session=window(minutes=minutes))[0]["window"], name)
+        self.assertEqual(self.one(weekly=window(minutes=300))[0]["window"], "weekly")
+
+    def test_buckets_replace_windows_only_with_items(self):
+        for buckets in (None, []):
+            self.assertEqual(self.names(provider(weekly=window(), buckets=buckets)),
+                             [("bistro", "weekly")])
+        entry = provider("corner-shop", weekly=window(99),
+                         buckets=[window(id="tea-weekly"), window(id="iced-tea-session", minutes=300),
+                                  window(id="tea-5h", minutes=300)])
+        self.assertEqual(self.names(entry), [("corner_shop_tea", "weekly"),
+                                             ("corner_shop_iced_tea", "5h"),
+                                             ("corner_shop_tea", "5h")])
+
+    def test_bucket_without_a_usable_id_uses_its_name(self):
+        for bucket_id in (None, 7, [], "", "tea", "-weekly", "tea-", "te a-weekly", "x" * 64 + "-5h"):
+            with self.subTest(bucket_id=bucket_id):
+                entry = provider(buckets=[window(id=bucket_id, name="Premium Tea_1-a")])
+                self.assertEqual(self.names(entry), [("bistro", "premium tea_1-a")])
+        self.assertEqual(self.names(provider(buckets=[window(name="Session", minutes=300)])),
+                         [("bistro", "5h")])
+
+    def test_bad_bucket_withholds_all_pools_of_its_provider(self):
+        bad = [None, *WRONG_TYPES]
+        bad += [window(name=name) for name in
+                (None, 7, [], "", "  ", "chef@example.test", "th\u00e9", "tea\n", "x" * 65)]
+        for bucket in bad:
+            for buckets in ([window(id="tea-5h"), bucket, window(id="ale-weekly")],
+                            [bucket, window(id="ale-weekly"), window(id="tea-5h")]):
+                with self.subTest(buckets=buckets):
+                    result = parse_usage(output(provider(buckets=buckets),
+                                                provider("cellar", weekly=window())))
+                    self.assertEqual([r["pool"] for r in result["readings"]], ["cellar"])
+                    self.assertCountEqual(result["problems"], [
+                        problem(p, "bad_value") for p in ("bistro", "bistro_tea", "bistro_ale")])
+
+    def test_mixed_buckets_withhold_all_pools_of_their_provider(self):
+        grouped = [window(id="tea-5h", minutes=300), window(id="ale-weekly")]
+        for bucket_id in (None, 7, "", "tea", "-weekly", "tea-", "tea.weekly"):
+            named = window(id=bucket_id, name="Weekly")
+            for buckets in ([named, *grouped], [*grouped, named], [grouped[0], named, grouped[1]]):
+                with self.subTest(buckets=buckets):
+                    result = parse_usage(output(provider(buckets=buckets),
+                                                provider("cellar", weekly=window())))
+                    self.assertEqual([r["pool"] for r in result["readings"]], ["cellar"])
+                    self.assertCountEqual(result["problems"], [
+                        problem(p, "bad_value") for p in ("bistro", "bistro_tea", "bistro_ale")])
+
+    def test_buckets_with_only_names_stay_valid(self):
+        entry = provider(buckets=[window(name="Chat"), window(30, id="tea", name="Completions")])
+        result = parse_usage(output(entry))
+        self.assertEqual([(r["pool"], r["window"], r["used_pct"]) for r in result["readings"]],
+                         [("bistro", "chat", 20), ("bistro", "completions", 30)])
+        self.assertEqual(result["problems"], [])
+
+    def test_buckets_of_a_wrong_type(self):
+        for buckets in (True, False, 0, 7, "", "text", {}, {"a": 1}):
+            with self.subTest(buckets=buckets):
+                reading, problems = self.one(weekly=window(), buckets=buckets)
+                self.assertEqual(reading["used_pct"], 20)
+                self.assertEqual(problems, [problem("bistro", "bad_value")])
+
+    def test_window_of_a_wrong_type(self):
+        for name in ("session", "weekly", "monthly"):
+            for value in WRONG_TYPES:
+                with self.subTest(name=name, value=value):
+                    reading, problems = self.one(**{name: value})
+                    self.assertEqual(reading, {
+                        "pool": "bistro", "window": name, "used_pct": None, "window_minutes": None,
+                        "reset_ts": None, "observed_ts": NOW - 60})
+                    self.assertEqual(problems, [problem("bistro", "bad_value")])
+
+    def test_bad_numbers(self):
+        common = [True, False, "", "text", "-1", "1e3", " 5", "\u0665", b"5", [], {}, -1,
+                  float("nan"), float("inf"), 10 ** 400]
+        cases = {
+            ("usedPercent", "used_pct"): common + [None],
+            ("windowMinutes", "window_minutes"): common + [0, "0", 527040.5],
+            ("resetsAt", "reset_ts"): common + [0, "0", 253402214400001],
+        }
+        for (source, field), values in cases.items():
+            for value in values:
+                with self.subTest(source=source, value=value):
+                    reading, problems = self.one(weekly={**window(), source: value})
+                    self.assertIsNone(reading["used_pct"])
+                    self.assertIsNone(reading[field])
+                    self.assertEqual(problems, [problem("bistro", "bad_value")])
+        for value in common + [None, 0, "0", 5e-324]:
+            with self.subTest(updated=value):
+                reading, problems = self.one(weekly=window(), updatedAt=value)
+                self.assertIsNone(reading["used_pct"])
+                self.assertIsNone(reading["observed_ts"])
+                self.assertEqual(reading["reset_ts"], NOW + 86400)
+                self.assertEqual(problems, [problem("bistro", "bad_value")])
+
+    def test_valid_numbers(self):
+        for value, expected in [(0, 0), (120, 120), ("42.5", 42.5)]:
+            reading, problems = self.one(weekly=window(value))
+            self.assertEqual((reading["used_pct"], problems), (expected, []))
+        reading, problems = self.one(weekly=window(minutes="527040", reset="253402214400000"),
+                                     updatedAt=str(NOW * MS + 500))
+        self.assertEqual(problems, [])
+        self.assertEqual((reading["window_minutes"], reading["reset_ts"], reading["observed_ts"]),
+                         (527040, 253402214400, NOW + 0.5))
+        for entry in ({"usedPercent": 5}, window(5, None, None)):
+            reading, problems = self.one(weekly=entry)
+            self.assertEqual((reading["used_pct"], problems), (5, []))
+            self.assertIsNone(reading["window_minutes"])
+            self.assertIsNone(reading["reset_ts"])
+
+    def test_missing_percentage_and_time(self):
+        entry = provider(weekly={"windowMinutes": 10080})
+        self.assertEqual(parse_usage(output(entry))["problems"], [problem("bistro", "bad_value")])
+        entry = provider(weekly=window())
+        del entry["updatedAt"]
+        self.assertEqual(parse_usage(output(entry))["problems"], [problem("bistro", "bad_value")])
+
+    def test_one_problem_for_two_bad_windows(self):
+        entry = provider(session=window(None), weekly=window(None))
+        result = parse_usage(output(entry))
+        self.assertEqual(len(result["readings"]), 2)
+        self.assertEqual(result["problems"], [problem("bistro", "bad_value")])
+
+    def test_status(self):
+        for status in (None, *WRONG_TYPES, "error", "unavailable", "OK"):
+            with self.subTest(status=status):
+                entry = provider(status=status, weekly=window(), buckets=[7])
+                self.assertEqual(parse_usage(output(entry)), {
+                    "readings": [], "problems": [problem("bistro", "unavailable")]})
+        self.assertEqual(parse_usage(output(provider(status="fetching", weekly=window()))),
+                         {"readings": [], "problems": [problem("bistro", "missing")]})
+
+    def test_unavailable_pool_has_no_readings_in_any_order(self):
+        entries = [provider("corner-shop", weekly=window()), provider("corner_shop", status="error")]
+        for order in (entries, entries[::-1]):
+            self.assertEqual(parse_usage(output(*order)), {
+                "readings": [], "problems": [problem("corner_shop", "unavailable")]})
+
+
+class PrivacyTests(unittest.TestCase):
+    def setUp(self):
+        self.count = 0
+
+    def mark(self):
+        self.count += 1
+        return f"marker{self.count}@example.test"
+
+    def private_output(self):
+        mark = self.mark
+
+        def private_window(**fields):
+            return window(resetDescription=mark(), secret=mark(), **fields)
+
+        def private_provider(name, **fields):
+            return provider(name, **{
+                "planType": mark(), "error": mark(), "extraUsage": {"unit": mark()},
+                "usageMetadata": {"account": {"id": mark(), "email": mark()}}, mark(): mark(),
+                **fields})
+
+        def bad_window():
+            return {"usedPercent": mark(), "windowMinutes": mark(), "resetsAt": mark(),
+                    "resetDescription": mark()}
+
+        data = output(
+            private_provider("bistro", session=private_window(), weekly=bad_window(), monthly=mark()),
+            private_provider("cellar", weekly=private_window(), updatedAt=mark(), buckets=mark()),
+            private_provider("market", buckets=[
+                private_window(id="tea-weekly", name=mark(), group=mark(), windowName=mark())]),
+            private_provider("grocer", buckets=[
+                private_window(id=mark(), name="Chat", group=mark())]),
+            private_provider("garden", buckets=[private_window(id=mark(), name=mark()), mark()]),
+            private_provider("bakery", status=mark(), weekly=private_window()),
+            private_provider(mark(), weekly=private_window()),
+        )
+        data["result"]["rateLimits"].update({mark(): mark(), "accounts": [{"email": mark()}]})
+        data["result"].update(accounts=[{"id": mark(), "email": mark()}], owner=mark())
+        data.update(id=mark(), _meta={"runtimeId": mark()})
+        return data
+
+    def assert_clean(self, value):
+        self.assertGreater(self.count, 0)
+        self.assertNotIn("marker", value)
+        self.assertNotIn("example.test", value)
+
+    def test_no_marker_in_the_result(self):
+        data = self.private_output()
+        pools = ["bistro", "cellar", "market_tea", "grocer", "garden", "bakery", "grill"]
+        parsed = parse_usage(data)
+        read = read_usage(pools, run=lambda _: json.dumps(data), clock=lambda: NOW,
+                          wait=lambda _: None)
+        self.assertGreater(len(parsed["readings"]), 5)
+        for result in (parsed, read):
+            self.assert_clean(repr(result))
+            for reading in result["readings"]:
+                self.assertEqual(set(reading), FIELDS)
+            for item in result["problems"]:
+                self.assertEqual(set(item), {"pool", "reason"})
+
+    def test_no_marker_in_an_exception(self):
+        for data in (self.mark(), [self.mark()], {self.mark(): self.mark()},
+                     {"result": self.mark()}, {"result": {"rateLimits": self.mark()}}):
+            with self.assertRaises(ValueError) as caught:
+                parse_usage(data)
+            error = caught.exception
+            self.assertIsNone(error.__cause__)
+            self.assertIsNone(error.__context__)
+            self.assert_clean(repr(error) + "".join(
+                traceback.format_exception(type(error), error, error.__traceback__)))
+
+    def test_no_marker_after_a_failed_command(self):
+        def fail(_):
+            raise subprocess.CalledProcessError(1, ["orca"], self.mark(), self.mark())
+
+        for run in (fail, lambda _: self.mark(), lambda _: '{"result": "' + self.mark()):
+            result = read_usage(["bistro"], run=run, clock=lambda: NOW, wait=lambda _: None)
+            self.assertEqual(result, {"readings": [],
+                                      "problems": [problem("bistro", "command_failed")]})
+
+
+class ReadTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.waits = []
+
+    def read(self, pools, *outputs, now=NOW, **options):
+        """Each output is returned by one run. An exception is raised."""
+        self.calls.clear()
+        self.waits.clear()
+
+        def run(arguments):
+            self.calls.append(arguments)
+            item = outputs[len(self.calls) - 1]
+            if isinstance(item, Exception):
+                raise item
+            return json.dumps(item) if isinstance(item, dict) else item
+
+        return read_usage(pools, run=run, clock=lambda: now, wait=self.waits.append, **options)
+
+    def assert_runs(self, count):
+        self.assertEqual(len(self.calls), count)
+        self.assertEqual(self.waits, [5] * (count - 1))
+
+    def test_good_output_needs_one_run_and_keeps_requested_pools(self):
+        data = output(provider(weekly=window()), provider("cellar", weekly=window(None)),
+                      provider("market", status="error"))
+        result = self.read(["bistro"], data)
+        self.assertEqual([r["pool"] for r in result["readings"]], ["bistro"])
+        self.assertEqual(result["problems"], [])
+        self.assert_runs(1)
+
+    def test_pools_argument(self):
+        data = output(provider(weekly=window()))
+        for pools in (("bistro",), {"bistro"}, ["bistro", "bistro"]):
+            self.assertEqual(len(self.read(pools, data)["readings"]), 1)
+        self.assertEqual(self.read([], data), {"readings": [], "problems": []})
+        for pools in ("bistro", "", b"bistro", b"", bytearray(), None, 7, {}, {"bistro": 1},
+                      frozenset(["bistro"]), iter(["bistro"]), ["bistro", None], [["bistro"]]):
+            with self.subTest(pools=pools):
+                with self.assertRaises(ValueError):
+                    self.read(pools, data)
+                self.assertEqual(self.calls, [])
+
+    def test_unavailable_does_not_cause_a_second_run(self):
+        data = output(provider("corner-shop", status="error"))
+        result = self.read(["corner_shop", "corner_shop_tea"], data)
+        self.assertEqual(result["problems"], [problem("corner_shop", "unavailable"),
+                                              problem("corner_shop_tea", "unavailable")])
+        self.assert_runs(1)
+
+    def test_max_age_argument(self):
+        data = output(provider(weekly=window()))
+        for max_age in (True, False, -1, -0.5, float("nan"), float("inf"), float("-inf"),
+                        "1800", "", b"1", [], {}):
+            with self.subTest(max_age=max_age):
+                with self.assertRaises(ValueError):
+                    self.read(["bistro"], data, max_age=max_age)
+                self.assertEqual(self.calls, [])
+        for max_age in (None, 60, 60.5, 10 ** 400):
+            self.assertEqual(self.read(["bistro"], data, max_age=max_age)["problems"], [])
+        self.assertEqual(self.read(["bistro"], data, now=NOW - 60, max_age=0)["problems"], [])
+
+    def test_unavailable_prefix_does_not_hide_a_provider_without_a_window(self):
+        data = output(provider(status="error"), provider("bistro-go"))
+        self.assertEqual(self.read(["bistro_go"], data, data)["problems"],
+                         [problem("bistro_go", "missing")])
+        self.assert_runs(2)
+
+    def test_unavailable_prefix_needs_the_separator(self):
+        data = output(provider(status="error"))
+        self.assertEqual(self.read(["bistrot"], data, data)["problems"],
+                         [problem("bistrot", "missing")])
+
+    def test_unavailable_prefix_does_not_hide_a_pool_with_readings(self):
+        data = output(provider(status="error"), provider("bistro_tea", weekly=window()))
+        result = self.read(["bistro_tea"], data)
+        self.assertEqual((len(result["readings"]), result["problems"]), (1, []))
+
+    def test_missing(self):
+        cases = [output(), output(provider()), output(provider(status="fetching"))]
+        for data in cases:
+            with self.subTest(data=data):
+                self.assertEqual(self.read(["bistro"], data, data),
+                                 {"readings": [], "problems": [problem("bistro", "missing")]})
+                self.assert_runs(2)
+        data = output(provider(status="fetching"))
+        self.assertEqual(self.read(["bistro_tea"], data, data)["problems"],
+                         [problem("bistro_tea", "missing")])
+
+    def test_age_limit(self):
+        def aged(seconds):
+            return output(provider(weekly=window(95), updatedAt=(NOW - seconds) * MS))
+
+        self.assertEqual(self.read(["bistro"], aged(1800))["problems"], [])
+        result = self.read(["bistro"], aged(1801), aged(1801))
+        self.assertEqual(result["problems"], [problem("bistro", "too_old")])
+        self.assertEqual(result["readings"][0]["used_pct"], 95)
+        self.assert_runs(2)
+        self.assertEqual(self.read(["bistro"], aged(11), aged(11), max_age=10)["problems"],
+                         [problem("bistro", "too_old")])
+        self.assertEqual(self.read(["bistro"], aged(10 ** 6), max_age=None)["problems"], [])
+
+    def test_time_later_than_the_clock(self):
+        data = output(provider(session=window(), weekly=window(), updatedAt=(NOW + 1) * MS))
+        result = self.read(["bistro"], data, data)
+        self.assertEqual(result["problems"], [problem("bistro", "bad_value")])
+        self.assertEqual([r["used_pct"] for r in result["readings"]], [20, 20])
+        self.assertEqual(self.read(["bistro"], data, now=NOW + 1)["problems"], [])
+
+    def test_a_pool_can_have_two_problems(self):
+        data = output(provider(session=window(None), weekly=window(), updatedAt=MS))
+        self.assertEqual(self.read(["bistro"], data, data)["problems"],
+                         [problem("bistro", "bad_value"), problem("bistro", "too_old")])
+
+    def test_second_output_replaces_the_first(self):
+        bad, good = output(provider(weekly=window(None))), output(provider(weekly=window(30)))
+        result = self.read(["bistro"], bad, good)
+        self.assertEqual((result["readings"][0]["used_pct"], result["problems"]), (30, []))
+        self.assert_runs(2)
+        self.assertEqual(self.read(["bistro"], bad, output()),
+                         {"readings": [], "problems": [problem("bistro", "missing")]})
+
+    def test_invalid_second_output_keeps_the_first(self):
+        old = output(provider(weekly=window(95), updatedAt=MS))
+        for second in ("not JSON", {"result": 7}, OSError()):
+            result = self.read(["bistro"], old, second)
+            self.assertEqual(result["readings"][0]["used_pct"], 95)
+            self.assertEqual(result["problems"], [problem("bistro", "too_old")])
+            self.assert_runs(2)
+
+    def test_failed_command(self):
+        good = output(provider(weekly=window()))
+        failures = [OSError(), subprocess.TimeoutExpired(["orca"], 20),
+                    subprocess.CalledProcessError(1, ["orca"]), "", "not JSON", "[]", "null", "7",
+                    "[" * 200000, b"\xff\xfe\xff", None, {"ok": False}]
+        for failure in failures:
+            with self.subTest(failure=str(failure)[:20]):
+                self.assertEqual(self.read(["cellar", "bistro"], failure, failure), {
+                    "readings": [], "problems": [problem("bistro", "command_failed"),
+                                                 problem("cellar", "command_failed")]})
+                self.assert_runs(2)
+                self.assertEqual(self.read(["bistro"], failure, good)["problems"], [])
+
+    def test_wrong_type_in_each_position(self):
+        """Replace each value of a full output with each wrong type."""
+        full = output(provider(session=window(), weekly=window(), monthly=window()),
+                      provider("cellar", buckets=[window(id="tea-weekly", name="Tea"),
+                                                  window(id="ale-5h", name="Ale")]),
+                      provider("market", buckets=[window(name="Chat"), window(name="Mail")]))
+
+        def paths(value, path=()):
+            yield path
+            children = (value.items() if isinstance(value, dict)
+                        else enumerate(value) if isinstance(value, list) else ())
+            for key, child in children:
+                yield from paths(child, path + (key,))
+
+        count = 0
+        for path in paths(full):
+            for wrong in (None, *WRONG_TYPES):
+                holder = {"root": deepcopy(full)}
+                target, key = holder, "root"
+                for step in path:
+                    target, key = target[key], step
+                target[key] = wrong
+                text = json.dumps(holder["root"])
+                pools = ["bistro", "cellar_ale", "cellar_tea", "market"]
+                with self.subTest(path=path, wrong=wrong):
+                    result = self.read(pools, text, text)
+                    self.assertEqual(set(result), {"readings", "problems"})
+                    for reading in result["readings"]:
+                        self.assertEqual(set(reading), FIELDS)
+                    for pool in pools:
+                        grade_pool(pool, result["readings"], settings(*pools), NOW)
+                count += 1
+        self.assertGreater(count, 300)
+
+    def test_command_name(self):
+        data = output(provider(weekly=window()))
+        cases = [("linux", {}, "orca-ide"), ("darwin", {}, "orca"), ("win32", {}, "orca"),
+                 ("linux", {"ORCA_CLI_COMMAND": ""}, "orca-ide"),
+                 ("linux", {"ORCA_CLI_COMMAND": "/example app/orca"}, "/example app/orca")]
+        for platform, environment, command in cases:
+            with self.subTest(platform=platform, environment=environment):
+                with mock.patch.object(usage_orca.sys, "platform", platform), \
+                        mock.patch.dict(usage_orca.os.environ, environment, clear=True):
+                    self.read(["bistro"], data)
+                self.assertEqual(self.calls, [[command, "account", "list", "--json"]])
+
+    def test_default_run_has_no_shell_and_a_time_limit(self):
+        done = subprocess.CompletedProcess([], 0, json.dumps(output(provider(weekly=window()))).encode())
+        with mock.patch.object(usage_orca.subprocess, "run", return_value=done) as run:
+            result = read_usage(["bistro"], clock=lambda: NOW, wait=self.waits.append)
+        self.assertEqual((len(result["readings"]), result["problems"]), (1, []))
+        run.assert_called_once()
+        arguments, options = run.call_args
+        self.assertEqual(arguments[0][1:], ["account", "list", "--json"])
+        self.assertEqual(options, {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE,
+                                   "stderr": subprocess.DEVNULL, "timeout": 20, "check": True})
+
+
+class GradeTests(unittest.TestCase):
+    def grade(self, pool, *providers):
+        readings = parse_usage(output(*providers))["readings"]
+        return grade_pool(pool, readings, settings(pool), NOW)
+
+    def test_grades_of_parsed_readings(self):
+        cases = [(window(20), "GREEN"), (window(100, reset=(NOW + 6 * 86400) * MS), "RED"),
+                 (window(None), "UNKNOWN"), (7, "UNKNOWN")]
+        for weekly, expected in cases:
+            with self.subTest(expected=expected, weekly=weekly):
+                entry = provider(session=window(10, 300, (NOW + 3600) * MS), weekly=weekly)
+                result = self.grade("bistro", entry)
+                self.assertEqual(result["grade"], expected)
+                self.assertEqual(list(result["windows"]), ["5h", "weekly"])
+
+    def test_bad_bucket_cannot_leave_a_green_pool(self):
+        good = window(5, 300, (NOW + 3600) * MS, id="tea-5h")
+        self.assertEqual(self.grade("bistro_tea", provider(buckets=[good]))["grade"], "GREEN")
+        for name in ("T\u00e9", "Weekly"):
+            with self.subTest(name=name):
+                entry = provider(buckets=[good, window(100, id="tea.weekly", name=name)])
+                self.assertEqual(self.grade("bistro_tea", entry)["grade"], "UNKNOWN")
+
+    def test_bad_time_is_unknown(self):
+        self.assertEqual(self.grade("bistro", provider(weekly=window(), updatedAt=None))["grade"],
+                         "UNKNOWN")
+
+
+if __name__ == "__main__":
+    unittest.main()
