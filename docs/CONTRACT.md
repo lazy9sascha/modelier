@@ -74,6 +74,7 @@ If a reset passed and no known reading is from the current cycle, the window is 
 
 - The base is the newest reading with a reset. The percentage is the highest of all readings with a reset that are 60 seconds or less older than the base.
 - If two base readings have the same time and different resets, use the later reset.
+- The base also gives `window_minutes`. If readings have the same time as the base, a number wins over `null`. If they have different numbers, the usage of the window is unknown. This rule also applies when no reading has a reset.
 - A reading without a reset can increase the percentage. It never decreases it, and it never removes the reset. Ignore it if it is more than 60 seconds older than the base.
 - If no reading has a reset, use the newest reading and the same 60-second rule.
 
