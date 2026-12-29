@@ -1,8 +1,8 @@
 # Quota types
 
-Status: proposal for version 0.2. The public release needs it.
+Status: complete in version 0.2. [The contract](CONTRACT.md) has the exact rules, and [the policy page](POLICY.md) has the fields.
 
-Version 0.1 knows two types of pool: a pool with a used percentage and a reset, and a pool without a limit. Users of Modelier have more types of subscription and API key. Each one must have a safe result, also when Modelier cannot read its usage.
+Version 0.1 knows two types of pool: a pool with a used percentage and a reset, and a pool without a limit. Users of Modelier have more types of subscription and API key. Version 0.2 gives each one a safe result, also when Modelier cannot read its usage.
 
 ## The types
 
@@ -53,15 +53,7 @@ One run can use more than one source, because one user can have subscriptions in
 
 Small adapters for providers can come later as separate files. An adapter needs an official usage API. It does not read a web page or the login of a different program.
 
-## Work
+## Decisions
 
-1. Add the types to the contract and the policy, with one example for each type.
-2. Add more than one pool for a route.
-3. Add budgets, balances, counts and `blind`.
-4. Add the source `command`, and more than one source in one run.
-5. Test each type with no reading, an old reading, a bad reading and a full pool.
-
-## Open decisions
-
-- Does a pool with a prepaid balance use a warning by amount, or by days that are left at the present speed? The proposal is the amount, because it needs no history.
-- Does `blind` have a time after an error of the limit? The proposal is yes, with the failover in version 0.4.
+- A prepaid balance uses a warning by amount, not by days that remain. An amount needs no history.
+- `blind` has no memory of an error at the limit. Failover in version 0.4 can add this.
