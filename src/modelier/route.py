@@ -107,9 +107,11 @@ def _cell(policy, tier, domain):
 
 def _grade(pool, readings, settings, now, max_age):
     grade = grade_pool(pool, readings, settings, now)
-    if max_age is not None and grade["grade"] != "RED" and any(
-            now - window["observed_ts"] > max_age for window in grade["windows"].values()):
+    windows = grade["windows"].values()
+    old = max_age is not None and any(now - window["observed_ts"] > max_age for window in windows)
+    if old and grade["grade"] != "RED":
         grade["grade"] = "UNKNOWN"
+    grade["full"] = not old and all(window["used_pct"] is not None for window in windows)
     return grade
 
 
@@ -124,9 +126,7 @@ def _rejection(route, pool, pool_grade, excluded, allow_overflow):
     if grade["grade"] == "RED" and pool["overflow"]:
         if route["pool"] not in allow_overflow:
             return "overflow_not_permitted"
-        # Paid usage needs a full reading.
-        unknown = any(window["used_pct"] is None for window in grade["windows"].values())
-        return "pool_UNKNOWN" if unknown else None
+        return None if grade["full"] else "pool_UNKNOWN"  # paid usage needs a full reading
     return f"pool_{grade['grade']}" if grade["grade"] in ("RED", "UNKNOWN") else None
 
 

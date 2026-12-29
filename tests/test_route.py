@@ -266,6 +266,16 @@ class RejectionTests(RouteCase):
         result = self.select(policy, weekly, reading("cook", 20, "5h"), allow_overflow=["cook"])
         self.assert_routes(result, "cook")
 
+    def test_overflow_needs_a_new_reading_of_each_window(self):
+        policy = build(("cook", 10), pools={"cook": {"overflow": True}})
+        rows = [reading("cook", 99), reading("cook", 20, "5h", observed_ts=NOW - 61)]
+        for max_age, expected in [(60, [("cook", "pool_UNKNOWN")]), (61, []), (None, [])]:
+            with self.subTest(max_age=max_age):
+                result = self.select(policy, *rows, max_age=max_age, allow_overflow=["cook"])
+                self.assert_rejected(result, *expected)
+        self.assert_rejected(self.select(policy, *rows, max_age=60),
+                             ("cook", "overflow_not_permitted"))
+
     def test_unknown_window_does_not_change_other_red_pools(self):
         policy = build(("cook", 10), ("wine", 20), pools={"wine": {"vetoed_by": "cook"}})
         result = self.select(policy, reading("cook", 99), reading("cook", None, "5h"),
