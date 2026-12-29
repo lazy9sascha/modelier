@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "settings": {
+    "pools": {
+      "bakery": {},
+      "mill": {}
+    }
+  },
+  "routes": {
+    "baker": {"agent": "bakery-cli", "model": "bakery-loaf", "vendor": "bakery", "pool": "bakery"},
+    "miller": {"agent": "mill-cli", "model": "mill-grain", "vendor": "mill", "pool": "mill"}
+  },
+  "cells": {
+    "trivial": {
+      "*": [
+        {"route": "baker", "rank": 10},
+        {"route": "miller", "rank": 20}
+      ]
+    },
+    "fast": {
+      "*": [
+        {"route": "baker", "rank": 10},
+        {"route": "miller", "rank": 20}
+      ]
+    },
+    "standard": {
+      "*": [
+        {"route": "baker", "rank": 10},
+        {"route": "miller", "rank": 20}
+      ]
+    },
+    "frontier": {
+      "*": [
+        {"route": "baker", "rank": 10},
+        {"route": "miller", "rank": 20}
+      ]
+    }
+  }
+}

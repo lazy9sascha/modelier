@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "settings": {
+    "pools": {
+      "kitchen": {"overflow": true},
+      "pantry": {"vetoed_by": "pantry_direct"},
+      "pantry_direct": {},
+      "deli": {},
+      "well": {"unmetered": true}
+    }
+  },
+  "routes": {
+    "chef": {"agent": "kitchen-cli", "model": "kitchen-grand", "vendor": "kitchen", "pool": "kitchen"},
+    "cook": {"agent": "kitchen-cli", "model": "kitchen-petit", "vendor": "kitchen", "pool": "kitchen"},
+    "keeper": {"agent": "pantry-cli", "model": "pantry-reserve", "vendor": "pantry", "pool": "pantry"},
+    "clerk": {"agent": "pantry-cli", "model": "pantry-basket", "vendor": "pantry", "pool": "pantry_direct"},
+    "server": {"agent": "deli-cli", "model": "deli-platter", "vendor": "deli", "pool": "deli"},
+    "spring": {"agent": "well-cli", "model": "well-spring", "vendor": "well", "pool": "well"}
+  },
+  "cells": {
+    "trivial": {
+      "*": [
+        {"route": "cook", "rank": 10, "effort": "low"},
+        {"route": "spring", "rank": 5, "effort": "low"},
+        {"route": "clerk", "rank": 20, "effort": "low"}
+      ]
+    },
+    "fast": {
+      "*": [
+        {"route": "cook", "rank": 10, "effort": "low"},
+        {"route": "spring", "rank": 5, "effort": "low"},
+        {"route": "keeper", "rank": 20, "effort": "low"}
+      ]
+    },
+    "standard": {
+      "*": [
+        {"route": "chef", "rank": 10, "effort": "medium"},
+        {"route": "server", "rank": 20, "effort": "medium"},
+        {"route": "keeper", "rank": 30, "effort": "medium"},
+        {"route": "clerk", "rank": 40, "effort": "medium"}
+      ]
+    },
+    "frontier": {
+      "*": [
+        {"route": "chef", "rank": 10, "effort": "high"},
+        {"route": "keeper", "rank": 20, "effort": "high"},
+        {"route": "server", "rank": 30, "effort": "high", "emergency": true}
+      ]
+    }
+  },
+  "adjust": [
+    {
+      "route": "server",
+      "add": 10,
+      "hours": {"timezone": "UTC", "days": [0, 1, 2, 3, 4], "ranges": [[9, 18]]}
+    }
+  ],
+  "order": [
+    {
+      "route": "spring",
+      "tiers": ["trivial", "fast"],
+      "after": ["cook"],
+      "before": "*",
+      "when_grade": ["GREEN"]
+    }
+  ]
+}

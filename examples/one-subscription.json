@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "settings": {
+    "pools": {
+      "orchard": {}
+    }
+  },
+  "routes": {
+    "sprout": {"agent": "orchard-cli", "model": "orchard-sprout", "vendor": "orchard", "pool": "orchard"},
+    "bough": {"agent": "orchard-cli", "model": "orchard-bough", "vendor": "orchard", "pool": "orchard"},
+    "crown": {"agent": "orchard-cli", "model": "orchard-crown", "vendor": "orchard", "pool": "orchard"}
+  },
+  "cells": {
+    "trivial": {
+      "*": [
+        {"route": "sprout", "rank": 10}
+      ]
+    },
+    "fast": {
+      "*": [
+        {"route": "sprout", "rank": 10}
+      ]
+    },
+    "standard": {
+      "*": [
+        {"route": "bough", "rank": 10}
+      ]
+    },
+    "frontier": {
+      "*": [
+        {"route": "crown", "rank": 10}
+      ]
+    }
+  }
+}
