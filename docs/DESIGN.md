@@ -118,7 +118,7 @@ These two rules work together. The first rule prevents early use of the full wee
    - The five-hour window keeps its limits. This rule never permits paid extra usage.
    - Example: a weekly window at 95% resets in 10 active hours. The router prefers this pool and does not hold it back.
 
-The answer of `route` gives the reason, for example `expiring: 10.0 active hours left`.
+The answer of `route` gives the reason, for example `weekly 95% expiring`.
 
 ## Use from the private router
 

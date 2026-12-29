@@ -88,7 +88,7 @@ If a window has no active time in its full length, do not apply the pace and exp
 - The reset is later than `now`, and `expiring.active_hours` or less of active time is left.
 - The usage is not above `expiring_max_pct` of the pool.
 
-An expiring window is `GREEN`. The weekly usage of the pool then adds no penalty, and `pace_state` is never `OVER_DAILY`. The other windows keep their grades, and the worst window sets the grade of the pool. The private router must get the same rule before the parity check.
+An expiring window is `GREEN`. While a pool has an expiring window, only the usage of its windows of five hours or less adds a penalty, and `pace_state` is never `OVER_DAILY`. The other windows keep their grades, and the worst window sets the grade of the pool. The private router must get the same rule before the parity check.
 
 Three results of these rules are intentional:
 
