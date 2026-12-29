@@ -246,21 +246,18 @@ def _balance_amount(row):
     if any(row.get(field) is not None for field in incompatible):
         return None
     value = row.get("balance")
-    if type(value) is int and value < 0:
-        return value
-    if type(value) is float and value < 0 and math.isfinite(value):
-        return value
+    if type(value) in (int, float) and value < 0:
+        # Clamp before conversion because a large integer can overflow a float.
+        return float(max(value, -10**15))
     amount = _number(value)
     return amount if amount is not None and amount <= 10**15 else None
 
 
 def _balance_window(rows, now, thresholds):
-    newest = max(ts for ts, _ in rows)
-    recent = [(ts, amount) for ts, amount in rows
-              if newest - ts <= _CONFLICT_SECONDS and amount is not None]
-    # An invalid update cannot make an older known balance look fresh.
-    observed = max((ts for ts, _ in recent), default=newest)
-    amount = min((value for _, value in recent), default=None)
+    known = [(ts, amount) for ts, amount in rows if amount is not None]
+    observed = max(ts for ts, _ in (known or rows))
+    amount = min((value for ts, value in known if observed - ts <= _CONFLICT_SECONDS),
+                 default=None)
     base = _Reading(observed, None, None, None)
     window = _window("balance", base, now)
     grade = "UNKNOWN"
@@ -381,8 +378,7 @@ def _reason(windows, pace_state):
         if used is not None:
             label = f"{used:g}%"
         if name == "balance" and window["balance"] is not None:
-            amount = window["balance"]
-            label = f"{amount}.00" if type(amount) is int else f"{amount:.2f}"
+            label = f"{window['balance']:.2f}"
         if window["expiring"]:
             label += " expiring"
         elif window["grade"] != window["usage_grade"]:

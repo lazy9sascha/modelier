@@ -109,9 +109,9 @@ Supply a normalized reading in a usage file or on standard input.
 {"pool": "meadow", "window": "balance", "balance": 12, "observed_ts": 1893456000}
 ```
 
-This reading gives `GREEN` with the reason `balance 12.00`. An amount above 2 and below 12 gives `AMBER`. An amount of 2 or less gives `RED`. Report debt as a negative JSON number. Omit usage, limit, reset and duration fields or give them as `null`. Only the `balance` window accepts a balance field.
+This reading gives `GREEN` with the reason `balance 12.00`. An amount above 2 and below 12 gives `AMBER`. An amount of 2 or less gives `RED`. Report debt as a negative JSON number. Modelier treats amounts below -1000000000000000, including negative infinity, as -1000000000000000. NaN and positive infinity give unknown readings. Omit usage, limit, reset and duration fields or give them as `null`. Only the `balance` window accepts a balance field.
 
-The lowest known balance within 60 seconds of the newest observation counts. Without a reading or without the setting, the balance grade is `UNKNOWN`. The pool can also have other windows. The worst grade counts, and the balance adds no quota penalty or pace and cannot expire. Age limits still apply. You can use the pool in `extra_pools` or as a veto.
+The newest known balance sets the time for age checks. The lowest balance from that time back through the previous 60 seconds counts. An invalid update cannot hide a low balance or make an old reading fresh. Without a known amount or without the setting, the balance grade is `UNKNOWN`. The pool can also have other windows. The worst grade counts, and the balance adds no quota penalty or pace and cannot expire. Age limits still apply. You can use the pool in `extra_pools` or as a veto.
 
 ## `settings.pools.<id>.session_penalty`
 

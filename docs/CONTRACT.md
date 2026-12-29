@@ -81,9 +81,9 @@ The order of the input never changes the result. If the evidence is not sufficie
 
 **Prepaid balance.** For the exact window name `balance`, use these rules in place of the percentage, cycle and join rules. The pool, observation time and 31-day lifetime checks still apply.
 
-- The field `balance` gives the remaining amount from 0 to 1000000000000000 inclusive. The reading number rules apply. A finite negative JSON number represents debt and is always `RED` for a configured balance. A signed string is invalid.
+- The field `balance` gives the remaining amount from 0 to 1000000000000000 inclusive. The reading number rules apply. A negative number represents debt and is always `RED` for a configured balance. Store the amount as a float. Before conversion, clamp any amount below -1000000000000000, including negative infinity, to -1000000000000000. NaN, positive infinity and signed strings remain invalid.
 - Each of `used_pct`, `used`, `limit`, `reset_ts` and `window_minutes` must be absent or `null`. Any other value makes the balance unknown. In any other window, the presence of a `balance` field makes usage unknown, even with `null`.
-- Take the newest observation and those at most 60 seconds older. Use the lowest known balance among them and the time of the newest known observation for age checks. With no known amount in that interval, use an unknown balance and the newest time.
+- Ignore unknown readings if any amount is known. Use the lowest amount among the newest known reading and all known readings at most 60 seconds older. Use the time of the newest known reading for age checks. If no amount is known, use an unknown balance and the newest observation time.
 - At or below `minimum` the grade is `RED`. Above it and below `warning` the grade is `AMBER`. At or above `warning` the grade is `GREEN`. A metered pool with the setting requires a balance reading. A balance window without the setting is `UNKNOWN`.
 - The window has numeric `balance` or `null` and `used_pct: null`. Its reason gives the amount to two decimal places, for example `balance 12.00`, or `balance unknown`. Copy no reading text. The balance contributes no pace, expiry or quota penalty. The worst window grade counts. The usual age, required window, veto and extra pool rules apply.
 

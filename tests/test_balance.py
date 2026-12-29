@@ -72,7 +72,7 @@ class BalanceTest(unittest.TestCase):
                 policy(dict(PREPAID, **{flag: False}))
 
     def test_amounts(self):
-        for amount, expected in [(-10**16, "RED"), (-0.1, "RED"), (0, "RED"), (2, "RED"),
+        for amount, expected in [(-1, "RED"), (-0.1, "RED"), (0, "RED"), (2, "RED"),
                                  (2.01, "AMBER"), (11.99, "AMBER"), ("12.00", "GREEN"),
                                  ("999999999999999", "GREEN"), (10**15, "GREEN")]:
             with self.subTest(amount=amount):
@@ -80,6 +80,7 @@ class BalanceTest(unittest.TestCase):
                 self.assertEqual((result["grade"], result["usage_grade"]), (expected, expected))
                 self.assertEqual(result["reason"], f"balance {float(amount):.2f}")
                 window = result["windows"]["balance"]
+                self.assertIsInstance(window["balance"], float)
                 self.assertEqual(window["balance"], float(amount))
                 self.assertIsNone(window["used_pct"])
                 self.assertIsNone(result["used_pct"])
@@ -88,8 +89,18 @@ class BalanceTest(unittest.TestCase):
                 self.assertFalse(result["expiring"])
                 self.assertNotIn("private", str(result))
 
+    def test_debt_floor(self):
+        for debt in (-10**15, -10**15 - 1, -10**400, -1e300, -math.inf):
+            with self.subTest(debt=debt):
+                result = grade(reading(debt))
+                self.assertEqual(result["grade"], "RED")
+                self.assertEqual(result["reason"], "balance -1000000000000000.00")
+                amount = result["windows"]["balance"]["balance"]
+                self.assertIsInstance(amount, float)
+                self.assertEqual(amount, -1e15)
+
     def test_bad_readings(self):
-        for amount in (None, True, False, [], {}, math.nan, math.inf, -math.inf, 10**15 + 1,
+        for amount in (None, True, False, [], {}, math.nan, math.inf, 10**15 + 1,
                        "-1", "1e2", " 12", "1000000000000000", "private", b"12"):
             with self.subTest(amount=amount):
                 result = grade(reading(amount))
@@ -142,9 +153,32 @@ class BalanceTest(unittest.TestCase):
         self.assertEqual(expected["windows"]["balance"]["observed_ts"], NOW)
         for order in itertools.permutations(rows):
             self.assertEqual(grade(*order), expected)
-        self.assertEqual(grade(reading(None), reading(12, 61))["grade"], "UNKNOWN")
+        self.assertEqual(grade(reading(None), reading(12, 61))["grade"], "GREEN")
         self.assertEqual(grade(reading(12), reading(1, -1))["grade"], "GREEN")
         self.assertEqual(grade(reading(12), reading(1))["grade"], "RED")
+
+    def test_unknown_updates_do_not_move_the_join_or_age(self):
+        cases = [
+            ([reading(1, 70), reading(12, 20), reading(None)], 20, 1, "RED"),
+            ([reading(1, 61), reading(None)], 61, 1, "RED"),
+            ([reading(12, 31), reading(None)], 31, 12, "UNKNOWN"),
+            ([reading(1, 81), reading(12, 20), reading(math.nan)], 20, 12, "GREEN"),
+            ([reading(None, 20), reading(math.inf)], 0, None, "UNKNOWN"),
+        ]
+        wallet = dict(PREPAID, max_age=30)
+        veto = policy(veto=True)
+        for rows, age, amount, expected in cases:
+            result = grade(*rows, wallet=wallet)
+            window = result["windows"]["balance"]
+            self.assertEqual(window["observed_ts"], NOW - age)
+            self.assertEqual(window["balance"], amount)
+            self.assertEqual(result["grade"], expected)
+            for order in itertools.permutations(rows):
+                with self.subTest(order=order):
+                    self.assertEqual(grade(*order, wallet=wallet), result)
+                    if expected == "RED":
+                        rejected = route(veto, order)["rejected"]
+                        self.assertEqual(rejected[0]["reason"], "vetoed_by_wallet")
 
     def test_age(self):
         wallet = dict(PREPAID, max_age=30)
