@@ -1,0 +1,148 @@
+# Policy file
+
+The policy file tells Modelier which models you have, which quota they use and when to prefer each one. It is one JSON object in UTF-8. Read [the example](../examples/policy.json) first.
+
+[The contract](CONTRACT.md) is the source for the names and types. This page explains how to write the file.
+
+Modelier rejects the full file if one field is not valid. The error shows the path of the field and the reason, for example `cells.fast.coding[1].route: is an unknown route`. These rules apply to all sections:
+
+- An unknown field or a repeated key is an error.
+- `true` and `false` are not numbers.
+- A name or a text value must not be empty.
+- A list must not be empty, unless the table permits it.
+- A time zone is `UTC` or an exact name from the time zone data of the system, for example `Asia/Seoul`. `asia/seoul` is an error.
+
+The policy does not show if Orca can run a route. It also does not contain privacy, capabilities or catalog state. The program that calls Modelier checks these items and removes the routes that it cannot use. It also selects advisory reviewers.
+
+## Top level
+
+| Field | Necessary | Meaning |
+|---|---|---|
+| `schema` | Yes | The version of the format. It must be `1`. |
+| `settings` | No | How to grade the quota. |
+| `routes` | Yes | The models that you can use. |
+| `cells` | Yes | The routes for each type of task. |
+| `adjust` | No | Rank changes for a period or for some hours. The default is an empty list. |
+| `order` | No | Fixed positions between routes. The default is an empty list. |
+
+## `settings`
+
+| Field | Default | Meaning |
+|---|---|---|
+| `timezone` | `"UTC"` | The time zone of `quiet_hours`. |
+| `quiet_hours` | `null` | The hours when you do not work, as `[start, end]`. Use whole hours from 0 to 24. `[22, 6]` goes across midnight. The two values must be different hours of the day, so `[0, 24]` is an error. |
+| `thresholds` | See below | The limits between the grades. |
+| `expiring` | See below | The rules for quota that is near its reset. |
+| `pools` | `{}` | One object for each quota. |
+
+## `settings.thresholds`
+
+| Field | Default | Range | Meaning |
+|---|---|---|---|
+| `amber` | 60 | 0 to 100 | From this used percentage, a pool is `AMBER`. It must be lower than `red`. |
+| `red` | 85 | 0 to 100 | Above this used percentage, a pool is `RED`. |
+| `pace_floor` | 0.75 | 0 to 1 | A `GREEN` window becomes `AMBER` when the percentage left is less than this value multiplied by the percentage of time left. |
+
+## `settings.expiring`
+
+| Field | Default | Range | Meaning |
+|---|---|---|---|
+| `active_hours` | 16 | 0 to 168 | A weekly window can be expiring when it has this number of active hours or less. Quiet hours do not count. |
+| `max_pct` | 98 | 0 to 100 | Above this used percentage, an expiring window stays `RED`. |
+
+## `settings.pools.<id>`
+
+A pool is one quota that one or more routes use. You select its ID. Give a pool `{}` if you need only the defaults.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `unmetered` | `false` | `true` if the pool has no quota reading. Its grade is then always `GREEN`. |
+| `never_expiring` | `false` | `true` if the `expiring` rules do not apply to this pool. |
+| `expiring_max_pct` | `expiring.max_pct` | A different maximum for this pool, from 0 to 100. |
+| `vetoed_by` | `null` | The ID of a different pool. When that pool is `RED`, the routes of this pool are not available. Vetoes must not make a cycle. |
+| `overflow` | `false` | `true` if the pool can use paid extra usage. The command must also permit it with `--allow-overflow`. |
+| `session_penalty` | See below | How much a busy pool moves back. |
+
+## `settings.pools.<id>.session_penalty`
+
+Each value is from 0 to 1000. For no penalty, set `each` and `expiring_each` to 0.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `each` | 5 | The points for each active session. |
+| `max` | 40 | The maximum total. |
+| `expiring_each` | 2 | The points for each active session while the pool is expiring. |
+| `expiring_max` | 16 | The maximum total while the pool is expiring. |
+
+## `routes.<id>`
+
+A route is one model in one agent. You select its ID. All fields are necessary. Two routes must not have the same `agent` and `model`.
+
+| Field | Meaning |
+|---|---|
+| `agent` | The tool that runs the model. |
+| `model` | The model ID that the agent uses. |
+| `vendor` | The company that made the model. `--exclude-vendor` uses this value. |
+| `pool` | The ID of a pool in `settings.pools`. |
+
+## `cells.<tier>.<domain>`
+
+A cell is a list of routes for one type of task.
+
+- The tiers are `trivial`, `fast`, `standard` and `frontier`.
+- The domains are `coding`, `agentic`, `reasoning`, `planning`, `review`, `writing`, `knowledge`, `korean`, `visual`, `classification` and `general`.
+- The domain `*` applies when the tier has no cell for the domain. A cell replaces `*`. It does not add to it.
+
+A route can be in a cell only one time.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `route` | Necessary | A route ID. |
+| `rank` | Necessary | The position before quota, from 0 to 1000. A lower number is better. |
+| `effort` | `null` | The effort for the model. Omit it if the agent does not take an effort. |
+| `rank_when_expiring` | `null` | The rank while the pool is expiring, from 0 to 1000. It replaces `rank` and removes the `emergency` state. With `null`, nothing changes. |
+| `emergency` | `false` | `true` if the route is only for a time when too few other routes are available. |
+
+## `adjust[]`
+
+Each item adds a number to the rank of one route.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `route` | Necessary | A route ID. |
+| `add` | Necessary | The change, from -1000 to 1000. A negative number makes the route better. |
+| `tiers` | All tiers | The tiers where the item applies. |
+| `domains` | All domains | The domains where the item applies. `*` is not permitted. |
+| `until` | `null` | The time when the item stops. Refer to the format below. |
+| `hours` | `null` | The hours when the item applies. |
+
+`until` has the form `YYYY-MM-DDTHH:MM:SS`, then `Z` or an offset, for example `2030-01-01T00:00:00+09:00`. Offset hours are from 00 to 23 and offset minutes are from 00 to 59. Fractions of a second are an error. A time that Python cannot change to UTC is also an error.
+
+## `adjust[].hours`
+
+All fields are necessary.
+
+| Field | Meaning |
+|---|---|
+| `timezone` | The time zone of `days` and `ranges`. |
+| `days` | The days of the week, from 0 (Monday) to 6 (Sunday). |
+| `ranges` | A list of `[start, end]` pairs in whole hours from 0 to 24. The start must be before the end. For a range across midnight, write two pairs, for example `[[22, 24], [0, 2]]`. |
+
+## `order[]`
+
+Each item puts one route in a fixed position relative to other routes.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `route` | Necessary | The route that moves. |
+| `after` | Necessary | The route IDs that stay before it. The list can be empty. |
+| `before` | Necessary | The route IDs that it goes before, or `"*"` for each route that is not in `after`. The list can be empty if `after` is not. |
+| `when_grade` | Necessary | The item applies only when the pool of the route has one of these grades: `GREEN`, `AMBER`, `RED`, `UNKNOWN`. |
+| `tiers` | All tiers | The tiers where the item applies. |
+| `domains` | All domains | The domains where the item applies. `*` is not permitted. |
+
+`after` and `before` must not contain `route`, and must not have a route in common. If the item cannot obey both of them, `before` wins.
+
+## Load a policy in Python
+
+`load_policy(path)` reads a file. `path` is a string or a path object. `parse_policy(data)` checks an object that you have. Both return the complete policy, or raise `PolicyError`.

@@ -30,20 +30,36 @@ Rules for `plan`:
 - The score suggests a tier. The user makes the decision.
 - An agent that cannot start with a selected model gets a mark. In Orca 1.4.326, Devin is one of these agents.
 
-**Score source.** The coding agent index of Artificial Analysis is available through two official APIs. This information is from 2026-12-29.
+### Score sources
 
-| API | Data | Access |
+Each source is an official API or dataset. This information is from 2026-12-29.
+
+| Source | Data | Access |
 |---|---|---|
-| OpenRouter `GET /api/v1/models` | `benchmarks.artificial_analysis.coding_agent_index`: the best score of each model | No key |
-| Artificial Analysis `GET /api/v2/language/agents/coding` | One row for each agent, model and effort, with cost and time | Key. The list of the free tier does not include it |
+| Arena dataset `lmarena-ai/leaderboard-dataset` | Ratings from real use. Separate `code` and `work` categories, with the effort of many models | No key, CC BY 4.0 |
+| OpenRouter `GET /api/v1/models` | Artificial Analysis indexes: coding agent, intelligence, strategy and operations | No key, credit to Artificial Analysis |
+| Epoch AI `benchmark_data.zip` | Epoch Capabilities Index, with a confidence range | No key, CC BY |
+| Artificial Analysis `GET /api/v2/language/agents/coding` | One row for each agent, model and effort | Key. The list of the free tier does not include it |
 
-- Version 0.2 uses the OpenRouter API as the default. The second API is an option for a user with a key.
-- `plan` shows the source, the date and a credit to Artificial Analysis. Both APIs ask for this credit.
-- The package and the repository contain no score data. Each user gets the scores on their machine. Read the terms of both services again before the release.
+- Arena is the default. The other sources are a second opinion. `plan` shows the sources side by side and never makes an average of them.
+- If two sources disagree much about a model, `plan` marks it for a decision by the user.
+- `plan` shows the source, the date, the effort and the necessary credit.
+- The package and the repository contain no score data. Each user gets the scores on their machine. Read all terms again before the release.
 - The OpenRouter score is the best of all agents and efforts. It is not the score of one effort.
-- Orca and OpenRouter use different model IDs. A reviewed table joins them. An ID without a sure match goes to `unrated`.
-- Some IDs do not show the model build. For example, `deepseek-v4.1-flash` has two builds with different scores. Such an ID also goes to `unrated`.
-- If the API is not available, `plan` uses the last saved scores and shows their age.
+- Orca and the sources use different model names. A reviewed table joins them. A name without a sure match, or a name that does not show the model build, goes to `unrated`.
+- If a source is not available, `plan` uses the last saved scores and shows their age.
+
+### Scores for each tier
+
+| Tier | Scores to read |
+|---|---|
+| Leader | Arena `agent_capability` in `work`, Arena `agent_steerability`, intelligence index, strategy and operations index, Epoch Capabilities Index |
+| Middle | Arena `agent_capability` and `agent_task_outcome` in `code`, coding agent index |
+| Lower | A minimum Arena `code` score, then cost and time |
+
+- No source measures how well a model leads other agents. The leader scores are only indirect evidence.
+- Two leaders in the order must not use the same quota. If they do, one limit stops the two of them.
+- Quota has the same importance as score. A leader with a good score and little quota is not the first choice.
 
 ## Version 0.3: handoff and failover
 

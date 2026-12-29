@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "settings": {
+    "timezone": "Asia/Seoul",
+    "quiet_hours": [0, 8],
+    "thresholds": {"amber": 60, "red": 85, "pace_floor": 0.75},
+    "expiring": {"active_hours": 16, "max_pct": 98},
+    "pools": {
+      "bistro": {
+        "expiring_max_pct": 90,
+        "overflow": true,
+        "session_penalty": {"each": 5, "max": 40, "expiring_each": 2, "expiring_max": 16}
+      },
+      "cellar": {},
+      "market": {"never_expiring": true, "vetoed_by": "market_direct"},
+      "market_direct": {"never_expiring": true},
+      "garden": {"unmetered": true, "session_penalty": {"each": 0, "expiring_each": 0}}
+    }
+  },
+  "routes": {
+    "chef": {"agent": "bistro-cli", "model": "bistro-grand", "vendor": "bistro", "pool": "bistro"},
+    "cook": {"agent": "bistro-cli", "model": "bistro-petit", "vendor": "bistro", "pool": "bistro"},
+    "sommelier": {"agent": "cellar-cli", "model": "cellar-reserve", "vendor": "cellar", "pool": "cellar"},
+    "grocer": {"agent": "market-cli", "model": "market-basket", "vendor": "market", "pool": "market"},
+    "gardener": {"agent": "garden-cli", "model": "garden-sprout", "vendor": "garden", "pool": "garden"}
+  },
+  "cells": {
+    "trivial": {
+      "*": [
+        {"route": "gardener", "rank": 8},
+        {"route": "grocer", "rank": 9},
+        {"route": "cook", "rank": 20, "effort": "low"}
+      ]
+    },
+    "fast": {
+      "*": [
+        {"route": "gardener", "rank": 8},
+        {"route": "grocer", "rank": 18},
+        {"route": "cook", "rank": 26, "effort": "low"}
+      ]
+    },
+    "standard": {
+      "*": [
+        {"route": "cook", "rank": 10, "effort": "medium"},
+        {"route": "sommelier", "rank": 300, "effort": "medium", "emergency": true}
+      ],
+      "coding": [
+        {"route": "gardener", "rank": 8},
+        {"route": "cook", "rank": 10, "effort": "high"},
+        {"route": "sommelier", "rank": 21, "effort": "medium", "rank_when_expiring": 9}
+      ]
+    },
+    "frontier": {
+      "*": [
+        {"route": "chef", "rank": 20, "effort": "high"},
+        {"route": "sommelier", "rank": 24, "effort": "high"}
+      ]
+    }
+  },
+  "adjust": [
+    {
+      "route": "chef",
+      "tiers": ["frontier"],
+      "domains": ["coding", "planning"],
+      "add": -12,
+      "until": "2030-01-01T00:00:00+09:00"
+    },
+    {
+      "route": "grocer",
+      "add": 10,
+      "hours": {"timezone": "UTC", "days": [0, 1, 2, 3, 4], "ranges": [[1, 4], [6, 10]]}
+    }
+  ],
+  "order": [
+    {
+      "route": "grocer",
+      "tiers": ["trivial", "fast"],
+      "domains": ["coding"],
+      "after": ["gardener"],
+      "before": "*",
+      "when_grade": ["GREEN"]
+    },
+    {"route": "cook", "after": [], "before": ["sommelier"], "when_grade": ["GREEN", "AMBER"]}
+  ]
+}

@@ -26,7 +26,7 @@
 ```
 
 - `timezone` is an IANA name. The default is `UTC`.
-- `quiet_hours` is `null`, or a start hour and an end hour from 0 to 24. The default is `null`. A start that is later than the end goes across midnight. A full day is not valid.
+- `quiet_hours` is `null`, or a start hour and an end hour from 0 to 24. The default is `null`. A start that is later than the end goes across midnight. A full day is not valid. An equal start and end is not valid. Use `null` for no quiet hours.
 - A percentage above `red` is `RED`. A percentage from `amber` to `red` is `AMBER`.
 - A pool without `expiring_max_pct` gets the value of `expiring.max_pct`.
 
@@ -59,9 +59,10 @@ The order of the input never changes the result. If the evidence is not sufficie
 
 - Ignore a reading without `pool`, and a reading of a different pool.
 - Ignore a reading if `observed_ts` is missing, is not a positive number, or is later than `now`.
-- `reset_ts` is `null` or a positive epoch time. Each other value, also 0 and `false`, makes the usage unknown.
+- `used_pct` is a number of 0 or more. A value above 100 is valid and is `RED`. Each other value is unknown usage.
+- `reset_ts` is `null` or a positive epoch time up to 253402214400. Each other value, also 0 and `false`, makes the usage unknown.
 - `window_minutes` is `null` or a number above 0 and up to 527040 (366 days). Each other value makes the usage unknown.
-- A reading without `reset_ts` that is older than its window has unknown usage. A window without a known length counts as 31 days for this rule.
+- A reading without `reset_ts` that is older than its window has unknown usage. If `window_minutes` is `null`, the last part of the window name gives the length: `weekly` is 7 days, `session` is 5 hours, and `<number>h` is that number of hours. A number of hours that is 0 or above 8784 does not count. Each other window counts as 31 days for this rule.
 
 **Step 2. Find the current cycle.** Let B be the latest `reset_ts` that is not later than `now`. A reading is from the current cycle only if both of these conditions are true:
 
@@ -74,11 +75,17 @@ If a reset passed and no known reading is from the current cycle, the window is 
 
 - The base is the newest reading with a reset. The percentage is the highest of all readings with a reset that are 60 seconds or less older than the base.
 - If two base readings have the same time and different resets, use the later reset.
-- The base also gives `window_minutes`. If readings have the same time as the base, a number wins over `null`. If they have different numbers, the usage of the window is unknown. This rule also applies when no reading has a reset.
+- The base also gives `window_minutes`. Compare the readings of the same type (with a reset, or without a reset) that have the same time as the base. If they have different numbers, the usage of the window is unknown. If the base has `null`, it can take the number only from a reading with the same reset.
 - A reading without a reset can increase the percentage. It never decreases it, and it never removes the reset. Ignore it if it is more than 60 seconds older than the base.
 - If no reading has a reset, use the newest reading and the same 60-second rule.
 
 If a window has no active time in its full length, do not apply the pace and expiring rules.
+
+Three results of these rules are intentional:
+
+- A newer reading with unknown usage does not remove an older known reading. The private pipeline does the same. `usage_orca.py` must report the age of each reading, and `route.py` must not use a reading that is too old.
+- A newer reading with a reset can decrease the percentage, also when its reset is different. A provider can reset a quota early. For Codex, the private router keeps its more strict selection before it calls `grade_pool`.
+- `observed_ts` in `windows` is the time of the base, not the time of a later reading without a reset.
 
 ## Policy routes
 
@@ -118,7 +125,7 @@ If a window has no active time in its full length, do not apply the pace and exp
 - When a pool is expiring, `rank_when_expiring` replaces the rank and removes the emergency state.
 - If an `order` item cannot obey both `after` and `before`, `before` wins.
 
-The caller filters routes for launch support, privacy, capabilities and catalog state before it calls `route.py`. The caller also selects advisory reviewers.
+The caller filters routes for availability, privacy, capabilities and catalog state before it calls `route.py`. The caller also selects advisory reviewers.
 - `until` has the form `YYYY-MM-DDTHH:MM:SS`, then `Z` or an offset such as `+09:00`. Offset hours are from 00 to 23 and offset minutes are from 00 to 59. Fractions of a second are not valid.
 - An `until` time that Python cannot change to UTC is not valid.
 - A time zone is `UTC` or an exact name from `zoneinfo.available_timezones()`. Upper case and lower case must match.
