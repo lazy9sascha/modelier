@@ -189,7 +189,7 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
    - `excluded_vendor`
    - `vetoed_by_<pool>`: the pool in `vetoed_by` is `RED`. Only the grade of that one pool counts. This reason also applies when the caller permits overflow.
    - `overflow_not_permitted`: the pool is `RED` and has `overflow`, but the caller does not permit it.
-   - `pool_UNKNOWN` for a `RED` pool with permitted overflow, if one of its windows has unknown usage. Paid usage needs a full reading.
+   - `pool_UNKNOWN` for a `RED` pool with permitted overflow, if one of its windows has unknown usage or is older than `max_age`. Paid usage needs a full and new reading.
    - `pool_RED` or `pool_UNKNOWN`
 4. **Rank.** If the pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies, and round the result to six decimals. An item applies before its `until` time, and in its `hours` if it has them. A range does not include its end. The time zone `UTC` works without time zone data on the system.
 5. **Score.** Add these values and round the result to two decimals:
