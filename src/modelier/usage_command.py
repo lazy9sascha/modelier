@@ -26,12 +26,12 @@ def read_command(text):
                 if process.wait(timeout=deadline - time.monotonic()) == 0:
                     return content
             finally:
-                # The leader may already have exited while a child holds the pipe.
-                if process.returncode is None:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                # A child can close stdout and outlive the group leader.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    # macOS can report EPERM when no process can receive the signal.
+                    pass
     except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
         pass
     return None

@@ -532,15 +532,13 @@ print(%r)
         command = self.program("import sys; sys.stdout.write('[]'.ljust(1024 * 1024))")
         self.assertEqual(self.output("--usage-command", command)["usage_problems"], [])
 
-    def test_timeout_and_oversize_kill_parent_and_child(self):
+    def run_with_sleeping_child(self, parent_code):
         import fcntl
 
         # Both processes hold the same lock until they die, even if one becomes a zombie.
-        for extra in ("", "os.write(1, b' ' * (1024 * 1024 + 1))", "os.close(1)"):
-            with self.subTest(extra=extra):
-                path = self.folder / "lock"
-                path.unlink(missing_ok=True)
-                command = self.program("""
+        path = self.folder / "lock"
+        path.unlink(missing_ok=True)
+        command = self.program("""
 import fcntl, os, sys, time
 lock = open(sys.argv[1], 'w')
 fcntl.flock(lock, fcntl.LOCK_EX)
@@ -550,23 +548,43 @@ if os.fork() == 0:
     os._exit(0)
 %s
 time.sleep(4)
-""" % extra, str(path))
-                with mock.patch.object(usage_command, "TIMEOUT", 0.35):
-                    start = time.monotonic()
-                    result = self.output("--usage-command", command)
+""" % parent_code, str(path))
+        with mock.patch.object(usage_command, "TIMEOUT", 0.35):
+            start = time.monotonic()
+            result = self.output("--usage-command", command)
+        elapsed = time.monotonic() - start
+        with path.open() as lock:
+            for _ in range(50):
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    time.sleep(0.005)
+            else:
+                self.fail("a process still holds the lock")
+        return result, elapsed
+
+    def test_exit_kills_child_with_closed_stdout(self):
+        for status in (0, 1):
+            with self.subTest(status=status):
+                result, _ = self.run_with_sleeping_child(
+                    f"print({json.dumps(BOTH)!r})\nsys.exit({status})")
+                if status == 0:
+                    self.assertEqual(result["usage_problems"], [])
+                    self.assertEqual(result["rejected"], [])
+                else:
+                    self.assertEqual(result["usage_problems"], [
+                        {"source": "command 1", "reason": "command_failed"}])
+                    self.assertEqual(len(result["rejected"]), 2)
+
+    def test_timeout_and_oversize_kill_parent_and_child(self):
+        for extra in ("", "os.write(1, b' ' * (1024 * 1024 + 1))", "os.close(1)"):
+            with self.subTest(extra=extra):
+                result, elapsed = self.run_with_sleeping_child(extra)
                 if extra.startswith("os.write"):
-                    self.assertLess(time.monotonic() - start, 0.35)
-                self.assertEqual(result["usage_problems"], [{"source": "command 1",
-                                                             "reason": "command_failed"}])
-                with path.open() as lock:
-                    for _ in range(50):
-                        try:
-                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            break
-                        except BlockingIOError:
-                            time.sleep(0.005)
-                    else:
-                        self.fail("a process still holds the lock")
+                    self.assertLess(elapsed, 0.35)
+                self.assertEqual(result["usage_problems"], [
+                    {"source": "command 1", "reason": "command_failed"}])
 
 
 class OutputTests(CommandCase):

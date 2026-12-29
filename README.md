@@ -85,7 +85,7 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
   --usage-command 'python3 usage.py'
 ```
 
-Run only programs you trust. This option requires POSIX process groups, available on macOS and Linux. Each program runs without a shell and gets 30 seconds to print up to 1 MiB of usage JSON. A failed program gives a numbered `command_failed` problem and disables blind selection for this run.
+Run only programs you trust. A usage program must not leave processes running in the background. Modelier stops the process group when the program exits. This option requires POSIX process groups, available on macOS and Linux. Each program runs without a shell and gets 30 seconds to print up to 1 MiB of usage JSON. A failed program gives a numbered `command_failed` problem and disables blind selection for this run.
 
 Combine sources by repeating the options. Give each pool in only one file or program. Add `--usage orca` to read the remaining pools from Orca.
 
