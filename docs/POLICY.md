@@ -12,6 +12,8 @@ Modelier rejects the full file if one field is not valid. The error shows the pa
 - A list must not be empty, unless the table permits it.
 - A time zone is `UTC` or an exact name from the time zone data of the system, for example `Asia/Seoul`. `asia/seoul` is an error.
 
+Choose usage programs only on the command line with `--usage-command`. A policy cannot start a usage program. Keep keys in environment variables and out of the policy and arguments.
+
 The policy does not show if Orca can run a route. It also does not contain privacy, capabilities or catalog state. The program that calls Modelier checks these items and removes the routes that it cannot use. It also selects advisory reviewers.
 
 ## Top level
@@ -84,7 +86,7 @@ For a subscription that shows its usage only on a web page, you can permit this 
 {"blind": true}
 ```
 
-If the input has no reading for this pool and the source withheld no usage data, the pool stays `UNKNOWN` with the reason `no reading, blind`. A source failure such as `command_failed` does not block this choice. Any reading for this pool disables the exception, even if the reading is old or its usage is invalid or unknown.
+If the input has no reading for this pool and the source withheld no usage data, the pool stays `UNKNOWN` with the reason `no reading, blind`. An Orca `command_failed` problem alone permits this choice. If any `--usage-command` fails, blind selection is disabled for every pool because the program might have provided readings for any of them. Any reading for this pool disables the exception, even if the reading is old or its usage is invalid or unknown.
 
 With Orca, blind selection requires a provider that supplied no usage data on either attempt. Any non-null window or `buckets` value counts, even an empty list or malformed data with status `error` or `fetching`. Data from `bistro` blocks blind selection for `bistro` and every pool starting with `bistro_`, including `bistro_tea` when only the coffee bucket has a reading. A status alone, an absent provider or data from an unrelated provider still permits blind selection.
 

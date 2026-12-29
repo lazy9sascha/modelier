@@ -60,7 +60,7 @@ grade_pool(pool_id: str, readings: Iterable, settings: dict, now: float) -> dict
 
 If a metered pool lacks a required window after joining readings or any window base exceeds the pool age limit, the grade is `UNKNOWN` unless it is already `RED`. Neither case permits overflow.
 
-With `blind: true`, the exception applies only when no input reading names this pool in `pool`. The pool then stays `UNKNOWN` with penalty 0 and reason `no reading, blind`. Source problems such as `command_failed` do not affect this test.
+With `blind: true`, the exception applies only when no input reading names this pool in `pool`. The pool then stays `UNKNOWN` with penalty 0 and reason `no reading, blind`. The grade function sees only readings. The caller passes withheld pools to `select_route` to block the exception when necessary.
 
 Any reading for the pool disables the exception, even if Step 1 ignores it. If Step 1 ignores all readings for the pool, its grade is `UNKNOWN` and its reason is `no reading`. The route is unavailable whether this is the main pool or an extra pool.
 
@@ -289,16 +289,21 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 | `--tier`, `--domain` | The type of the task. Necessary. |
 | `--exclude-vendor <name>` | A vendor to exclude. The caller can give it more than one time. |
 | `--allow-overflow <pool>` | Permits paid extra usage for one pool. The caller can give it more than one time. |
-| `--usage <source>` | `orca` (the default), a file, or `-` for standard input. |
+| `--usage <source>` | `orca`, a file, or `-` for standard input. Repeatable. |
+| `--usage-command <text>` | A program and its arguments. Repeatable. |
 | `--max-age <seconds>` | The maximum age of a reading. The default is 1800. |
-| `--now <time>` | The clock for tests, in the form of `until` in a policy. It is not valid with `--usage orca`. |
+| `--now <time>` | The clock for tests, in the form of `until` in a policy. It is invalid with explicit or default `orca` or any `--usage-command`. |
 | `--json` | One JSON object. Without it, the output is text for a person. |
 
 - A usage file is a JSON list of normalized readings, or an object with this list in `readings`. An item that is not an object is an error. Each `window` must be a permitted bucket name from `Orca usage`, because its text goes into the output. A missing or different `window` is an error. These rules apply to all readings in the file.
-- With `--usage orca`, the command reads the main and extra pools of the routes in the cell and the direct `vetoed_by` pools of the main pools. It does not read unmetered pools. It takes `now` after the read.
-- The command passes `withheld` from `read_usage` to `select_route` and omits it from the output.
-- The JSON output is the result of `select_route` with one more field, `usage_problems`. This field has the problems of `read_usage`, or an empty list.
+- Use `orca` by default only when neither source option occurs. Repeating the same source under one option is an error. Only the caller can supply a usage command. The policy cannot specify one.
+- Read files, standard input and programs before Orca. Two of these sources naming the same pool are an error (exit 2), even for old readings or pools outside the cell. Name the pool in the error only if the policy defines it. A single source can give several readings for a pool.
+- Split each program with `shlex.split` and run it without a shell, with standard input at EOF and standard error discarded. Apply all usage file rules to its standard output. Stop the process group if the program takes more than 30 seconds or writes more than 1 MiB (1,048,576 bytes) to standard output.
+- If splitting or starting fails, the program exits unsuccessfully, a limit is exceeded or output is invalid, discard all its readings and continue. Add `{"source": "command 1", "reason": "command_failed"}` to `usage_problems`, numbering only `--usage-command` options from 1. Never include the command text or either output stream in an error. A failed program can cover any pool, so pass all policy pools as `withheld` to disable blind selection for this run.
+- With `orca`, request only the metered main and extra pools of the cell and direct metered `vetoed_by` pools of main pools that still need readings. Any reading for a pool from another source excludes that pool. Skip Orca if none remain. Take the current time after all reads.
+- Include Orca's `withheld` pools in the set passed to `select_route`. Orca failure alone does not disable blind selection. Omit `withheld` from the output.
+- The JSON output is the result of `select_route` with one more field, `usage_problems`. It lists program failures followed by the problems of `read_usage`, which keep their `pool` field. With no problems it is an empty list.
 - The text output has one line for each selected route, each rejected route, each warning and each usage problem. It marks each blind route with `blind`. With exit 3, it also has the line `no route is available`.
 - Exit 0: a route is available. Exit 3: no route is available. Exit 2: an option, the policy or the usage file is not valid.
 - With exit 3, the output has the same form, and `primary` is `null`.
-- An error goes to the standard error stream as one line, without a traceback. It names the option or the field. It never contains a value from the usage data.
+- An error goes to the standard error stream as one line, without a traceback. It names the option or the field. It never copies usage data except for a duplicate pool ID already in the policy.

@@ -11,6 +11,7 @@ from datetime import datetime
 
 from .policy import DOMAINS, TIERS, PolicyError, _time, load_policy
 from .route import _cell, select_route
+from .usage_command import read_command
 from .usage_orca import _NAME, _permitted, read_usage
 
 
@@ -28,8 +29,15 @@ class _Parser(argparse.ArgumentParser):
 
 def main(argv=None) -> int:
     """Run the command and return its exit code."""
+    argv = sys.argv[1:] if argv is None else list(argv)
     try:
-        args = _parser().parse_args(argv)
+        try:
+            args = _parser().parse_args(argv)
+        except _InputError:
+            # argparse can repeat unrecognized arguments, including the program text.
+            if any(arg.partition("=")[0] == "--usage-command" for arg in argv):
+                raise _InputError("invalid arguments with --usage-command") from None
+            raise
         result = _route(args)
     except (_InputError, PolicyError) as error:
         _print(f"modelier: error: {error}", sys.stderr)
@@ -55,8 +63,10 @@ def _parser():
                        help="a vendor to exclude; can be given more than one time")
     route.add_argument("--allow-overflow", action="append", default=[], metavar="POOL",
                        help="permit paid extra usage for one pool; can be given more than one time")
-    route.add_argument("--usage", default=_ORCA, metavar="SOURCE",
-                       help="orca (the default), a file, or - for standard input")
+    route.add_argument("--usage", action="append", default=[], metavar="SOURCE",
+                       help="orca, a file, or - for standard input (repeatable, default: orca)")
+    route.add_argument("--usage-command", action="append", default=[], metavar="TEXT",
+                       help="run a program that prints usage JSON (repeatable, no shell)")
     route.add_argument("--max-age", type=_seconds, default=1800, metavar="SECONDS",
                        help="the maximum age of a reading (default: 1800)")
     route.add_argument("--now", metavar="TIME",
@@ -76,9 +86,17 @@ def _seconds(text):
 
 
 def _route(args) -> dict:
+    if not args.usage and not args.usage_command:
+        args.usage = [_ORCA]
+    if len(set(args.usage)) != len(args.usage):
+        raise _InputError("--usage: repeated source")
+    if len(set(args.usage_command)) != len(args.usage_command):
+        raise _InputError("--usage-command: repeated source")
     now = None
     if args.now is not None:
-        if args.usage == _ORCA:
+        if args.usage_command:
+            raise _InputError("--now: is not valid with --usage-command")
+        if _ORCA in args.usage:
             raise _InputError("--now: is not valid with --usage orca")
         now = datetime.fromisoformat(_time(args.now, "--now")).timestamp()
     policy = load_policy(args.policy)
@@ -86,14 +104,7 @@ def _route(args) -> dict:
         if pool not in policy["settings"]["pools"]:
             raise _InputError(f"--allow-overflow: {pool!r} is an unknown pool")
 
-    if args.usage == _ORCA:
-        pools = _metered_pools(policy, args.tier, args.domain)
-        # Without a pool there is nothing to read, and a failed command would only cost time.
-        usage = (read_usage(pools, max_age=args.max_age) if pools
-                 else {"readings": [], "problems": []})
-    else:
-        usage = {"readings": _read_file(args.usage), "problems": []}
-
+    usage = _read_sources(args, policy)
     try:
         result = select_route(policy, args.tier, args.domain, usage["readings"],
                               time.time() if now is None else now,
@@ -105,6 +116,48 @@ def _route(args) -> dict:
         # In a time zone of the policy, the first or last day can be outside the calendar.
         raise _InputError("--now: is out of range in a time zone of the policy") from None
     return {**result, "usage_problems": usage["problems"]}
+
+
+def _read_sources(args, policy):
+    readings, problems = [], []
+    covered, withheld = set(), set()
+    pools = policy["settings"]["pools"]
+
+    def add(batch):
+        # Multiple windows in one source are valid. Even an old reading owns its pool.
+        names = {row["pool"] for row in batch if isinstance(row.get("pool"), str)}
+        overlap = covered & names
+        if overlap:
+            known = sorted(overlap.intersection(pools))
+            detail = f" {known[0]!r}" if known else ""
+            raise _InputError(f"--usage: multiple sources for pool{detail}")
+        covered.update(names)
+        readings.extend(batch)
+
+    for source in args.usage:
+        if source != _ORCA:
+            add(_read_file(source))
+    for index, text in enumerate(args.usage_command, 1):
+        content = read_command(text)
+        if content is not None:
+            try:
+                batch = _decode_usage(content)
+            except _InputError:
+                pass
+            else:
+                add(batch)
+                continue
+        problems.append({"source": f"command {index}", "reason": "command_failed"})
+        withheld.update(pools)
+
+    if _ORCA in args.usage:
+        remaining = [p for p in _metered_pools(policy, args.tier, args.domain) if p not in covered]
+        if remaining:
+            usage = read_usage(remaining, max_age=args.max_age)
+            readings.extend(usage["readings"])
+            problems.extend(usage["problems"])
+            withheld.update(usage.get("withheld", ()))
+    return {"readings": readings, "problems": problems, "withheld": withheld}
 
 
 def _metered_pools(policy, tier, domain) -> list:
@@ -134,6 +187,10 @@ def _read_file(source) -> list:
         reason = getattr(error, "strerror", None) or "the path is not valid"
         raise _InputError(f"--usage: cannot read the source: {reason}") from None
 
+    return _decode_usage(content)
+
+
+def _decode_usage(content):
     def constant(value):
         raise _InputError("--usage: is not valid JSON: NaN and Infinity are not permitted") from None
 
@@ -180,7 +237,8 @@ def _lines(result):
     for warning in result["warnings"]:
         yield f"warning: {warning}"
     for problem in result["usage_problems"]:
-        yield f"usage problem: {problem['pool']}: {problem['reason']}"
+        name = problem.get("pool") or problem["source"]
+        yield f"usage problem: {name}: {problem['reason']}"
 
 
 def _print(text, stream):

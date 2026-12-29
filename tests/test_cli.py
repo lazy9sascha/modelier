@@ -1,17 +1,20 @@
-"""Command line behavior with fictional data. No test starts a command."""
+"""Command line behavior with fictional data. Only the usage program tests start commands."""
 
 import functools
 import io
 import json
+import os
 import pathlib
 import runpy
+import shlex
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from modelier import cli
+from modelier import cli, usage_command
 from modelier.policy import load_policy
 from modelier.route import select_route
 from modelier.usage_orca import read_usage
@@ -31,16 +34,11 @@ def reading(pool, used, window="weekly", observed=NOW - 60, **fields):
 BOTH = [reading("bistro", 14), reading("cellar", 20)]
 
 
-class CommandCase(unittest.TestCase):
+class CliCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = pathlib.Path(folder.name)
-        # A test that forgets its fake reader must fail and not start a command.
-        for target in ("subprocess.run", "subprocess.Popen"):
-            patch = mock.patch(target, side_effect=AssertionError("a test started a command"))
-            patch.start()
-            self.addCleanup(patch.stop)
 
     def file(self, content, name="usage.json"):
         path = self.folder / name
@@ -81,6 +79,16 @@ class CommandCase(unittest.TestCase):
         self.assertTrue(err.startswith("modelier: error: "), err)
         self.assertIn(text, err)
         self.assertNotIn(MARKER, err)
+
+
+class CommandCase(CliCase):
+    def setUp(self):
+        super().setUp()
+        # A test that forgets its fake reader must fail and not start a command.
+        for target in ("subprocess.run", "subprocess.Popen"):
+            patch = mock.patch(target, side_effect=AssertionError("a test started a command"))
+            patch.start()
+            self.addCleanup(patch.stop)
 
 
 class OptionTests(CommandCase):
@@ -399,6 +407,161 @@ class UsageFileTests(CommandCase):
                                       "readings[2].window")
         self.assert_error(self.with_file([{"pool": "bistro", "used_pct": MARKER}]),
                           "readings[0].window")
+
+
+@unittest.skipUnless(hasattr(os, "killpg"), "usage programs require process groups")
+class UsageProgramTests(CliCase):
+    def setUp(self):
+        super().setUp()
+        reader = mock.patch.object(cli, "read_usage", side_effect=AssertionError("unexpected Orca"))
+        self.orca = reader.start()
+        self.addCleanup(reader.stop)
+        clock = mock.patch.object(cli.time, "time", return_value=NOW)
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+
+    def program(self, code, *args):
+        path = self.file(code, f"usage {len(list(self.folder.iterdir()))}.py")
+        return shlex.join([sys.executable, "-S", path, *args])
+
+    def emit(self, data):
+        return self.program("import sys; print(sys.argv[1])", json.dumps(data))
+
+    def output(self, *args, code=0, **kwargs):
+        status, out, err = self.route("--json", *args, **kwargs)
+        self.assertEqual((status, err), (code, ""))
+        self.assertNotIn(MARKER, out)
+        return json.loads(out)
+
+    def test_files_stdin_and_repeated_sources(self):
+        path = self.file(BOTH[:1])
+        with mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(BOTH[1:]).encode()))):
+            result = self.output("--usage", "-", "--usage", path, "--now", TIME)
+        self.assertEqual(result["rejected"], [])
+        for source in ("-", "orca", self.file([], "empty")):
+            self.assert_error(self.route("--usage", source, "--usage", source), "--usage")
+        command = self.emit([])
+        self.assert_error(self.route("--usage-command", command, "--usage-command", command),
+                          "--usage-command")
+
+    def test_quoted_arguments_no_shell_eof_and_multiple_commands(self):
+        program = self.program("""
+import sys
+assert sys.stdin.read() == ''
+assert sys.argv[1:] == ['two words', '$HOME', ';', '*']
+print(%r)
+""" % json.dumps({"readings": BOTH[:1]}), "two words", "$HOME", ";", "*")
+        result = self.output("--usage-command", program, "--usage-command", self.emit(BOTH[1:]))
+        self.assertEqual((result["rejected"], result["usage_problems"]), ([], []))
+        self.orca.assert_not_called()
+
+    def test_orca_last_and_only_for_missing_pools(self):
+        self.clock.return_value = NOW - 100
+
+        def read(pools, max_age):
+            self.clock.return_value = NOW
+            return {"readings": BOTH[1:], "problems": []}
+
+        self.orca.side_effect = read
+        result = self.output("--usage", "orca", "--usage-command", self.emit(BOTH[:1]))
+        self.orca.assert_called_once_with(["cellar"], max_age=1800)
+        self.assertEqual(result["rejected"], [])
+        result = self.output("--usage", "orca", "--usage", self.file(BOTH[1:]),
+                             "--usage-command", self.emit([reading("bistro", 10, observed=1)]))
+        self.assertEqual(self.orca.call_count, 1)
+        self.assertEqual(result["rejected"][0]["route"], "cook")
+
+    def test_now_and_policy_cannot_start_a_program(self):
+        marker = self.folder / "started"
+        program = self.program("import sys; open(sys.argv[1], 'w').close()", str(marker), MARKER)
+        self.assert_error(self.route("--usage-command", program, "--now", TIME), "--now")
+        self.assert_error(self.route("--usage", "orca", "--usage", self.file([]), "--now", TIME),
+                          "--now")
+        for key in ("command", "usage_command"):
+            policy = self.policy(lambda data: data.update({key: program}))
+            self.assert_error(self.route(policy=policy), "unknown field")
+        self.assertFalse(marker.exists())
+
+    def test_duplicate_pools_across_sources_only(self):
+        for name in ("bistro", MARKER):
+            rows = [reading(name, 10), reading(name, 25, "monthly")]
+            self.output("--usage-command", self.emit(rows))
+            for first, second in (("--usage", "--usage"), ("--usage", "--usage-command"),
+                                  ("--usage-command", "--usage-command")):
+                left = self.file(rows) if first == "--usage" else self.emit(rows)
+                right = self.file(rows, "second") if second == "--usage" else self.emit(rows)
+                self.assert_error(self.route(first, left, second, right),
+                                  "bistro" if name == "bistro" else "pool")
+
+    def test_failures_are_private_and_discard_the_entire_batch(self):
+        failed = [MARKER, "'", "", self.program("import sys; print(%r); sys.exit(2)" % json.dumps(BOTH)),
+                  self.program("import sys; print(sys.argv[1], file=sys.stderr); print(sys.argv[1])", MARKER),
+                  self.emit(BOTH + [None]), self.emit(BOTH + [{"window": MARKER + "!"}]),
+                  self.program("print('[NaN]')"), self.program("import sys; sys.stdout.buffer.write(b'\\xff')")]
+        args = ["--usage-command", self.emit(BOTH[:1])]
+        for command in failed:
+            args.extend(["--usage-command", command])
+        result = self.output(*args)
+        self.assertEqual(result["usage_problems"], [
+            {"source": f"command {i}", "reason": "command_failed"} for i in range(2, len(failed) + 2)])
+        self.assertEqual([r["route"] for r in result["rejected"]], ["sommelier"])
+        self.assert_error(self.main("--usage-command", MARKER, "route"), "--usage-command")
+
+    def test_failure_blocks_blind_and_keeps_orca_problems(self):
+        policy = self.policy(lambda data: data["settings"]["pools"]["cellar"].update(blind=True))
+        self.assertTrue(self.output("--usage-command", self.emit([]), policy=policy,
+                                    domain="general")["primary"]["blind"])
+        problem = {"pool": "cellar", "reason": "command_failed"}
+        self.orca.side_effect = None
+        self.orca.return_value = {"readings": [], "problems": [problem]}
+        args = ("--usage", "orca", "--usage-command", MARKER)
+        result = self.output(*args, policy=policy, domain="general", code=3)
+        self.assertEqual(result["usage_problems"], [
+            {"source": "command 1", "reason": "command_failed"}, problem])
+        status, out, err = self.route(*args, policy=policy, domain="general")
+        self.assertEqual((status, err), (3, ""))
+        self.assertIn("usage problem: command 1: command_failed", out)
+        self.assertNotIn(MARKER, out)
+
+    def test_output_limit_includes_exactly_one_mib(self):
+        command = self.program("import sys; sys.stdout.write('[]'.ljust(1024 * 1024))")
+        self.assertEqual(self.output("--usage-command", command)["usage_problems"], [])
+
+    def test_timeout_and_oversize_kill_parent_and_child(self):
+        import fcntl
+
+        # Both processes hold the same lock until they die, even if one becomes a zombie.
+        for extra in ("", "os.write(1, b' ' * (1024 * 1024 + 1))", "os.close(1)"):
+            with self.subTest(extra=extra):
+                path = self.folder / "lock"
+                path.unlink(missing_ok=True)
+                command = self.program("""
+import fcntl, os, sys, time
+lock = open(sys.argv[1], 'w')
+fcntl.flock(lock, fcntl.LOCK_EX)
+if os.fork() == 0:
+    os.close(1)
+    time.sleep(4)
+    os._exit(0)
+%s
+time.sleep(4)
+""" % extra, str(path))
+                with mock.patch.object(usage_command, "TIMEOUT", 0.35):
+                    start = time.monotonic()
+                    result = self.output("--usage-command", command)
+                if extra.startswith("os.write"):
+                    self.assertLess(time.monotonic() - start, 0.35)
+                self.assertEqual(result["usage_problems"], [{"source": "command 1",
+                                                             "reason": "command_failed"}])
+                with path.open() as lock:
+                    for _ in range(50):
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            time.sleep(0.005)
+                    else:
+                        self.fail("a process still holds the lock")
 
 
 class OutputTests(CommandCase):

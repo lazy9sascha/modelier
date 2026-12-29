@@ -9,7 +9,7 @@ The right model for the task, from the quota you have left.
 - Grades each quota window of each AI subscription as `GREEN`, `AMBER`, `RED` or `UNKNOWN`.
 - Selects one route for a task type, and up to two alternatives.
 - Explains why each other route was rejected.
-- Reads quota from Orca, or from a JSON usage file.
+- Reads quota from Orca, JSON files, standard input and programs you choose.
 - Reads your policy file, which holds your models, your ranks and your limits.
 
 ## What it does not do
@@ -63,6 +63,32 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 
 To write your own policy, start from [one subscription](examples/one-subscription.json), [two subscriptions](examples/two-subscriptions.json) or [many subscriptions](examples/many-subscriptions.json). [The policy page](docs/POLICY.md) explains each field.
 
+## Use your own program without Orca
+
+Save this example as `usage.py`. Replace the fictional service URL and adapt the response fields to your service. Set `BISTRO_KEY` in your environment. Keep its value out of the policy and command line.
+
+```python
+import json
+import os
+from urllib.request import Request, urlopen
+
+request = Request("https://bistro.invalid/usage",
+                  headers={"Authorization": "Bearer " + os.environ["BISTRO_KEY"]})
+with urlopen(request, timeout=10) as response:
+    data = json.load(response)
+print(json.dumps([{"pool": "bistro", "window": "weekly",
+                   "used_pct": data["percent"], "observed_ts": data["updated_seconds"]}]))
+```
+
+```sh
+modelier route --policy examples/policy.json --tier standard --domain coding \
+  --usage-command 'python3 usage.py'
+```
+
+Run only programs you trust. This option requires POSIX process groups, available on macOS and Linux. Each program runs without a shell and gets 30 seconds to print up to 1 MiB of usage JSON. A failed program gives a numbered `command_failed` problem and disables blind selection for this run.
+
+Combine sources by repeating the options. Give each pool in only one file or program. Add `--usage orca` to read the remaining pools from Orca.
+
 ## How it decides
 
 - Each quota window gets a grade from its used percentage. Your policy file sets the limits.
@@ -85,9 +111,10 @@ To write your own policy, start from [one subscription](examples/one-subscriptio
 | `--domain <domain>` | The kind of work, for example `coding`. Necessary. |
 | `--exclude-vendor <name>` | A vendor to exclude. Can be given more than one time. |
 | `--allow-overflow <pool>` | Permits paid extra usage for one pool. Can be given more than one time. |
-| `--usage <source>` | `orca` (the default), a file, or `-` for standard input. |
+| `--usage <source>` | `orca`, a file, or `-` for standard input. Repeatable. Orca is the default when neither source option is given. |
+| `--usage-command <text>` | A program and arguments that supply usage JSON. Repeatable. |
 | `--max-age <seconds>` | The maximum age of a reading. The default is 1800. |
-| `--now <time>` | The clock for tests. Not valid with `--usage orca`. |
+| `--now <time>` | The clock for tests. Requires file or standard input sources only. |
 | `--json` | One JSON object. Without it, the output is text for a person. |
 
 ## Exit codes
@@ -104,7 +131,7 @@ To write your own policy, start from [one subscription](examples/one-subscriptio
 - It copies only the used percentage, the window length, the reset time and the update time.
 - It never copies an email, an account ID, a plan, an error text or a description.
 - It never writes the raw Orca output to a file, a log or an error message.
-- An error message never contains a value from the usage data.
+- Errors omit command text and program output. A duplicate pool error names only pools in the policy.
 
 ## Status and roadmap
 
