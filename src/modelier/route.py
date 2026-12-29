@@ -57,7 +57,7 @@ def select_route(policy: dict, tier: str, domain: str, readings: list, now: floa
             rejected.append({"route": slot["route"], "agent": route["agent"],
                              "model": route["model"], "reason": reason})
             continue
-        grade = pool_grade(route["pool"])
+        grade = _route_grade(route, pool_grade)
         rank, emergency = _rank(slot, grade["expiring"])
         rank += sum(item["add"] for item in policy["adjust"]
                     if item["route"] == slot["route"] and _in_scope(item, tier, domain)
@@ -124,12 +124,31 @@ def _rejection(route, pool, pool_grade, excluded, allow_overflow):
     veto = pool["vetoed_by"]
     if veto is not None and pool_grade(veto)["grade"] == "RED":
         return f"vetoed_by_{veto}"
+    for name in route["extra_pools"]:
+        if pool_grade(name)["grade"] in ("RED", "UNKNOWN"):
+            return f"limited_by_{name}"
     grade = pool_grade(route["pool"])
     if grade["grade"] == "RED" and pool["overflow"]:
         if route["pool"] not in allow_overflow:
             return "overflow_not_permitted"
         return None if grade["full"] else "pool_UNKNOWN"  # paid usage needs a full reading
     return f"pool_{grade['grade']}" if grade["grade"] in ("RED", "UNKNOWN") else None
+
+
+def _route_grade(route, pool_grade):
+    """Combine available quotas without changing the cached main pool."""
+    main = pool_grade(route["pool"])
+    if not route["extra_pools"]:
+        return main
+    extras = [(name, pool_grade(name)) for name in route["extra_pools"]]
+    grades = [main] + [grade for _, grade in extras]
+    worst = max((grade["grade"] for grade in grades), key=("GREEN", "AMBER", "RED").index)
+    penalty = max(grade["penalty"] for grade in grades)
+    reasons = [main["reason"]]
+    for name, grade in extras:
+        if grade["grade"] == worst or grade["penalty"] == penalty:
+            reasons.append(f"{name}: {grade['reason']}")
+    return dict(main, grade=worst, penalty=penalty, reason="; ".join(reasons))
 
 
 def _rank(slot, expiring):

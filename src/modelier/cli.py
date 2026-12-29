@@ -110,8 +110,10 @@ def _route(args) -> dict:
 def _metered_pools(policy, tier, domain) -> list:
     """Return the pools that can change the result and that have quota."""
     settings = policy["settings"]["pools"]
-    names = {policy["routes"][slot["route"]]["pool"] for slot in _cell(policy, tier, domain)}
+    routes = [policy["routes"][slot["route"]] for slot in _cell(policy, tier, domain)]
+    names = {route["pool"] for route in routes}
     names |= {settings[name]["vetoed_by"] for name in names} - {None}
+    names.update(name for route in routes for name in route["extra_pools"])
     return sorted(name for name in names if not settings[name]["unmetered"])
 
 

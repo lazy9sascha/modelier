@@ -120,7 +120,7 @@ class DefaultsTest(PolicyCase):
                 "expiring": {"active_hours": 16, "max_pct": 98},
                 "pools": {"bistro": pool, "cellar": pool},
             },
-            "routes": small()["routes"],
+            "routes": {name: dict(route, extra_pools=[]) for name, route in small()["routes"].items()},
             "cells": {"fast": {"*": [{"route": "cook", "rank": 10, **slot},
                                      {"route": "wine", "rank": 20, **slot}]}},
             "adjust": [{"route": "cook", "add": 5, "until": None, "hours": None, **every}],
@@ -295,6 +295,15 @@ class NumberTest(PolicyCase):
 
 
 class ReferenceTest(PolicyCase):
+    def test_extra_pools(self):
+        path = ("routes", "cook", "extra_pools")
+        self.assertEqual(parse_policy(small()), parse_policy(changed(path, [])))
+        self.assertEqual(parse_policy(changed(path, ["cellar"]))["routes"]["cook"]["extra_pools"],
+                         ["cellar"])
+        for value in (None, "cellar", {}, [[]], ["other"], ["bistro"], ["cellar", "cellar"]):
+            with self.subTest(value=value), self.assertRaisesRegex(PolicyError, "routes.cook.extra_pools"):
+                parse_policy(changed(path, value))
+
     def test_unknown_names(self):
         slot = [{"route": "cook", "rank": 1}]
         self.assert_errors(

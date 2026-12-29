@@ -198,6 +198,15 @@ class OrcaTests(CommandCase):
         _, read = self.orca(tier="fast")
         self.assertEqual(read.call_args[0][0], ["bistro", "market", "market_direct"])
 
+    def test_metered_extra_pool_is_read_without_its_veto(self):
+        def change(data):
+            data["routes"]["cook"]["extra_pools"] = ["market", "garden"]
+
+        (code, out, _), read = self.orca("--json", policy=self.policy(change))
+        self.assertEqual(code, 0)
+        self.assertEqual(read.call_args[0][0], ["bistro", "cellar", "market"])
+        self.assertIn("limited_by_market", [row["reason"] for row in json.loads(out)["rejected"]])
+
     def test_only_a_direct_veto_counts_also_for_an_unmetered_pool(self):
         def change(data):
             pools = data["settings"]["pools"]

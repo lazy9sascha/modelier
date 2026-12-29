@@ -72,6 +72,75 @@ class RouteCase(unittest.TestCase):
                          list(expected))
 
 
+class ExtraPoolTests(RouteCase):
+    def policy(self, *extras, pools=None):
+        policy = build(("large", 10, {"rank_when_expiring": 1}),
+                       pools={**{name: {} for name in extras}, **(pools or {})})
+        policy["routes"]["large"]["extra_pools"] = list(extras)
+        return policy
+
+    def test_route_without_extra_pools_keeps_its_score_and_reason(self):
+        policy = build(("large", 10), ("small", 10), pools={"general": {}})
+        policy["routes"]["small"]["pool"] = "large"
+        rows = [reading("large", 20), reading("general", 70)]
+        before = self.select(policy, *rows)["alternatives"][0]
+        policy["routes"]["large"]["extra_pools"] = ["general"]
+        result = self.select(policy, *rows)
+        self.assertEqual(result["primary"], before)
+        self.assertEqual(before["reason"], "weekly 20%")
+        self.assert_routes(result, ("small", 13), ("large", 120.5))
+
+    def test_each_limit_can_block_the_route(self):
+        policy = self.policy("general")
+        for large, general, reason in [
+            (10, 100, "limited_by_general"), (100, 10, "pool_RED"),
+            (10, None, "limited_by_general"),
+        ]:
+            with self.subTest(large=large, general=general):
+                rows = [reading("large", large)]
+                if general is not None:
+                    rows.append(reading("general", general))
+                result = self.select(policy, *rows)
+                self.assertIsNone(result["primary"])
+                self.assert_rejected(result, ("large", reason))
+
+    def test_first_limit_after_veto_before_overflow(self):
+        policy = self.policy("general", "team", pools={
+            "general": {"overflow": True}, "large": {"overflow": True, "vetoed_by": "stop"},
+            "stop": {}})
+        rows = [reading(pool, 100) for pool in ("large", "team", "general")]
+        for allowed in ([], ["large", "general"]):
+            result = self.select(policy, *rows, allow_overflow=allowed)
+            self.assert_rejected(result, ("large", "limited_by_general"))
+        result = self.select(policy, *rows, reading("stop", 100))
+        self.assert_rejected(result, ("large", "vetoed_by_stop"))
+
+    def test_worst_grade_and_highest_penalty_can_come_from_different_pools(self):
+        policy = self.policy("general", "team")
+        result = self.select(policy, reading("large", 10), reading("general", 70),
+                             reading("team", 50, "session"), sessions={"large": 1, "general": 9})
+        self.assert_routes(result, ("large", 135))  # rank 10, sessions 5, AMBER 100, session quota 20
+        self.assertEqual(result["primary"]["grade"], "AMBER")
+        for name in ("general", "team"):
+            self.assertIn(name, result["primary"]["reason"])
+
+    def test_amber_only_once_and_only_main_pool_controls_expiring_rank(self):
+        policy = self.policy("general", "team")
+        result = self.select(policy, reading("large", 65), reading("general", 70), expiring("team"))
+        self.assert_routes(result, ("large", 120.5))
+        result = self.select(policy, expiring("large"), reading("general", 70), reading("team", 10))
+        self.assert_routes(result, ("large", 111.5))
+
+    def test_age_and_required_windows(self):
+        for settings, options in [({"max_age": 1}, {}), ({}, {"max_age": 1}),
+                                  ({"required_windows": ["session"]}, {})]:
+            with self.subTest(settings=settings, options=options):
+                policy = self.policy("general", pools={"general": settings})
+                result = self.select(policy, reading("large", 10),
+                                     reading("general", 20, observed_ts=NOW - 2), **options)
+                self.assert_rejected(result, ("large", "limited_by_general"))
+
+
 class AmountTests(RouteCase):
     def test_monthly_request_count_and_invoice_budget(self):
         for pool, settings, amounts, expected in [

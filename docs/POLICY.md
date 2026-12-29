@@ -107,14 +107,30 @@ Each value is from 0 to 1000. For no penalty, set `each` and `expiring_each` to 
 
 ## `routes.<id>`
 
-A route is one model in one agent. You select its ID. All fields are necessary. Two routes must not have the same `agent` and `model`.
+A route is one model in one agent. You select its ID. Only `extra_pools` is optional. Two routes must not have the same `agent` and `model`.
 
 | Field | Meaning |
 |---|---|
 | `agent` | The tool that runs the model. |
 | `model` | The model ID that the agent uses. |
 | `vendor` | The company that made the model. `--exclude-vendor` uses this value. |
-| `pool` | The ID of a pool in `settings.pools`. |
+| `pool` | The main pool ID in `settings.pools`. |
+| `extra_pools` | A list of distinct IDs in `settings.pools`, excluding the main pool. The default is `[]`. |
+
+Use `extra_pools` when each request counts against several quotas. For example, define `orchard` and `orchard_large` in `settings.pools`. All models share the weekly orchard limit. The large model also has its own weekly limit.
+
+```json
+{
+  "sprout": {"agent": "orchard-cli", "model": "sprout", "vendor": "orchard", "pool": "orchard"},
+  "crown": {"agent": "orchard-cli", "model": "crown", "vendor": "orchard", "pool": "orchard_large", "extra_pools": ["orchard"]}
+}
+```
+
+If `orchard_large` is full, the shared quota can still serve `sprout`. If `orchard` is `RED` or `UNKNOWN`, Modelier rejects `crown` with `limited_by_orchard`, even with paid usage enabled. The first such extra pool in list order gives the reason. Each pool has its own age and required window checks.
+
+The worst grade and the highest quota penalty count, even if they come from different pools. The `AMBER` penalty applies once. Only the main pool controls the session penalty, `rank_when_expiring` and paid usage.
+
+Use `vetoed_by` on a pool when a separate pool should block all its routes only at `RED`. A veto takes priority over extra limits. An `UNKNOWN` veto pool does not block a route, and a veto alone never changes the score.
 
 ## `cells.<tier>.<domain>`
 
@@ -168,7 +184,7 @@ Each item puts one route in a fixed position relative to other routes.
 | `route` | Necessary | The route that moves. |
 | `after` | Necessary | The route IDs that stay before it. The list can be empty. |
 | `before` | Necessary | The route IDs that it goes before, or `"*"` for each route that is not in `after`. The list can be empty if `after` is not. |
-| `when_grade` | Necessary | The item applies only when the pool of the route has one of these grades: `GREEN`, `AMBER`, `RED`, `UNKNOWN`. |
+| `when_grade` | Necessary | The item applies only when the route has one of these grades: `GREEN`, `AMBER`, `RED`, `UNKNOWN`. |
 | `tiers` | All tiers | The tiers where the item applies. |
 | `domains` | All domains | The domains where the item applies. `*` is not permitted. |
 

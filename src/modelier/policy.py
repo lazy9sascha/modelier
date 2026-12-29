@@ -178,9 +178,14 @@ def _routes(value, pools: dict) -> dict:
     result, seen = {}, {}
     for route, item, path in _named(value, "routes"):
         fields = ("agent", "model", "vendor", "pool")
-        item = _object(item, path, fields)
-        item = {field: _text(item[field], f"{path}.{field}") for field in fields}
+        raw = _object(item, path, fields, ("extra_pools",))
+        item = {field: _text(raw[field], f"{path}.{field}") for field in fields}
         _choice(item["pool"], f"{path}.pool", pools, "pool")
+        item["extra_pools"] = _unique(
+            raw.get("extra_pools", []), f"{path}.extra_pools",
+            lambda name, here: _choice(name, here, pools, "pool"), empty=True)
+        if item["pool"] in item["extra_pools"]:
+            raise PolicyError(f"{path}.extra_pools: must not contain the route's pool")
         pair = (item["agent"], item["model"])
         if pair in seen:
             raise PolicyError(f"{path}: has the same agent and model as {seen[pair]}")

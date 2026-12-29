@@ -141,6 +141,7 @@ The time zone `UTC` works without time zone data on the system. This applies to 
 }
 ```
 
+- Each route has a main `pool`. Its optional `extra_pools` defaults to `[]`. It is an ordered list of distinct IDs in `settings.pools` and cannot contain the main pool.
 - The tiers are `trivial`, `fast`, `standard` and `frontier`.
 - The domains are `coding`, `agentic`, `reasoning`, `planning`, `review`, `writing`, `knowledge`, `korean`, `visual`, `classification` and `general`.
 - The domain `*` applies when a tier has no cell for the domain.
@@ -149,7 +150,7 @@ The time zone `UTC` works without time zone data on the system. This applies to 
 - In `days`, 0 is Monday.
 - `effort` is optional. Its default is `null`.
 - `after`, `before` and `when_grade` are necessary in each `order` item.
-- When a pool is expiring, `rank_when_expiring` replaces the rank and removes the emergency state.
+- When the main pool is expiring, `rank_when_expiring` replaces the rank and removes the emergency state.
 - If an `order` item cannot obey both `after` and `before`, `before` wins.
 
 The caller filters routes for availability, privacy, capabilities and catalog state before it calls `route.py`. The caller also selects advisory reviewers.
@@ -190,29 +191,30 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 ```
 
 - `primary` is `null` if no route is available. `alternatives` has a maximum of two routes. A score of zero has no sign.
-- `reason` of a selected route is the reason of its pool grade.
+- `reason` of a selected route starts with the main pool reason. Append the ID and reason of each extra pool that has the worst grade or the highest quota penalty, including ties, in list order.
 - `rejected` has the routes of the cell that are not available, in the order of the cell.
 - `warnings` has one text for each excluded vendor that has no route in the policy. Sort the original names in ascending Unicode order before ignoring case for matching and removing duplicates. A wrong name must not stay hidden.
 
 ### Steps
 
 1. **Cell.** Take the cell of the domain. If the tier has no such cell, take `*`. If neither exists, no route is available.
-2. **Pool grade.** Use `grade_pool`. If a required window is missing or the age from a window's `observed_ts` exceeds either `max_age` limit, the pool is `UNKNOWN`. A pool that is `RED` stays `RED`.
+2. **Pool grade.** Use `grade_pool` for the main pool and each extra pool. If a required window is missing or the age from a window's `observed_ts` exceeds either `max_age` limit, the pool is `UNKNOWN`. A pool that is `RED` stays `RED`.
 3. **Rejection.** Use the first reason that applies:
    - `excluded_vendor`
    - `vetoed_by_<pool>`: the pool in `vetoed_by` is `RED`. Only the grade of that one pool counts. This reason also applies when the caller permits overflow.
+   - `limited_by_<pool>` for the first extra pool that is `RED` or `UNKNOWN`, even with permission for paid usage. Only the main pool can use overflow. Only its direct `vetoed_by` applies.
    - `overflow_not_permitted`: the pool is `RED` and has `overflow`, but the caller does not permit it.
    - `pool_UNKNOWN` for a `RED` pool with permitted overflow, if a required window is missing or any window has unknown usage or exceeds either age limit. Paid usage needs a full and new reading.
    - `pool_RED` or `pool_UNKNOWN`
-4. **Rank.** If the pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies, and round the result to six decimals. An item applies before its `until` time, and in its `hours` if it has them. A range does not include its end. The time zone `UTC` works without time zone data on the system.
-5. **Score.** Add these values and round the result to two decimals:
+4. **Rank.** If the main pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies, and round the result to six decimals. An item applies before its `until` time, and in its `hours` if it has them. A range does not include its end. The time zone `UTC` works without time zone data on the system.
+5. **Score.** The worst grade of the main and extra pools sets the route grade. Add these values and round the result to two decimals:
    - the rank
-   - 100 if the grade is `AMBER`
-   - the `penalty` of the pool
-   - the session penalty: `each` multiplied by the number of sessions, up to `max`. While the pool is expiring, use `expiring_each` and `expiring_max`.
+   - 100 once if the route grade is `AMBER`
+   - the highest `penalty` of the main and extra pools
+   - the session penalty of the main pool: `each` multiplied by the number of sessions, up to `max`. While the main pool is expiring, use `expiring_each` and `expiring_max`.
 
-   A route that uses permitted overflow gets the rank, 200, `0.15 ×` the used percentage (1000 as a maximum) and the session penalty. Its result has `overflow: true` and the grade `RED`.
-6. **Order items.** Apply the items in the order of the policy. An item applies when its route is available and the grade of its pool is in `when_grade`. Compare only with available routes. If the score is above each `after` route and below each `before` route, change nothing. If not, the new score is `0.01` below the lowest `before` route. Without an available `before` route, it is `0.01` above the highest `after` route.
+   A route that uses permitted overflow gets the rank, 200, `0.15 ×` the main pool used percentage (1000 as a maximum) and the session penalty. Its result has `overflow: true` and the grade `RED`.
+6. **Order items.** Apply the items in the order of the policy. An item applies when its route is available and its route grade is in `when_grade`. Compare only with available routes. If the score is above each `after` route and below each `before` route, change nothing. If not, the new score is `0.01` below the lowest `before` route. Without an available `before` route, it is `0.01` above the highest `after` route.
 7. **Selection.** Sort by the score. If two scores are the same, the lower rank from step 4 comes first, and then the order of the cell. The first pass takes one route for each agent and ignores emergency routes. The second pass fills the free positions from all available routes, in the same order.
 
 ## Orca usage
@@ -272,7 +274,7 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 | `--json` | One JSON object. Without it, the output is text for a person. |
 
 - A usage file is a JSON list of normalized readings, or an object with this list in `readings`. An item that is not an object is an error. Each `window` must be a permitted bucket name from `Orca usage`, because its text goes into the output. A missing or different `window` is an error. These rules apply to all readings in the file.
-- With `--usage orca`, the command reads the pools of the routes in the cell and the pools in their `vetoed_by`. It does not read unmetered pools. It takes `now` after the read.
+- With `--usage orca`, the command reads the main and extra pools of the routes in the cell and the direct `vetoed_by` pools of the main pools. It does not read unmetered pools. It takes `now` after the read.
 - The JSON output is the result of `select_route` with one more field, `usage_problems`. This field has the problems of `read_usage`, or an empty list.
 - The text output has one line for each selected route, each rejected route, each warning and each usage problem. With exit 3, it also has the line `no route is available`.
 - Exit 0: a route is available. Exit 3: no route is available. Exit 2: an option, the policy or the usage file is not valid.
