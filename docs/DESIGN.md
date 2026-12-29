@@ -83,7 +83,7 @@ The format is JSON, because Python 3.9 has no TOML reader. These fields replace 
 | `timezone`, `quiet_hours` | The fixed KST offset and the hours 00:00 to 08:00 |
 | `thresholds.amber`, `thresholds.red`, `pace_floor` | 60, 85 and 0.75 |
 | `expiring.active_hours`, `expiring.max_pct` | 16 and 98 |
-| `pools.<id>.expiring_max_pct` | The Codex limit of 90 |
+| `pools.<id>.expiring_max_pct` | The Codex limit of 85 |
 | `pools.<id>.never_expiring` | The MiniMax list |
 | `pools.<id>.vetoed_by` | The check of the native MiniMax pool |
 | `pools.<id>.overflow` | The guard for Codex Extra Credits |
