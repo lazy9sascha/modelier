@@ -25,11 +25,11 @@ def select_route(policy: dict, tier: str, domain: str, readings: list, now: floa
     if domain not in DOMAINS:
         raise ValueError(f"unknown domain: {domain!r}")
     pools = policy["settings"]["pools"]
-    allow_overflow = list(allow_overflow)
+    exclude_vendors = sorted(_names(exclude_vendors, "exclude_vendors"))
+    allow_overflow = _names(allow_overflow, "allow_overflow")
     for pool in allow_overflow:
         if pool not in pools:
             raise ValueError(f"unknown pool in allow_overflow: {pool!r}")
-    exclude_vendors = sorted(exclude_vendors)
     excluded = {vendor.casefold() for vendor in exclude_vendors}
 
     grades = {}
@@ -76,6 +76,14 @@ def select_route(policy: dict, tier: str, domain: str, readings: list, now: floa
         "rejected": rejected,
         "warnings": _warnings(exclude_vendors, policy["routes"]),
     }
+
+
+def _names(value, argument):
+    """Reject one string, because a loop would read each character as a name."""
+    if not isinstance(value, (list, tuple, set, frozenset)) or not all(
+            isinstance(name, str) for name in value):
+        raise ValueError(f"{argument}: must be a list, a tuple or a set of strings")
+    return value
 
 
 def _cell(policy, tier, domain):

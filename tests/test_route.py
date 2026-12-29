@@ -127,6 +127,27 @@ class ResultTests(RouteCase):
             with self.subTest(options=options), self.assertRaisesRegex(ValueError, message):
                 self.fresh(policy, **options)
 
+    def test_names_must_be_a_list_a_tuple_or_a_set_of_strings(self):
+        policy = build(("cook", 10), pools={"cook": {"overflow": True}})
+        for argument in ("exclude_vendors", "allow_overflow"):
+            for value in ("cook", "", None, 5, b"cook", {"cook": 1}, iter(["cook"]),
+                          ["cook", None], ("cook", 5), {"cook", b"cook"}, [["cook"]]):
+                with self.subTest(argument=argument, value=value):
+                    with self.assertRaisesRegex(ValueError, f"^{argument}: must be a list"):
+                        self.fresh(policy, **{argument: value})
+
+    def test_list_tuple_and_set_give_the_same_result(self):
+        policy = build(("cook", 10), ("wine", 20), pools={"cook": {"overflow": True}})
+        rows = [reading("cook", 90), reading("wine", 0)]
+        for kind in (list, tuple, set, frozenset):
+            with self.subTest(kind=kind):
+                result = self.select(policy, *rows, exclude_vendors=kind(["wine"]),
+                                     allow_overflow=kind(["cook"]))
+                self.assert_routes(result, ("cook", 223.5))
+                self.assert_rejected(result, ("wine", "excluded_vendor"))
+                self.assert_routes(self.select(policy, *rows, exclude_vendors=kind(),
+                                               allow_overflow=kind()), ("wine", 20))
+
 
 class CellTests(RouteCase):
     def test_domain_cell_replaces_the_star_cell(self):
@@ -157,7 +178,7 @@ class RejectionTests(RouteCase):
         policy = build(("cook", 10))
         for names in (["Nobody", "cook", "ghost", "nobody"], ["nobody", "ghost", "Nobody"]):
             with self.subTest(names=names):
-                warnings = self.fresh(policy, exclude_vendors=iter(names))["warnings"]
+                warnings = self.fresh(policy, exclude_vendors=names)["warnings"]
                 self.assertEqual(len(warnings), 2)
                 self.assertIn("'Nobody'", warnings[0])
                 self.assertIn("'ghost'", warnings[1])
@@ -247,6 +268,12 @@ class RankTests(RouteCase):
             {"route": "wine", "add": -30}])
         self.assert_routes(self.fresh(policy), ("wine", -10), ("cook", 2.5))
         self.assert_routes(self.select(policy, expiring("cook")), ("cook", 22.5))
+
+    def test_adjust_applies_to_rank_zero(self):
+        policy = build(("cook", 0), ("wine", 3, {"rank_when_expiring": 0}), adjust=[
+            {"route": "cook", "add": 5}, {"route": "wine", "add": 7}])
+        self.assert_routes(self.select(policy, reading("cook", 0), expiring("wine")),
+                           ("cook", 5), ("wine", 7))
 
     def test_adjust_scope(self):
         scope = {"tiers": ["fast"], "domains": ["coding"]}
