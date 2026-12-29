@@ -1,5 +1,6 @@
 """Orca usage behavior with fictional output. No test starts a command."""
 
+import itertools
 import json
 import subprocess
 import traceback
@@ -162,6 +163,42 @@ class ParseTests(unittest.TestCase):
                     self.assertEqual([r["pool"] for r in result["readings"]], ["cellar"])
                     self.assertCountEqual(result["problems"], [
                         problem(p, "bad_value") for p in ("bistro", "bistro_tea", "bistro_ale")])
+
+    def test_buckets_of_all_values_of_a_provider_count_together(self):
+        good = provider("corner-shop", buckets=[window(5, id="tea-5h", minutes=300)])
+        other = provider("cellar", buckets=[window(id="ale-weekly")])
+        for name in ("corner-shop", "corner_shop"):
+            for bucket in (7, window(99, name="Weekly")):
+                bad = provider(name, buckets=[bucket])
+                for order in itertools.permutations([good, bad, other]):
+                    with self.subTest(order=order):
+                        result = parse_usage(output(*order))
+                        self.assertEqual([r["pool"] for r in result["readings"]], ["cellar_ale"])
+                        self.assertEqual(result["problems"], [
+                            problem("corner_shop", "bad_value"),
+                            problem("corner_shop_tea", "bad_value")])
+
+    def test_good_buckets_in_two_values_stay_valid(self):
+        values = [provider(buckets=[window(id="tea-5h", minutes=300)]),
+                  provider(buckets=[window(id="tea-weekly"), window(id="ale-weekly")])]
+        for order in (values, values[::-1]):
+            self.assertCountEqual(self.names(*order), [
+                ("bistro_tea", "5h"), ("bistro_tea", "weekly"), ("bistro_ale", "weekly")])
+            self.assertEqual(parse_usage(output(*order))["problems"], [])
+
+    def test_order_of_the_values_does_not_change_the_result(self):
+        values = [provider(status="error", buckets=[window(id="ale-weekly")]),
+                  provider(status="error", buckets=[7]), provider(status="fetching"), provider(),
+                  provider(weekly=window(None)), provider(buckets=[window(id="tea-5h")]),
+                  provider(buckets=[window(name="Weekly")]), provider(buckets=7),
+                  provider("bistro-tea", weekly=window()), provider("bistro-tea", status="error")]
+        for group in itertools.combinations(values, 3):
+            results = set()
+            for order in itertools.permutations(group):
+                result = parse_usage(output(*order))
+                results.add((repr(sorted(map(repr, result["readings"]))), repr(result["problems"])))
+            with self.subTest(group=group):
+                self.assertEqual(len(results), 1)
 
     def test_buckets_with_only_names_stay_valid(self):
         entry = provider(buckets=[window(name="Chat"), window(30, id="tea", name="Completions")])
@@ -436,6 +473,13 @@ class ReadTests(unittest.TestCase):
                          [problem("bistro", "too_old")])
         self.assertEqual(self.read(["bistro"], aged(10 ** 6), max_age=None)["problems"], [])
 
+    def test_age_is_compared_in_milliseconds(self):
+        data = output(provider(weekly=window(), updatedAt=NOW * MS - 2))
+        self.assertEqual(self.read(["bistro"], data, max_age=0.002)["problems"], [])
+        self.assert_runs(1)
+        self.assertEqual(self.read(["bistro"], data, data, max_age=0.001)["problems"],
+                         [problem("bistro", "too_old")])
+
     def test_time_later_than_the_clock(self):
         data = output(provider(session=window(), weekly=window(), updatedAt=(NOW + 1) * MS))
         result = self.read(["bistro"], data, data)
@@ -463,6 +507,28 @@ class ReadTests(unittest.TestCase):
             self.assertEqual(result["readings"][0]["used_pct"], 95)
             self.assertEqual(result["problems"], [problem("bistro", "too_old")])
             self.assert_runs(2)
+
+    def test_first_output_is_checked_with_the_clock_after_the_last_run(self):
+        now = [NOW]
+
+        def run(_):
+            self.calls.append(now[0])
+            return json.dumps(first) if len(self.calls) == 1 else "not JSON"
+
+        def wait(seconds):
+            now[0] += seconds
+
+        for updated, expected in [(NOW - 1799, ["too_old"]), (NOW + 3, [])]:
+            with self.subTest(updated=updated):
+                now[0] = NOW
+                self.calls.clear()
+                first = output(provider(weekly=window(5), updatedAt=updated * MS))
+                result = read_usage(["bistro", "cellar"], run=run, clock=lambda: now[0], wait=wait)
+                self.assertEqual(self.calls, [NOW, NOW + 5])
+                self.assertEqual([r["used_pct"] for r in result["readings"]], [5])
+                self.assertEqual(result["problems"], [
+                    *(problem("bistro", reason) for reason in expected),
+                    problem("cellar", "missing")])
 
     def test_failed_command(self):
         good = output(provider(weekly=window()))
@@ -522,6 +588,24 @@ class ReadTests(unittest.TestCase):
                         mock.patch.dict(usage_orca.os.environ, environment, clear=True):
                     self.read(["bistro"], data)
                 self.assertEqual(self.calls, [[command, "account", "list", "--json"]])
+
+    def test_a_false_runner_replaces_the_default(self):
+        class Runner:
+            calls = 0
+
+            def __bool__(self):
+                return False
+
+            def __call__(self, _):
+                self.calls += 1
+                return json.dumps(output(provider(weekly=window())))
+
+        runner = Runner()
+        with mock.patch.object(usage_orca.subprocess, "run", side_effect=OSError) as default:
+            result = read_usage(["bistro"], run=runner, clock=lambda: NOW, wait=self.waits.append)
+        self.assertEqual((len(result["readings"]), result["problems"]), (1, []))
+        self.assertEqual(runner.calls, 1)
+        default.assert_not_called()
 
     def test_default_run_has_no_shell_and_a_time_limit(self):
         done = subprocess.CompletedProcess([], 0, json.dumps(output(provider(weekly=window()))).encode())
