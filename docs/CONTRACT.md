@@ -154,6 +154,7 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 - `sessions` is `null`, or an object with the number of active sessions for each pool ID. A missing or bad number counts as 0.
 - `max_age` is `null`, or the maximum age of a reading in seconds.
 - An unknown tier, domain or pool ID in `allow_overflow` raises `ValueError`.
+- `exclude_vendors` and `allow_overflow` are a list, a tuple or a set of strings. One string, or an item that is not a string, raises `ValueError`. If not, the function could ignore an exclusion.
 
 ### Result
 
