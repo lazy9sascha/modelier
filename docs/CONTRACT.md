@@ -194,3 +194,34 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
    A route that uses permitted overflow gets the rank, 200, `0.15 ×` the used percentage and the session penalty. Its result has `overflow: true` and the grade `RED`.
 6. **Order items.** Apply the items in the order of the policy. An item applies when its route is available and the grade of its pool is in `when_grade`. Compare only with available routes. If the score is above each `after` route and below each `before` route, change nothing. If not, the new score is `0.01` below the lowest `before` route. Without an available `before` route, it is `0.01` above the highest `after` route.
 7. **Selection.** Sort by the score. If two scores are the same, the lower rank from step 4 comes first, and then the order of the cell. The first pass takes one route for each agent and ignores emergency routes. The second pass fills the free positions from all available routes, in the same order.
+
+## Orca usage
+
+```python
+parse_usage(data) -> dict
+read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.sleep) -> dict
+```
+
+Both functions return `{"readings": [], "problems": []}`. A problem is `{"pool": "claude", "reason": "too_old"}`.
+
+`parse_usage` is pure. It gets the decoded output of `orca account list --json` and reads only `result.rateLimits`.
+
+- **Pools.** Use each value that is an object with a text in `provider`. The pool ID is this text with `-` changed to `_`, for example `opencode_go`.
+- **Windows.** Read `session`, `weekly` and `monthly`. If `buckets` is a list with items, read only the buckets.
+- **Bucket names.** A bucket with the ID `<group>-<window>` goes to the pool `<provider>_<group>`, for example `gemini-weekly` to `antigravity_gemini`. A bucket without an ID uses its `name` in small letters as the window of the provider pool.
+- **Window names.** A `session` window with a length of full hours below one day gets the name `<number>h`. It keeps the name `session` if Orca gives no length.
+- **Values.** Copy `usedPercent`, `windowMinutes`, `resetsAt` and `updatedAt`. Orca gives the times in milliseconds. The readings have seconds.
+- **Bad values.** If the percentage, the length, the reset or the time is not valid, `used_pct` is `null` and the pool has the problem `bad_value`. A `null` reset or length is valid.
+- **Status.** If `status` is not `ok`, the pool has no readings and the problem `unavailable`.
+- **Privacy.** The result contains only the fields of a normalized reading and the reasons in this section. Never copy an email, an account ID, a plan, an error text or a description. An exception must not contain a part of the output.
+
+`read_usage` runs the command and calls `parse_usage`. `pools` contains the pool IDs that the policy uses and that have quota. The result has only these pools.
+
+- The command is the value of `ORCA_CLI_COMMAND`. Without it, the command is `orca-ide` on Linux and `orca` on other systems. On Linux, `orca` can be a screen reader.
+- `run` gets the list of arguments and returns the standard output. The default runs the command without a shell and stops it after 20 seconds.
+- A pool has the problem `too_old` if `updatedAt` is more than `max_age` seconds before `clock()`. It has the problem `missing` if the output does not have it.
+- If the command fails or a pool has a problem that is not `unavailable`, wait 5 seconds and run the command one more time. Use the second output if it is valid. Never run it a third time.
+- If no output is valid, `readings` is empty and each pool has the problem `command_failed`.
+- Keep an old reading in `readings`. `select_route` applies `max_age`, and a `RED` pool must stay `RED`.
+
+`orca account list` returns stored readings and has no option to refresh them. Thus the second run helps only if Orca refreshed the usage in this time.
