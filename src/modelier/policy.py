@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import datetime
+import functools
 import json
 import math
+import os
 import re
 import zoneinfo
 
@@ -25,6 +27,10 @@ _SESSION_PENALTY = {
 }
 _MAX_RANK = 1000
 _PLAIN_KEY = re.compile(r"[A-Za-z0-9_*-]{1,64}")
+# Python versions read different ISO 8601 forms, so fromisoformat() does not check the text.
+_UNTIL = re.compile(
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})"
+    r"(?:Z|([+-])([01][0-9]|2[0-3]):([0-5][0-9]))")
 
 
 class PolicyError(ValueError):
@@ -39,18 +45,30 @@ class _DuplicateKey:
 
 
 def load_policy(path) -> dict:
-    """Read a JSON policy file. Return the result of parse_policy."""
+    """Read a JSON policy file. path is a string or a path object. Return the result of parse_policy."""
     try:
-        with open(path, encoding="utf-8") as file:
-            data = json.load(file, object_pairs_hook=_pairs)
+        name = os.fspath(path)
+    except TypeError:
+        name = None
+    if not isinstance(name, str):  # an integer would open and close a file descriptor
+        raise PolicyError("policy: the path must be a string or a path object")
+    try:
+        with open(name, "rb") as file:
+            content = file.read()
     except OSError as error:
         raise PolicyError(f"policy: cannot read the file: {error.strerror}") from None
+    except ValueError:
+        raise PolicyError("policy: cannot read the file: the path is not valid") from None
+    try:
+        data = json.loads(content.decode("utf-8"), object_pairs_hook=_pairs, parse_int=_parse_int)
+    except UnicodeDecodeError:
+        raise PolicyError("policy: is not valid UTF-8") from None
     except json.JSONDecodeError as error:
         raise PolicyError(
             f"policy: is not valid JSON: {error.msg} at line {error.lineno} column {error.colno}"
         ) from None
-    except (ValueError, RecursionError):
-        raise PolicyError("policy: is not valid UTF-8 JSON") from None
+    except RecursionError:
+        raise PolicyError("policy: has too many levels of lists or objects") from None
     return parse_policy(data)
 
 
@@ -142,9 +160,10 @@ def _routes(value, pools: dict) -> dict:
         item = _object(item, path, fields)
         item = {field: _text(item[field], f"{path}.{field}") for field in fields}
         _choice(item["pool"], f"{path}.pool", pools, "pool")
-        first = seen.setdefault((item["agent"], item["model"]), path)
-        if first != path:
-            raise PolicyError(f"{path}: has the same agent and model as {first}")
+        pair = (item["agent"], item["model"])
+        if pair in seen:
+            raise PolicyError(f"{path}: has the same agent and model as {seen[pair]}")
+        seen[pair] = path
         result[route] = item
     return result
 
@@ -257,10 +276,20 @@ def _pairs(pairs):
     return result
 
 
-def _join(path: str, key) -> str:
-    if not isinstance(key, str) or not _PLAIN_KEY.fullmatch(key):
-        return f"{path}[{json.dumps(str(key)[:64])}]"
-    return f"{path}.{key}" if path else key
+def _parse_int(text: str) -> int:
+    """Read a JSON integer. int() has a digit limit in new Python versions, and no path for its error."""
+    if len(text) <= 100:
+        return int(text)
+    return -10 ** 100 if text[0] == "-" else 10 ** 100  # out of range for each field
+
+
+def _join(path: str, key: str) -> str:
+    """Return the path of a field, for messages only. Two long keys can have the same path."""
+    if _PLAIN_KEY.fullmatch(key):
+        return f"{path}.{key}" if path else key
+    if len(key) > 64:
+        key = f"{key[:40]}...{key[-20:]}"
+    return f"{path}[{json.dumps(key)}]"
 
 
 def _mapping(value, path: str) -> dict:
@@ -268,6 +297,8 @@ def _mapping(value, path: str) -> dict:
         raise PolicyError(f"{_join(path, value.key)}: is a duplicate key")
     if not isinstance(value, dict):
         raise PolicyError(f"{path or 'policy'}: must be an object")
+    if not all(isinstance(key, str) for key in value):
+        raise PolicyError(f"{path or 'policy'}: each name must be a string")
     return value
 
 
@@ -284,8 +315,8 @@ def _object(value, path: str, required=(), optional=()) -> dict:
 def _named(value, path: str):
     for key, item in _mapping(value, path).items():
         here = _join(path, key)
-        if not isinstance(key, str) or not key.strip():
-            raise PolicyError(f"{here}: the name must be a string that is not empty")
+        if not key.strip():
+            raise PolicyError(f"{here}: the name must not be empty")
         yield key, item, here
 
 
@@ -353,24 +384,26 @@ def _hour_pair(value, path: str) -> list:
     return hours
 
 
+@functools.lru_cache(maxsize=None)
+def _zones() -> frozenset:
+    return frozenset(zoneinfo.available_timezones() | {"UTC"})
+
+
 def _timezone(value, path: str) -> str:
-    _text(value, path)
-    if value == "UTC":  # valid also on a system without time zone data
-        return value
-    try:
-        zoneinfo.ZoneInfo(value)
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
-        raise PolicyError(f"{path}: is an unknown time zone") from None
-    return value
+    # Not ZoneInfo(value): on some systems it ignores case or reads files that are not zones.
+    return _choice(value, path, _zones(), "time zone")
 
 
 def _time(value, path: str) -> str:
-    _text(value, path)
+    match = _UNTIL.fullmatch(_text(value, path))
+    if not match:
+        raise PolicyError(f"{path}: must have the form YYYY-MM-DDTHH:MM:SS, then Z or an offset such as +09:00")
+    *numbers, sign, hours, minutes = match.groups()
+    offset = datetime.timedelta(hours=int(hours or 0), minutes=int(minutes or 0))
     try:
-        # Python 3.9 does not read "Z". The result always has a numeric offset.
-        time = datetime.datetime.fromisoformat(re.sub(r"[Zz]$", "+00:00", value))
-    except ValueError:
-        raise PolicyError(f"{path}: must be an ISO 8601 time") from None
-    if time.utcoffset() is None:
-        raise PolicyError(f"{path}: must have a UTC offset")
+        time = datetime.datetime(*map(int, numbers),
+                                 tzinfo=datetime.timezone(-offset if sign == "-" else offset))
+        time.astimezone(datetime.timezone.utc)
+    except (ValueError, OverflowError):
+        raise PolicyError(f"{path}: is not a time that can change to UTC") from None
     return time.isoformat()

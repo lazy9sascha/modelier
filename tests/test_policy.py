@@ -4,7 +4,9 @@ import os
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
 
+from modelier import policy as policy_module
 from modelier.policy import DOMAINS, GRADES, TIERS, PolicyError, load_policy, parse_policy
 
 
@@ -39,11 +41,29 @@ def changed(path: tuple, value) -> dict:
 HOURS = {"timezone": "UTC", "days": [0], "ranges": [[1, 4]]}
 
 
+def load_text(content) -> dict:
+    """The result of load_policy for a file with this text or these bytes."""
+    if isinstance(content, str):
+        content = content.encode("utf-8")
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "policy.json")
+        with open(path, "wb") as file:
+            file.write(content)
+        return load_policy(path)
+
+
+def load_object(data) -> dict:
+    return load_text(json.dumps(data))
+
+
 class PolicyCase(unittest.TestCase):
-    def assert_error(self, data, message):
-        with self.assertRaises(PolicyError) as caught:
-            parse_policy(data)
-        self.assertEqual(str(caught.exception), message)
+    def assert_error(self, data, message, entries=(parse_policy, load_object)):
+        """Both entry points give the same error."""
+        for entry in entries:
+            with self.subTest(entry=entry.__name__):
+                with self.assertRaises(PolicyError) as caught:
+                    entry(data)
+                self.assertEqual(str(caught.exception), message)
 
     def assert_errors(self, *cases):
         for path, value, message in cases:
@@ -169,11 +189,18 @@ class StructureTest(PolicyCase):
         )
 
     def test_names(self):
-        self.assert_error(changed(("routes", ""), {}),
-                          'routes[""]: the name must be a string that is not empty')
-        self.assert_error(changed(("routes", 5), {}),
-                          'routes["5"]: the name must be a string that is not empty')
+        self.assert_error(changed(("routes", ""), {}), 'routes[""]: the name must not be empty')
         self.assert_error(changed(("routes", "a.b"), 1), 'routes["a.b"]: must be an object')
+        self.assert_error(changed(("routes", "a" * 5000 + "z"), 1),
+                          f'routes["{"a" * 40}...{"a" * 19}z"]: must be an object')
+
+    def test_names_that_are_not_text(self):
+        # JSON has only text names, so this is possible only in Python.
+        for key in (5, None, 10 ** 5000, ("a",)):
+            for path, message in (((key,), "policy"), (("routes", key), "routes"),
+                                  (("settings", key), "settings"), (("cells", key), "cells")):
+                self.assert_error(changed(path, 1), message + ": each name must be a string",
+                                  entries=(parse_policy,))
 
 
 class NumberTest(PolicyCase):
@@ -198,10 +225,23 @@ class NumberTest(PolicyCase):
         for name, path in self.PATHS.items():
             for value in (-1001, 1001, 10 ** 400):
                 with self.subTest(name=name, value=value):
-                    with self.assertRaises(PolicyError) as caught:
-                        parse_policy(changed(path, value))
-                    self.assertRegex(str(caught.exception), r": must be from -?\d+ to \d+$")
-                    self.assertTrue(str(caught.exception).startswith(name + ": "))
+                    for entry in (parse_policy, load_object):
+                        with self.assertRaises(PolicyError) as caught:
+                            entry(changed(path, value))
+                        self.assertRegex(str(caught.exception), r": must be from -?\d+ to \d+$")
+                        self.assertTrue(str(caught.exception).startswith(name + ": "))
+
+    def test_very_large_integers(self):
+        for sign in ("", "-"):
+            for name, path in self.PATHS.items():
+                # New Python versions cannot write this integer as text, so build the JSON by hand.
+                text = json.dumps(changed(path, "BIG")).replace('"BIG"', sign + "9" * 5000)
+                with self.subTest(name=name, sign=sign):
+                    with self.assertRaisesRegex(PolicyError, ": must be from ") as loaded:
+                        load_text(text)
+                    self.assertTrue(str(loaded.exception).startswith(name + ": "))
+                    self.assert_error(changed(path, int(sign + "1") * 10 ** 5000),
+                                      str(loaded.exception), entries=(parse_policy,))
 
     def test_limits_are_valid(self):
         for path, value in ((("settings", "thresholds"), {"amber": 0, "red": 100, "pace_floor": 1}),
@@ -245,6 +285,21 @@ class ReferenceTest(PolicyCase):
         self.assert_error(data, "routes.wine: has the same agent and model as routes.cook")
         data["routes"]["wine"]["agent"] = "cellar-cli"
         parse_policy(data)
+
+    def test_duplicate_routes_with_long_names(self):
+        for length in (1, 63, 64, 65, 5000):
+            with self.subTest(length=length):
+                data = small()
+                names = ["a" * length + end for end in ("1", "2")]
+                data["routes"] = {name: small()["routes"]["cook"] for name in names}
+                data["cells"]["fast"]["*"] = [{"route": name, "rank": 1} for name in names]
+                data["adjust"] = data["order"] = []
+                for entry in (parse_policy, load_object):
+                    with self.assertRaisesRegex(PolicyError, "has the same agent and model as routes"):
+                        entry(data)
+                data["routes"][names[1]]["model"] = "other"
+                self.assertEqual(list(parse_policy(data)["routes"]), names)
+                self.assertEqual(list(load_object(data)["routes"]), names)
 
     def test_vetoes(self):
         def pools(**vetoes):
@@ -293,18 +348,31 @@ class ReferenceTest(PolicyCase):
 
 
 class TimeTest(PolicyCase):
+    ZONES = (
+        ("settings.timezone", lambda name: changed(("settings", "timezone"), name)),
+        ("adjust[0].hours.timezone",
+         lambda name: changed(("adjust", 0, "hours"), dict(HOURS, timezone=name))),
+    )
+
     def test_time_zones(self):
-        for name in ("UTC", "Asia/Seoul", "Europe/Paris"):
-            policy = parse_policy(changed(("settings", "timezone"), name))
-            self.assertEqual(policy["settings"]["timezone"], name)
-        for name in ("Moon/Base", "America", "/etc/hosts", "../UTC", "a\0b"):
-            with self.subTest(name=name):
-                self.assert_error(changed(("settings", "timezone"), name),
-                                  "settings.timezone: is an unknown time zone")
-        self.assert_error(changed(("adjust", 0, "hours"), dict(HOURS, timezone="Moon/Base")),
-                          "adjust[0].hours.timezone: is an unknown time zone")
-        self.assert_error(changed(("settings", "timezone"), None),
-                          "settings.timezone: must be a string that is not empty")
+        for path, policy in self.ZONES:
+            for name in ("UTC", "Asia/Seoul", "Europe/Paris"):
+                for entry in (parse_policy, load_object):
+                    entry(policy(name))
+            for name in ("Moon/Base", "America", "/etc/hosts", "../UTC", "a\0b", "\ud800", "A/" * 500 + "a",
+                         "A" * 100000, "asia/seoul", "ASIA/SEOUL", "utc", "posixrules", " UTC", "UTC\n"):
+                with self.subTest(path=path, name=name[:20]):
+                    self.assert_error(policy(name), f"{path}: is an unknown time zone")
+            for name in (None, "", 10 ** 400):
+                self.assert_error(policy(name), f"{path}: must be a string that is not empty")
+
+    def test_utc_without_time_zone_data(self):
+        policy_module._zones.cache_clear()
+        self.addCleanup(policy_module._zones.cache_clear)
+        with mock.patch("zoneinfo.available_timezones", return_value=set()):
+            parse_policy(small())
+            self.assert_error(changed(("settings", "timezone"), "Asia/Seoul"),
+                              "settings.timezone: is an unknown time zone")
 
     def test_quiet_hours(self):
         for value in ([0, 8], [22, 6], [8, 24], None):
@@ -338,36 +406,47 @@ class TimeTest(PolicyCase):
         )
 
     def test_until(self):
-        for value, result in (("2030-01-01T00:00:00+09:00", "2030-01-01T00:00:00+09:00"),
-                              ("2030-01-01T00:00:00Z", "2030-01-01T00:00:00+00:00")):
-            policy = parse_policy(changed(("adjust", 0, "until"), value))
-            self.assertEqual(policy["adjust"][0]["until"], result)
-        path = "adjust[0].until: "
-        self.assert_errors(
-            (("adjust", 0, "until"), "2030-01-01T00:00:00", path + "must have a UTC offset"),
-            (("adjust", 0, "until"), "2030-01-01", path + "must have a UTC offset"),
-            (("adjust", 0, "until"), "tomorrow", path + "must be an ISO 8601 time"),
-            (("adjust", 0, "until"), 1893456000, path + "must be a string that is not empty"),
-        )
+        for value, result in (("2030-01-01T00:00:00+09:00", None), ("2030-01-01T00:00:00-23:59", None),
+                              ("2032-02-29T23:59:59+00:00", None),
+                              ("2030-01-01T00:00:00Z", "2030-01-01T00:00:00+00:00"),
+                              ("0001-01-01T00:00:00Z", "0001-01-01T00:00:00+00:00"),
+                              ("9999-12-31T23:59:59+01:00", None)):
+            for entry in (parse_policy, load_object):
+                with self.subTest(value=value, entry=entry.__name__):
+                    policy = entry(changed(("adjust", 0, "until"), value))
+                    self.assertEqual(policy["adjust"][0]["until"], result or value)
+
+    def test_until_form(self):
+        form = ("adjust[0].until: must have the form YYYY-MM-DDTHH:MM:SS, "
+                "then Z or an offset such as +09:00")
+        self.assert_errors(*((("adjust", 0, "until"), value, form) for value in (
+            "tomorrow", "2030-01-01", "2030-01-01T00:00:00", "2030-01-01T00:00Z",
+            "2030-01-01T00:00:00+00:99", "2030-01-01T00:00:00+24:00", "2030-01-01T00:00:00+0900",
+            "2030-01-01T00:00:00+09", "2030-01-01T00:00:00+09:00:00", "2030-01-01T00:00:00.1Z",
+            "2030-01-01T00:00:00,5Z", "2030-01-01!12:00:00Z", "2030-01-01X00:00:00Z",
+            "2030-01-01 00:00:00Z", "2030-01-01\n00:00:00Z", "2030-01-01-09:00Z",
+            "2030-01-01+09:00+09:00", "2030-01-01t00:00:00Z", "2030-01-01T00:00:00z",
+            "2030-01-01T00:00:00Z\n", "20300101T000000Z", "2030-W01-1T00:00:00Z",
+            "\u0662030-01-01T00:00:00Z", "\ud800", "9" * 100000)))
+
+    def test_until_value(self):
+        message = "adjust[0].until: is not a time that can change to UTC"
+        self.assert_errors(*((("adjust", 0, "until"), value, message) for value in (
+            "2030-02-29T00:00:00Z", "2030-13-01T00:00:00Z", "0000-01-01T00:00:00Z",
+            "2030-01-01T24:00:00Z", "2030-01-01T00:00:60Z",
+            "9999-12-31T23:59:59-01:00", "0001-01-01T00:00:00+01:00")))
+        self.assert_errors((("adjust", 0, "until"), 1893456000,
+                            "adjust[0].until: must be a string that is not empty"))
 
 
 class LoadTest(PolicyCase):
-    def load(self, content) -> dict:
-        if isinstance(content, str):
-            content = content.encode("utf-8")
-        with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "policy.json")
-            with open(path, "wb") as file:
-                file.write(content)
-            return load_policy(path)
-
     def assert_load_error(self, content, pattern):
         with self.assertRaisesRegex(PolicyError, pattern) as caught:
-            self.load(content)
+            load_text(content)
         return str(caught.exception)
 
     def test_file_and_object_give_the_same_result(self):
-        self.assertEqual(self.load(json.dumps(small())), parse_policy(small()))
+        self.assertEqual(load_text(json.dumps(small())), parse_policy(small()))
 
     def test_duplicate_keys(self):
         text = json.dumps(small())
@@ -389,13 +468,42 @@ class LoadTest(PolicyCase):
     def test_not_json(self):
         self.assert_load_error("", "^policy: is not valid JSON: .* at line 1 column 1$")
         self.assert_load_error('{"schema": 1,}', "^policy: is not valid JSON: ")
-        self.assert_load_error(b'{"\xff": 1}', "^policy: is not valid UTF-8 JSON$")
-        self.assert_load_error("[" * 100000, "^policy: is not valid UTF-8 JSON$")
+        self.assert_load_error(b'{"\xff": 1}', "^policy: is not valid UTF-8$")
+
+    def test_many_levels(self):
+        # The limit depends on the Python version. Without a limit, the field has the wrong type.
+        deep = "[" * 100000 + "]" * 100000
+        self.assert_load_error(deep, "^policy: ")
+        self.assert_load_error(json.dumps(small()).replace('"add": 5', f'"add": {deep}'),
+                               r"^(policy: has too many levels|adjust\[0\].add: must be a finite number)")
 
     def test_file_that_is_not_there(self):
         with tempfile.TemporaryDirectory() as folder:
             with self.assertRaisesRegex(PolicyError, "^policy: cannot read the file: "):
                 load_policy(os.path.join(folder, "missing.json"))
+
+    def test_path_types(self):
+        self.assertEqual(load_policy(str(EXAMPLE)), load_policy(EXAMPLE))
+
+        class BadPath:
+            def __fspath__(self):
+                return 0
+
+        for path in (None, [], {}, 0, 1, False, True, 1.5, os.fsencode(EXAMPLE), BadPath()):
+            with self.subTest(path=path), mock.patch("builtins.open") as opened:
+                with self.assertRaisesRegex(PolicyError, "^policy: the path must be a string or a path object$"):
+                    load_policy(path)
+                opened.assert_not_called()
+        for path in ("a\0b", ""):
+            with self.assertRaisesRegex(PolicyError, "^policy: cannot read the file: "):
+                load_policy(path)
+
+    def test_descriptor_stays_open(self):
+        with open(EXAMPLE, "rb") as file:
+            with self.assertRaises(PolicyError):
+                load_policy(file.fileno())
+            os.fstat(file.fileno())
+            self.assertEqual(file.tell(), 0)
 
     def test_message_does_not_show_values(self):
         data = small()

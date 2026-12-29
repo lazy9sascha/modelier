@@ -1,6 +1,6 @@
 # Policy file
 
-The policy file tells Modelier which models you have, which quota they use and when to prefer each one. It is one JSON object in UTF-8. Start with [the example](../examples/policy.json).
+The policy file tells Modelier which models you have, which quota they use and when to prefer each one. It is one JSON object in UTF-8. Read [the example](../examples/policy.json) first.
 
 [The contract](CONTRACT.md) is the source for the names and types. This page explains how to write the file.
 
@@ -10,6 +10,9 @@ Modelier rejects the full file if one field is not valid. The error shows the pa
 - `true` and `false` are not numbers.
 - A name or a text value must not be empty.
 - A list must not be empty, unless the table permits it.
+- A time zone is `UTC` or an exact name from the time zone data of the system, for example `Asia/Seoul`. `asia/seoul` is an error.
+
+The policy does not show if Orca can run a route. It also does not contain privacy, capabilities or catalog state. The program that calls Modelier checks these items and removes the routes that it cannot use. It also selects advisory reviewers.
 
 ## Top level
 
@@ -26,7 +29,7 @@ Modelier rejects the full file if one field is not valid. The error shows the pa
 
 | Field | Default | Meaning |
 |---|---|---|
-| `timezone` | `"UTC"` | The IANA time zone of `quiet_hours`. |
+| `timezone` | `"UTC"` | The time zone of `quiet_hours`. |
 | `quiet_hours` | `null` | The hours when you do not work, as `[start, end]`. Use whole hours from 0 to 24. `[22, 6]` goes across midnight. The two values must be different hours of the day, so `[0, 24]` is an error. |
 | `thresholds` | See below | The limits between the grades. |
 | `expiring` | See below | The rules for quota that is near its reset. |
@@ -97,7 +100,7 @@ A route can be in a cell only one time.
 | `route` | Necessary | A route ID. |
 | `rank` | Necessary | The position before quota, from 0 to 1000. A lower number is better. |
 | `effort` | `null` | The effort for the model. Omit it if the agent does not take an effort. |
-| `rank_when_expiring` | `null` | The rank while the pool is expiring, from 0 to 1000. With `null`, the rank does not change. |
+| `rank_when_expiring` | `null` | The rank while the pool is expiring, from 0 to 1000. It replaces `rank` and removes the `emergency` state. With `null`, nothing changes. |
 | `emergency` | `false` | `true` if the route is only for a time when too few other routes are available. |
 
 ## `adjust[]`
@@ -110,8 +113,10 @@ Each item adds a number to the rank of one route.
 | `add` | Necessary | The change, from -1000 to 1000. A negative number makes the route better. |
 | `tiers` | All tiers | The tiers where the item applies. |
 | `domains` | All domains | The domains where the item applies. `*` is not permitted. |
-| `until` | `null` | The time when the item stops, in ISO 8601 with a UTC offset, for example `2030-01-01T00:00:00+09:00`. |
+| `until` | `null` | The time when the item stops. Refer to the format below. |
 | `hours` | `null` | The hours when the item applies. |
+
+`until` has the form `YYYY-MM-DDTHH:MM:SS`, then `Z` or an offset, for example `2030-01-01T00:00:00+09:00`. Offset hours are from 00 to 23 and offset minutes are from 00 to 59. Fractions of a second are an error. A time that Python cannot change to UTC is also an error.
 
 ## `adjust[].hours`
 
@@ -119,7 +124,7 @@ All fields are necessary.
 
 | Field | Meaning |
 |---|---|
-| `timezone` | The IANA time zone of `days` and `ranges`. |
+| `timezone` | The time zone of `days` and `ranges`. |
 | `days` | The days of the week, from 0 (Monday) to 6 (Sunday). |
 | `ranges` | A list of `[start, end]` pairs in whole hours from 0 to 24. The start must be before the end. For a range across midnight, write two pairs, for example `[[22, 24], [0, 2]]`. |
 
@@ -136,4 +141,8 @@ Each item puts one route in a fixed position relative to other routes.
 | `tiers` | All tiers | The tiers where the item applies. |
 | `domains` | All domains | The domains where the item applies. `*` is not permitted. |
 
-`after` and `before` must not contain `route`, and must not have a route in common.
+`after` and `before` must not contain `route`, and must not have a route in common. If the item cannot obey both of them, `before` wins.
+
+## Load a policy in Python
+
+`load_policy(path)` reads a file. `path` is a string or a path object. `parse_policy(data)` checks an object that you have. Both return the complete policy, or raise `PolicyError`.
