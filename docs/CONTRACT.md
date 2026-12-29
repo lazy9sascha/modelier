@@ -88,7 +88,7 @@ If a reset passed and no known reading is from the current cycle, the window is 
 - A reading without a reset can increase the percentage. It never decreases it, and it never removes the reset. Ignore it if it is more than 60 seconds older than the base.
 - If no reading has a reset, use the newest reading and the same 60-second rule.
 
-After joining, if `window_minutes` is `null` and the last part of the name is `session` or `<number>h`, use five hours or the stated number of hours respectively for the penalty and pace. Report this length in `windows`.
+After joining, if `window_minutes` is `null`, use the last part of the name to set the length in `windows`. For the penalty and pace, `session` gives five hours, `<number>h` gives the stated hours and `weekly` gives seven days. For `monthly`, use 43200 minutes for the penalty only and set `window_minutes_source` to `synthesized`. An explicit monthly length has the source `provider` and also applies to pace.
 
 If a window has no active time in its full length, do not apply the pace and expiring rules.
 

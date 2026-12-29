@@ -72,6 +72,10 @@ class PolicyCase(unittest.TestCase):
 
 
 class DefaultsTest(PolicyCase):
+    def test_negative_pool_age_message(self):
+        self.assert_error(changed(("settings", "pools", "bistro", "max_age"), -1),
+                          "settings.pools.bistro.max_age: must be 0 or more")
+
     def test_pool_reading_limits(self):
         path = ("settings", "pools", "bistro")
         for age in (None, 0, 1.5):
@@ -79,7 +83,7 @@ class DefaultsTest(PolicyCase):
             pool = parse_policy(data)["settings"]["pools"]["bistro"]
             self.assertEqual(pool["max_age"], age)
             self.assertEqual(pool["required_windows"], ["5h", "tea weekly"])
-        for field, values in [("max_age", [-1, True, "30", float("inf"), float("nan")]),
+        for field, values in [("max_age", [True, "30", float("inf"), float("nan")]),
                               ("required_windows", [None, "5h", [1], [" "], ["a", "a"],
                                                     ["a" * 65], ["bad!"]])]:
             for value in values:

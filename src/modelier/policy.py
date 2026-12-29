@@ -372,6 +372,8 @@ def _number(value, path: str, low, high):
     if type(value) not in (int, float) or (type(value) is float and not math.isfinite(value)):
         raise PolicyError(f"{path}: must be a finite number")
     if not low <= value <= high:
+        if high == math.inf:
+            raise PolicyError(f"{path}: must be {low} or more")
         raise PolicyError(f"{path}: must be from {low} to {high}")
     return value
 

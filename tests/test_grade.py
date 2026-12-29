@@ -166,6 +166,18 @@ class GradeTests(unittest.TestCase):
         self.assertEqual(self.grade(reading(50, reset_ts=NOW + 2 * DAY + 1))["penalty"], 7.5)
         self.assertEqual(self.grade(reading(5, reset_ts=NOW + DAY))["penalty"], 0)
 
+    def test_grouped_monthly_uses_synthesized_length_only_for_penalty(self):
+        row = reading(40, "large-monthly", reset_ts=NOW + 30 * DAY, window_minutes=None)
+        result = self.grade(row)
+        window = result["windows"]["large-monthly"]
+        self.assertEqual(window["window_minutes"], 43200)
+        self.assertEqual(window["window_minutes_source"], "synthesized")
+        self.assertEqual(result["grade"], "GREEN")
+        self.assertEqual(result["penalty"], 16)
+        explicit = self.grade(dict(row, window_minutes=43200))
+        self.assertEqual(explicit["windows"]["large-monthly"]["window_minutes_source"], "provider")
+        self.assertEqual(explicit["grade"], "AMBER")
+
     def test_monthly_pace_needs_length(self):
         row = reading(40, "monthly", reset_ts=NOW + 30 * DAY)
         self.assertEqual(self.grade(row)["grade"], "GREEN")
@@ -319,7 +331,8 @@ class GradeTests(unittest.TestCase):
         result = self.grade(row)
         self.assertTrue(result["expiring"])
         self.assertEqual(result["grade"], "GREEN")
-        self.assertIsNone(result["pace_state"])
+        self.assertEqual(result["pace_state"], "UNDER")
+        self.assertEqual(result, self.grade(dict(row, window_minutes=10080)))
         self.assertEqual(self.grade(dict(row, used_pct=93))["grade"], "RED")
 
     def test_short_window_in_quiet_hours_does_not_get_early_discount(self):

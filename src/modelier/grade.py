@@ -199,7 +199,7 @@ def _join(rows, now):
 def _window(name, reading, now):
     observed, reset, duration, used = reading
     suffix = name.rsplit("-", 1)[-1]
-    minutes = duration or _DEFAULT_MINUTES.get(name)
+    minutes = duration or _DEFAULT_MINUTES.get(suffix)
     if minutes is None:
         minutes = _SHORT_MINUTES if suffix == "session" else _hour_minutes(suffix)
     pending = reset is not None and reset <= now
@@ -217,7 +217,7 @@ def _window(name, reading, now):
         "window_minutes": minutes, "ahead_pct": round(ahead, 2),
         "seconds_left": round(seconds, 2) if seconds is not None else None,
     }
-    if name == "monthly":
+    if suffix == "monthly":
         window["window_minutes_source"] = "provider" if duration else "synthesized"
     return window
 
@@ -243,7 +243,7 @@ def _usage_grade(used, thresholds):
     return "AMBER" if used >= thresholds["amber"] else "GREEN"
 
 
-def _grade_window(name, window, now, calendar, settings, pool, compatible):
+def _grade_window(window, now, calendar, settings, pool, compatible):
     """Set the window grade and return weekly pace data when applicable."""
     thresholds = settings["thresholds"]
     expiring = settings["expiring"]
@@ -252,15 +252,12 @@ def _grade_window(name, window, now, calendar, settings, pool, compatible):
     minutes = window["window_minutes"]
     if window.get("window_minutes_source") == "synthesized":
         minutes = None
-    if not minutes and name.rsplit("-", 1)[-1] == "weekly":
-        minutes = _WEEK_MINUTES
     base = _usage_grade(used, thresholds)
     window.update(usage_grade=base, grade=base, expiring=False)
     if used is None or not reset or reset <= now or not minutes:
         return None
 
-    weekly = name == "weekly" or window["window_minutes"] == _WEEK_MINUTES
-    if minutes < _WEEK_MINUTES and not weekly:
+    if minutes < _WEEK_MINUTES:
         return None
     start = reset - minutes * 60
     full = calendar.seconds(start, reset)
@@ -280,7 +277,7 @@ def _grade_window(name, window, now, calendar, settings, pool, compatible):
           and 100 - used < thresholds["pace_floor"] * left_pct):
         window["grade"] = "AMBER"
 
-    if weekly:
+    if minutes == _WEEK_MINUTES:
         elapsed = round(100.0 - left_pct, 2)
         ahead = round(used - elapsed, 2)
         days = left / calendar.day if calendar.day else 0.0
@@ -352,7 +349,7 @@ def grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict
     pace = None
     for name, window, compatible in _merge_readings(pool_id, readings, now):
         windows[name] = window
-        candidate = _grade_window(name, window, now, calendar, settings, pool, compatible)
+        candidate = _grade_window(window, now, calendar, settings, pool, compatible)
         if candidate and (pace is None or candidate[0] > pace[0]):
             pace = candidate
 
