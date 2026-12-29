@@ -400,3 +400,22 @@ class GradeTests(unittest.TestCase):
     def test_signed_zero_is_order_independent(self):
         result = self.check_orders(reading(0), reading(-0.0))
         self.assertEqual(result["reason"], "weekly 0%")
+
+    def test_tied_duration_cannot_cross_reset_boundaries(self):
+        base = reading(95, "other", reset_ts=NOW + 2 * HOUR)
+        earlier = reading(10, "other", reset_ts=NOW + HOUR, window_minutes=10080)
+        result = self.check_orders(base, earlier)
+        self.assertIsNone(result["windows"]["other"]["window_minutes"])
+        self.assertFalse(result["expiring"])
+        self.assertEqual(result["grade"], "RED")
+        conflicting = dict(base, window_minutes=300)
+        self.assertEqual(self.check_orders(base, earlier, conflicting)["grade"], "UNKNOWN")
+
+    def test_hour_suffix_bounds_and_long_names(self):
+        for name, hours in [("0h", 744), ("8784h", 8784), ("8785h", 744),
+                            ("9" * 10000 + "h", 744), ("0" * 10000 + "5h", 5)]:
+            with self.subTest(suffix=name[-8:]):
+                cutoff = NOW - hours * HOUR
+                self.assertEqual(self.grade(reading(5, name, observed_ts=cutoff))["grade"], "GREEN")
+                older = reading(5, name, observed_ts=cutoff - 1)
+                self.assertEqual(self.grade(older)["grade"], "UNKNOWN")

@@ -115,8 +115,12 @@ def _lifetime(name, minutes):
         return 7 * _DAY
     if suffix == "session":
         return _SHORT_MINUTES * 60
-    if suffix.endswith("h") and suffix[:-1].isascii() and suffix[:-1].isdigit():
-        return float(suffix[:-1]) * 3600
+    if suffix.endswith("h"):
+        digits = suffix[:-1].lstrip("0")
+        if len(digits) <= 4 and digits.isascii() and digits.isdigit():
+            hours = int(digits)
+            if hours <= 8784:
+                return hours * 3600
     return 31 * _DAY
 
 
@@ -153,14 +157,19 @@ def _join(rows, now):
     dated = [r for r in current if r.reset is not None]
     candidates = dated or current
     base = max(candidates, key=lambda r: (r.observed, r.reset or 0))
-    lengths = {r.minutes for r in candidates
-               if r.observed == base.observed and r.minutes is not None}
+    lengths = set()
+    duration = None
+    for reading in candidates:
+        if reading.observed == base.observed and reading.minutes is not None:
+            lengths.add(reading.minutes)
+            if reading.reset == base.reset:
+                duration = reading.minutes
     if len(lengths) > 1:
         return _Reading(base.observed, base.reset, None, None)
 
     # A newer undated reading can raise the peak but cannot move the base.
     used = max(r.used for r in current if base.observed - r.observed <= _CONFLICT_SECONDS)
-    return _Reading(base.observed, base.reset, next(iter(lengths), None), used)
+    return _Reading(base.observed, base.reset, duration, used)
 
 
 def _window(name, reading, now):
