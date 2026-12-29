@@ -151,8 +151,8 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 
 - `exclude_vendors` contains vendor names. Upper case and lower case do not matter.
 - `allow_overflow` contains the pool IDs for which the caller permits paid extra usage.
-- `sessions` is `null`, or an object with the number of active sessions for each pool ID. A missing or bad number counts as 0.
-- `max_age` is `null`, or the maximum age of a reading in seconds.
+- `sessions` is `null`, or an object with the number of active sessions for each pool ID. A missing or bad number counts as 0. A number can have a fraction.
+- `max_age` is `null`, or the maximum age of a reading in seconds: a finite number of 0 or more. A boolean or each other value raises `ValueError`. If not, a bad value could stop the age check.
 - An unknown tier, domain or pool ID in `allow_overflow` raises `ValueError`.
 - `exclude_vendors` and `allow_overflow` are a list, a tuple or a set of strings. One string, or an item that is not a string, raises `ValueError`. If not, the function could ignore an exclusion.
 
@@ -170,10 +170,10 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 }
 ```
 
-- `primary` is `null` if no route is available. `alternatives` has a maximum of two routes.
+- `primary` is `null` if no route is available. `alternatives` has a maximum of two routes. A score of zero has no sign.
 - `reason` of a selected route is the reason of its pool grade.
 - `rejected` has the routes of the cell that are not available, in the order of the cell.
-- `warnings` has one text for each excluded vendor that has no route in the policy. A wrong name must not stay hidden.
+- `warnings` has one text in sorted order for each excluded vendor that has no route in the policy. A wrong name must not stay hidden.
 
 ### Steps
 
@@ -184,7 +184,7 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
    - `vetoed_by_<pool>`: the pool in `vetoed_by` is `RED`. Only the grade of that one pool counts. This reason also applies when the caller permits overflow.
    - `overflow_not_permitted`: the pool is `RED` and has `overflow`, but the caller does not permit it.
    - `pool_RED` or `pool_UNKNOWN`
-4. **Rank.** If the pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies. An item applies before its `until` time, and in its `hours` if it has them.
+4. **Rank.** If the pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies. An item applies before its `until` time, and in its `hours` if it has them. A range does not include its end. The time zone `UTC` works without time zone data on the system.
 5. **Score.** Add these values and round the result to two decimals:
    - the rank
    - 100 if the grade is `AMBER`
@@ -194,3 +194,67 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
    A route that uses permitted overflow gets the rank, 200, `0.15 ×` the used percentage and the session penalty. Its result has `overflow: true` and the grade `RED`.
 6. **Order items.** Apply the items in the order of the policy. An item applies when its route is available and the grade of its pool is in `when_grade`. Compare only with available routes. If the score is above each `after` route and below each `before` route, change nothing. If not, the new score is `0.01` below the lowest `before` route. Without an available `before` route, it is `0.01` above the highest `after` route.
 7. **Selection.** Sort by the score. If two scores are the same, the lower rank from step 4 comes first, and then the order of the cell. The first pass takes one route for each agent and ignores emergency routes. The second pass fills the free positions from all available routes, in the same order.
+
+## Orca usage
+
+```python
+parse_usage(data) -> dict
+read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.sleep) -> dict
+```
+
+Both functions return `{"readings": [], "problems": []}`. A problem is `{"pool": "claude", "reason": "too_old"}`.
+
+`parse_usage` is pure. It gets the decoded output of `orca account list --json` and reads only `result.rateLimits`. If this object does not exist, the function raises `ValueError` with a fixed text and without a cause. An empty object is valid.
+
+- **Pools.** Use each value that is an object with a text in `provider`. The pool ID is this text with `-` changed to `_`, for example `opencode_go`.
+- **Permitted names.** A provider and a bucket ID have only ASCII letters, digits, `-` and `_`. A bucket name can also have spaces. The maximum is 64 characters. Ignore a value with a different provider text.
+- **Windows.** Read `session`, `weekly` and `monthly`. If `buckets` is a list with items, read only the buckets.
+- **Bucket names.** A bucket with the ID `<group>-<window>` goes to the pool `<provider>_<group>`, for example `gemini-weekly` to `antigravity_gemini`. The last `-` divides the ID, and `-` in the group becomes `_`. A bucket without such an ID uses its `name` in small letters as the window of the provider pool.
+- **Window names.** A `session` window with a length of full hours below one day gets the name `<number>h`. It keeps the name `session` if Orca gives no length.
+- **Values.** Copy `usedPercent`, `windowMinutes`, `resetsAt` and `updatedAt`. Orca gives the times in milliseconds. The readings have seconds.
+- **Bad values.** If the percentage, the length, the reset or the time is not valid, `used_pct` is `null` and the pool has the problem `bad_value`. A `null` reset or length is valid, and a missing one is the same as `null`. The number rules of `Rules for readings` apply. A bad field is `null` in the reading.
+- **Bad windows.** A window that is not `null` and not an object gives one reading with `used_pct` of `null`, and `bad_value`. If `buckets` is not `null` and not a list, the provider pool has `bad_value`, and the function reads the three windows.
+- **Bad buckets.** The pool of a bucket is not known if the bucket is not an object or has no permitted name. It is also not known if some buckets of the provider have an ID with a group and a window, and this bucket does not. Then the provider pool and each bucket pool of the provider have `bad_value` and no readings. If not, the good windows could hide an empty one.
+- **Status.** If `status` is not `ok`, the pool has no readings and the problem `unavailable`. The status `fetching` gives the problem `missing`, because a second run can help.
+- **Privacy.** The result contains only the fields of a normalized reading and the reasons in this section. Never copy an email, an account ID, a plan, an error text or a description. An exception must not contain a part of the output.
+
+`read_usage` runs the command and calls `parse_usage`. `pools` contains the pool IDs that the policy uses and that have quota. The result has only these pools. One string, or an item that is not a string, raises `ValueError`.
+
+- The command is the value of `ORCA_CLI_COMMAND`. Use the value as one argument, because a path can have spaces. If it is not set or is empty, the command is `orca-ide` on Linux and `orca` on other systems. On Linux, `orca` can be a screen reader.
+- `run` gets the list of arguments and returns the standard output. The default runs the command without a shell and stops it after 20 seconds.
+- A pool has the problem `too_old` if `updatedAt` is more than `max_age` seconds before `clock()`. The rules for `max_age` are the same as in `select_route`. If it is `null`, there is no such check. A pool has the problem `bad_value` if `updatedAt` is later than `clock()`. Keep the reading.
+- A pool without readings and without a problem has the problem `missing`. But if its ID starts with the pool ID of an unavailable provider and `_`, the problem is `unavailable`.
+- If the command fails or a pool has a problem that is not `unavailable`, wait 5 seconds and run the command one more time. Use the second output if `parse_usage` accepts it. Never run it a third time.
+- If no output is valid, `readings` is empty and each pool has the problem `command_failed`.
+- Keep an old reading in `readings`. `select_route` applies `max_age`, and a `RED` pool must stay `RED`.
+
+`orca account list` returns stored readings and has no option to refresh them. Thus the second run helps only if Orca refreshed the usage in this time.
+
+The caller of `select_route` takes `now` after `read_usage` returns. If Orca gives `null` for one window of a pool, the other windows alone set the grade.
+
+## Command
+
+`cli.py` has `main(argv=None) -> int`. The installed command `modelier` and `python -m modelier` call it.
+
+```sh
+modelier route --policy policy.json --tier standard --domain coding [--usage orca] [--json]
+```
+
+| Option | Meaning |
+|---|---|
+| `--policy <file>` | The policy file. Necessary. |
+| `--tier`, `--domain` | The type of the task. Necessary. |
+| `--exclude-vendor <name>` | A vendor to exclude. The caller can give it more than one time. |
+| `--allow-overflow <pool>` | Permits paid extra usage for one pool. The caller can give it more than one time. |
+| `--usage <source>` | `orca` (the default), a file, or `-` for standard input. |
+| `--max-age <seconds>` | The maximum age of a reading. The default is 1800. |
+| `--now <time>` | The clock for tests, in the form of `until` in a policy. It is not valid with `--usage orca`. |
+| `--json` | One JSON object. Without it, the output is text for a person. |
+
+- A usage file is a JSON list of normalized readings, or an object with this list in `readings`. An item that is not an object is an error.
+- With `--usage orca`, the command reads the pools of the routes in the cell and the pools in their `vetoed_by`. It does not read unmetered pools. It takes `now` after the read.
+- The JSON output is the result of `select_route` with one more field, `usage_problems`. This field has the problems of `read_usage`, or an empty list.
+- The text output has one line for each selected route, each rejected route, each warning and each usage problem.
+- Exit 0: a route is available. Exit 3: no route is available. Exit 2: an option, the policy or the usage file is not valid.
+- With exit 3, the output has the same form, and `primary` is `null`.
+- An error goes to the standard error stream as one line, without a traceback. It names the option or the field. It never contains a value from the usage data.

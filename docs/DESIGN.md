@@ -158,8 +158,8 @@ The owner made these decisions on 2026-12-29:
 1. **Name:** `modelier`, from "model" and "sommelier". On that date, PyPI and Homebrew had no package with this name. npm had one. Nobody did a trademark check.
 2. **License:** MIT.
 
-## Open checks
+## Checked facts
 
-- Find out if `orca account list --json` refreshes usage or returns stored readings. If it returns stored readings, the output must show their age.
+Checked on 2026-12-29 with Orca 1.4.326: `orca account list --json` returns stored readings. The CLI has no command to refresh them. Orca refreshes them in the background. Thus the output must show old readings as a problem.
 
 Checked on 2026-12-29 with Orca 1.4.326: this command has no Devin quota. A policy must mark such a pool as unmetered, or the caller must supply its reading. Add `pools.<id>.unmetered` to the policy for this case. Rule 2 does not apply to an unmetered pool.
