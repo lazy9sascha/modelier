@@ -63,6 +63,8 @@ The order of the input never changes the result. If the evidence is not sufficie
 - `used_pct` is a number of 0 or more. A value above 100 is valid and is `RED`. Each other value is unknown usage.
 - `reset_ts` is `null` or a positive epoch time up to 253402214400. Each other value, also 0 and `false`, makes the usage unknown.
 - `window_minutes` is `null` or a number above 0 and up to 527040 (366 days). Each other value makes the usage unknown.
+- If the window name gives a length and `window_minutes` is a different number, the usage is unknown. The next rule tells which names give a length.
+- For a known length of 7 days or less, `reset_ts` can be a maximum of that length plus 300 seconds after `observed_ts`. If it is later, the usage is unknown. The length comes from `window_minutes` or from the window name. Longer windows do not have this rule, because a month can have 31 days.
 - A reading without `reset_ts` that is older than its window has unknown usage. If `window_minutes` is `null`, the last part of the window name gives the length: `weekly` is 7 days, `session` is 5 hours, and `<number>h` is that number of hours. A number of hours that is 0 or above 8784 does not count. Each other window counts as 31 days for this rule.
 
 **Step 2. Find the current cycle.** Let B be the latest `reset_ts` that is not later than `now`. A reading is from the current cycle only if both of these conditions are true:
@@ -86,7 +88,8 @@ If a window has no active time in its full length, do not apply the pace and exp
 
 - The pool does not have `never_expiring`.
 - The reset is later than `now`, and `expiring.active_hours` or less of active time is left.
-- The usage is not above `expiring_max_pct` of the pool.
+- The usage is not above `expiring_max_pct` of the pool, and it is below 100%.
+- No reading with a reset that gives the percentage has a different reset or a different explicit length than the base. If one of two equal highest readings agrees with the base, this condition is true.
 
 An expiring window is `GREEN`. While a pool has an expiring window, only the usage of its windows of five hours or less adds a penalty, and `pace_state` is never `OVER_DAILY`. The other windows keep their grades, and the worst window sets the grade of the pool. The private router must get the same rule before the parity check.
 
@@ -95,6 +98,8 @@ Three results of these rules are intentional:
 - A newer reading with unknown usage does not remove an older known reading. The private pipeline does the same. `usage_orca.py` must report the age of each reading, and `route.py` must not use a reading that is too old.
 - A newer reading with a reset can decrease the percentage, also when its reset is different. A provider can reset a quota early. For Codex, the private router keeps its more strict selection before it calls `grade_pool`.
 - `observed_ts` in `windows` is the time of the base, not the time of a later reading without a reset.
+
+The time zone `UTC` works without time zone data on the system. This applies to each module.
 
 ## Policy routes
 
@@ -151,8 +156,9 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 
 - `exclude_vendors` contains vendor names. Upper case and lower case do not matter.
 - `allow_overflow` contains the pool IDs for which the caller permits paid extra usage.
-- `sessions` is `null`, or an object with the number of active sessions for each pool ID. A missing or bad number counts as 0. A number can have a fraction.
+- `sessions` is `null`, or an object with the number of active sessions for each pool ID. A missing or bad number counts as 0. An integer that is too large for a float is a bad number. A number can have a fraction.
 - `max_age` is `null`, or the maximum age of a reading in seconds: a finite number of 0 or more. A boolean or each other value raises `ValueError`. If not, a bad value could stop the age check.
+- `now` is a number from 86400 to 253402214400. Each other value raises `ValueError`, because a local time outside this range can be impossible.
 - An unknown tier, domain or pool ID in `allow_overflow` raises `ValueError`.
 - `exclude_vendors` and `allow_overflow` are a list, a tuple or a set of strings. One string, or an item that is not a string, raises `ValueError`. If not, the function could ignore an exclusion.
 
@@ -173,7 +179,7 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 - `primary` is `null` if no route is available. `alternatives` has a maximum of two routes. A score of zero has no sign.
 - `reason` of a selected route is the reason of its pool grade.
 - `rejected` has the routes of the cell that are not available, in the order of the cell.
-- `warnings` has one text in sorted order for each excluded vendor that has no route in the policy. A wrong name must not stay hidden.
+- `warnings` has one text for each excluded vendor that has no route in the policy. The vendor names set the order. A wrong name must not stay hidden.
 
 ### Steps
 
@@ -183,15 +189,16 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
    - `excluded_vendor`
    - `vetoed_by_<pool>`: the pool in `vetoed_by` is `RED`. Only the grade of that one pool counts. This reason also applies when the caller permits overflow.
    - `overflow_not_permitted`: the pool is `RED` and has `overflow`, but the caller does not permit it.
+   - `pool_UNKNOWN` for a `RED` pool with permitted overflow, if one of its windows has unknown usage. Paid usage needs a full reading.
    - `pool_RED` or `pool_UNKNOWN`
-4. **Rank.** If the pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies. An item applies before its `until` time, and in its `hours` if it has them. A range does not include its end. The time zone `UTC` works without time zone data on the system.
+4. **Rank.** If the pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies, and round the result to six decimals. An item applies before its `until` time, and in its `hours` if it has them. A range does not include its end. The time zone `UTC` works without time zone data on the system.
 5. **Score.** Add these values and round the result to two decimals:
    - the rank
    - 100 if the grade is `AMBER`
    - the `penalty` of the pool
    - the session penalty: `each` multiplied by the number of sessions, up to `max`. While the pool is expiring, use `expiring_each` and `expiring_max`.
 
-   A route that uses permitted overflow gets the rank, 200, `0.15 ×` the used percentage and the session penalty. Its result has `overflow: true` and the grade `RED`.
+   A route that uses permitted overflow gets the rank, 200, `0.15 ×` the used percentage (1000 as a maximum) and the session penalty. Its result has `overflow: true` and the grade `RED`.
 6. **Order items.** Apply the items in the order of the policy. An item applies when its route is available and the grade of its pool is in `when_grade`. Compare only with available routes. If the score is above each `after` route and below each `before` route, change nothing. If not, the new score is `0.01` below the lowest `before` route. Without an available `before` route, it is `0.01` above the highest `after` route.
 7. **Selection.** Sort by the score. If two scores are the same, the lower rank from step 4 comes first, and then the order of the cell. The first pass takes one route for each agent and ignores emergency routes. The second pass fills the free positions from all available routes, in the same order.
 

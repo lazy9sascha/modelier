@@ -110,7 +110,7 @@ A policy that has an unknown field, a duplicate route or an unknown pool is not 
 
 These two rules work together. The first rule prevents early use of the full week. The second rule prevents quota that nobody uses.
 
-1. **Daily limit.** The budget is 100% divided by 7, thus 14.3% for each day. Only active hours count as time. When a pool is more than one day ahead of this budget, the router puts it after each `GREEN` pool that is on pace. The pool stays available if no better pool is free.
+1. **Daily limit.** The budget is 100% divided by 7, thus 14.3% for each day. Only active hours count as time. When a pool is more than one day ahead of this budget, the router adds a penalty of 50 or more. With ranks that differ by less than 50, it thus comes after each `GREEN` pool that is on pace. The penalty of `AMBER` is 100 and works in the same way. An `order` item of the policy can change this position. The pool stays available if no better pool is free.
 2. **Use before the reset.** When a weekly window has 16 active hours or less left, do not save it. The window is expiring if its use is not above the maximum of the pool.
    - The weekly use adds no penalty, and the daily limit does not apply.
    - The grade of an expiring window is `GREEN`. The maximum is 98%, or a different value that the policy gives for the pool.
