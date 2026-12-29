@@ -151,8 +151,8 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 
 - `exclude_vendors` contains vendor names. Upper case and lower case do not matter.
 - `allow_overflow` contains the pool IDs for which the caller permits paid extra usage.
-- `sessions` is `null`, or an object with the number of active sessions for each pool ID. A missing or bad number counts as 0.
-- `max_age` is `null`, or the maximum age of a reading in seconds.
+- `sessions` is `null`, or an object with the number of active sessions for each pool ID. A missing or bad number counts as 0. A number can have a fraction.
+- `max_age` is `null`, or the maximum age of a reading in seconds: a finite number of 0 or more. A boolean or each other value raises `ValueError`. If not, a bad value could stop the age check.
 - An unknown tier, domain or pool ID in `allow_overflow` raises `ValueError`.
 - `exclude_vendors` and `allow_overflow` are a list, a tuple or a set of strings. One string, or an item that is not a string, raises `ValueError`. If not, the function could ignore an exclusion.
 
@@ -170,10 +170,10 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 }
 ```
 
-- `primary` is `null` if no route is available. `alternatives` has a maximum of two routes.
+- `primary` is `null` if no route is available. `alternatives` has a maximum of two routes. A score of zero has no sign.
 - `reason` of a selected route is the reason of its pool grade.
 - `rejected` has the routes of the cell that are not available, in the order of the cell.
-- `warnings` has one text for each excluded vendor that has no route in the policy. A wrong name must not stay hidden.
+- `warnings` has one text in sorted order for each excluded vendor that has no route in the policy. A wrong name must not stay hidden.
 
 ### Steps
 
@@ -184,7 +184,7 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
    - `vetoed_by_<pool>`: the pool in `vetoed_by` is `RED`. Only the grade of that one pool counts. This reason also applies when the caller permits overflow.
    - `overflow_not_permitted`: the pool is `RED` and has `overflow`, but the caller does not permit it.
    - `pool_RED` or `pool_UNKNOWN`
-4. **Rank.** If the pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies. An item applies before its `until` time, and in its `hours` if it has them.
+4. **Rank.** If the pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies. An item applies before its `until` time, and in its `hours` if it has them. A range does not include its end. The time zone `UTC` works without time zone data on the system.
 5. **Score.** Add these values and round the result to two decimals:
    - the rank
    - 100 if the grade is `AMBER`
@@ -222,7 +222,7 @@ Both functions return `{"readings": [], "problems": []}`. A problem is `{"pool":
 
 - The command is the value of `ORCA_CLI_COMMAND`. Use the value as one argument, because a path can have spaces. If it is not set or is empty, the command is `orca-ide` on Linux and `orca` on other systems. On Linux, `orca` can be a screen reader.
 - `run` gets the list of arguments and returns the standard output. The default runs the command without a shell and stops it after 20 seconds.
-- A pool has the problem `too_old` if `updatedAt` is more than `max_age` seconds before `clock()`. If `max_age` is `null`, there is no such check. A pool has the problem `bad_value` if `updatedAt` is later than `clock()`. Keep the reading.
+- A pool has the problem `too_old` if `updatedAt` is more than `max_age` seconds before `clock()`. The rules for `max_age` are the same as in `select_route`. If it is `null`, there is no such check. A pool has the problem `bad_value` if `updatedAt` is later than `clock()`. Keep the reading.
 - A pool without readings and without a problem has the problem `missing`. But if its ID starts with the pool ID of an unavailable provider and `_`, the problem is `unavailable`.
 - If the command fails or a pool has a problem that is not `unavailable`, wait 5 seconds and run the command one more time. Use the second output if `parse_usage` accepts it. Never run it a third time.
 - If no output is valid, `readings` is empty and each pool has the problem `command_failed`.
