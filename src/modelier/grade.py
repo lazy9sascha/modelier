@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import NamedTuple, Optional
 from zoneinfo import ZoneInfo
 
@@ -16,6 +16,7 @@ _DEFAULT_MINUTES = {"5h": _SHORT_MINUTES, "weekly": _WEEK_MINUTES, "monthly": 43
 _MAX_MINUTES = 366 * 24 * 60
 _MAX_RESET = 253402214400  # Start of the last UTC day representable by datetime.
 _CONFLICT_SECONDS = 60
+_RESET_TOLERANCE = 300
 _DAILY_BUDGET = 100.0 / 7
 
 _PEAK_WEIGHT = 0.15
@@ -30,6 +31,8 @@ _BONUS_DAYS = 2.0
 
 def _number(value):
     if isinstance(value, str):
+        if len(value) > (16 if "." in value else 15):
+            return None
         if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
             return None
     elif isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -47,7 +50,8 @@ class _ActiveTime:
     """Measure time outside a recurring interval on the local clock."""
 
     def __init__(self, settings):
-        self.zone = ZoneInfo(settings["timezone"])
+        zone = settings["timezone"]
+        self.zone = timezone.utc if zone == "UTC" else ZoneInfo(zone)
         start, end = settings["quiet_hours"] or (0, 0)
         self.start = start * 3600
         self.end = end * 3600
@@ -114,22 +118,20 @@ def _positive(value):
     return _number(value) or None
 
 
-def _lifetime(name, minutes):
-    """Age limit in seconds for a reading without a reset."""
-    if minutes:
-        return minutes * 60
+def _named_minutes(name):
+    """Return only lengths specified by the window name."""
     suffix = name.rsplit("-", 1)[-1]
     if suffix == "weekly":
-        return 7 * _DAY
+        return _WEEK_MINUTES
     if suffix == "session":
-        return _SHORT_MINUTES * 60
+        return _SHORT_MINUTES
     if suffix.endswith("h"):
         digits = suffix[:-1].lstrip("0")
         if len(digits) <= 4 and digits.isascii() and digits.isdigit():
             hours = int(digits)
             if hours <= 8784:
-                return hours * 3600
-    return 31 * _DAY
+                return hours * 60
+    return None
 
 
 def _check(row, now):
@@ -143,13 +145,22 @@ def _check(row, now):
         reset = used = None
     if row.get("window_minutes") is not None and (minutes is None or minutes > _MAX_MINUTES):
         minutes = used = None
-    if reset is None and now > observed + _lifetime(row["window"], minutes):
+    named = _named_minutes(row["window"])
+    if named is not None and minutes is not None and minutes != named:
+        used = None
+    length = minutes or named
+    if reset is None:
+        lifetime = length * 60 if length else 31 * _DAY
+        if now > observed + lifetime:
+            used = None
+    elif (length is not None and length <= _WEEK_MINUTES
+          and reset > observed + length * 60 + _RESET_TOLERANCE):
         used = None
     return _Reading(observed, reset, minutes, used)
 
 
 def _join(rows, now):
-    """Resolve cycle boundaries before selecting the base and the peak."""
+    """Return the joined reading and whether its peak permits expiry."""
     passed = [r for r in rows if r.reset is not None and r.reset <= now]
     boundary = max((r.reset for r in passed), default=0)
     last_passed = max((r.observed for r in passed), default=0)
@@ -158,9 +169,9 @@ def _join(rows, now):
     if not current:
         # A passed reset remains evidence even when its usage was invalid.
         if passed:
-            return _Reading(last_passed, boundary, None, None)
+            return _Reading(last_passed, boundary, None, None), False
         latest = max(rows, key=lambda r: (r.observed, r.reset or 0))
-        return _Reading(latest.observed, latest.reset, None, None)
+        return _Reading(latest.observed, latest.reset, None, None), False
 
     dated = [r for r in current if r.reset is not None]
     candidates = dated or current
@@ -173,11 +184,19 @@ def _join(rows, now):
             if reading.reset == base.reset:
                 duration = reading.minutes
     if len(lengths) > 1:
-        return _Reading(base.observed, base.reset, None, None)
+        return _Reading(base.observed, base.reset, None, None), False
 
     # A newer undated reading can raise the peak but cannot move the base.
-    used = max(r.used for r in current if base.observed - r.observed <= _CONFLICT_SECONDS)
-    return _Reading(base.observed, base.reset, duration, used)
+    recent = [r for r in current if base.observed - r.observed <= _CONFLICT_SECONDS]
+    used = max(r.used for r in recent)
+    # For tied dated peaks, one match is enough. An undated peak alone
+    # cannot contradict the base reset or its explicit length.
+    peaks = [r for r in recent if r.used == used and r.reset is not None]
+    compatible = not peaks or any(
+        r.reset == base.reset and (duration is None or r.minutes in (None, duration))
+        for r in peaks
+    )
+    return _Reading(base.observed, base.reset, duration, used), compatible
 
 
 def _window(name, reading, now):
@@ -211,7 +230,9 @@ def _merge_readings(pool_id, readings, now):
         checked = _check(row, now)
         if checked is not None:
             groups.setdefault(row["window"], []).append(checked)
-    return {name: _window(name, _join(groups[name], now), now) for name in sorted(groups)}
+    for name in sorted(groups):
+        reading, compatible = _join(groups[name], now)
+        yield name, _window(name, reading, now), compatible
 
 
 def _usage_grade(used, thresholds):
@@ -222,7 +243,7 @@ def _usage_grade(used, thresholds):
     return "AMBER" if used >= thresholds["amber"] else "GREEN"
 
 
-def _grade_window(name, window, now, calendar, settings, pool):
+def _grade_window(name, window, now, calendar, settings, pool, compatible):
     """Set the window grade and return weekly pace data when applicable."""
     thresholds = settings["thresholds"]
     expiring = settings["expiring"]
@@ -251,7 +272,7 @@ def _grade_window(name, window, now, calendar, settings, pool):
     stop_after = max(full, expiry_limit) if now < start else None
     left = calendar.seconds(now, reset, stop_after=stop_after)
     left_pct = min(100.0, 100.0 * left / full)
-    if (minutes == _WEEK_MINUTES and not pool["never_expiring"]
+    if (minutes == _WEEK_MINUTES and compatible and used < 100 and not pool["never_expiring"]
             and left <= expiry_limit and used <= pool.get("expiring_max_pct", expiring["max_pct"])):
         window["expiring"] = True
         window["grade"] = "GREEN"
@@ -316,11 +337,12 @@ def grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict
         return dict(grade="GREEN", usage_grade="GREEN", used_pct=None, penalty=0,
                     pace_state=None, expiring=False, windows={}, reason="unmetered")
 
-    windows = _merge_readings(pool_id, readings, now)
+    windows = {}
     calendar = _ActiveTime(settings)
     pace = None
-    for name, window in windows.items():
-        candidate = _grade_window(name, window, now, calendar, settings, pool)
+    for name, window, compatible in _merge_readings(pool_id, readings, now):
+        windows[name] = window
+        candidate = _grade_window(name, window, now, calendar, settings, pool, compatible)
         if candidate and (pace is None or candidate[0] > pace[0]):
             pace = candidate
 
