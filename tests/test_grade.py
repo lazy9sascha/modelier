@@ -141,32 +141,62 @@ class GradeTests(unittest.TestCase):
         self.assertIn("pace", result["reason"])
 
     def test_expiring_boundaries_and_pool_limits(self):
-        for used, expected in [(60, "GREEN"), (85, "GREEN"), (85.1, "AMBER"),
-                               (98, "AMBER"), (98.1, "RED")]:
-            with self.subTest(used=used):
-                result = self.grade(reading(used, reset_ts=NOW + HOUR))
-                self.assertTrue(result["expiring"])
+        for cap, used, expected in [(98, 60, "GREEN"), (98, 85, "GREEN"), (98, 95, "GREEN"),
+                                    (98, 98, "GREEN"), (98, 98.1, "RED"),
+                                    (90, 90, "GREEN"), (90, 90.1, "RED")]:
+            with self.subTest(cap=cap, used=used):
+                self.pool["expiring_max_pct"] = cap
+                result = self.grade(reading(used, reset_ts=NOW + 10 * HOUR))
                 self.assertEqual(result["grade"], expected)
-                self.assertEqual(result["penalty"], 0)
-        self.pool["expiring_max_pct"] = 90
-        self.assertEqual(self.grade(reading(90, reset_ts=NOW + HOUR))["grade"], "AMBER")
-        self.assertEqual(self.grade(reading(91, reset_ts=NOW + HOUR))["grade"], "RED")
+                self.assertEqual(result["usage_grade"], "RED" if used > 85 else "AMBER")
+                self.assertEqual(result["expiring"], used <= cap)
+                if used <= cap:
+                    self.assertEqual(result["penalty"], 0)
+                else:
+                    self.assertGreater(result["penalty"], 0)
+
+    def test_never_expiring_pool_keeps_usage_grade(self):
         self.pool["never_expiring"] = True
         result = self.grade(reading(85, reset_ts=NOW + HOUR))
         self.assertFalse(result["expiring"])
         self.assertEqual(result["grade"], "AMBER")
 
-    def test_expiring_requires_strictly_lower_usage_than_elapsed(self):
+    def test_expiring_time_limit_and_daily_penalty(self):
         self.settings["expiring"]["active_hours"] = 42
-        self.assertFalse(self.grade(reading(75, reset_ts=NOW + 42 * HOUR))["expiring"])
-        self.assertTrue(self.grade(reading(74, reset_ts=NOW + 42 * HOUR))["expiring"])
-        self.assertFalse(self.grade(reading(74, reset_ts=NOW + 42 * HOUR + 1))["expiring"])
+        at_limit = self.grade(reading(95, reset_ts=NOW + 42 * HOUR))
+        self.assertTrue(at_limit["expiring"])
+        self.assertEqual(at_limit["grade"], "GREEN")
+        self.assertNotEqual(at_limit["pace_state"], "OVER_DAILY")
+        self.assertEqual(at_limit["penalty"], 0)
+        outside = self.grade(reading(95, reset_ts=NOW + 42 * HOUR + 1))
+        self.assertFalse(outside["expiring"])
+        self.assertEqual(outside["grade"], "RED")
+        self.assertEqual(outside["pace_state"], "OVER_DAILY")
+        self.assertGreater(outside["penalty"], 50)
+
+    def test_expiring_limit_counts_time_before_the_window_start(self):
+        for quiet, limit, reset in [(None, 168, NOW + 7 * DAY), ([0, 8], 112, NOW + 7 * DAY + 8 * HOUR)]:
+            self.settings["quiet_hours"] = quiet
+            self.settings["expiring"]["active_hours"] = limit
+            self.assertTrue(self.grade(reading(95, reset_ts=reset))["expiring"])
+            self.assertFalse(self.grade(reading(95, reset_ts=reset + 1))["expiring"])
 
     def test_expiring_does_not_relax_short_window(self):
-        result = self.grade(reading(98, reset_ts=NOW + HOUR), reading(92, "5h"))
+        result = self.grade(reading(98, reset_ts=NOW + HOUR), reading(90, "5h"))
+        self.assertTrue(result["expiring"])
+        self.assertEqual(result["windows"]["weekly"]["grade"], "GREEN")
         self.assertEqual(result["grade"], "RED")
         self.assertEqual(result["usage_grade"], "RED")
-        self.assertEqual(result["penalty"], 23)
+        self.assertEqual(result["penalty"], 22.5)
+
+    def test_expiring_pool_waives_daily_limit_across_windows(self):
+        result = self.grade(reading(95, reset_ts=NOW + HOUR),
+                            reading(35, "other", reset_ts=NOW + 7 * DAY, window_minutes=10080),
+                            reading(20, "5h"))
+        self.assertTrue(result["expiring"])
+        self.assertEqual(result["grade"], "AMBER")
+        self.assertNotEqual(result["pace_state"], "OVER_DAILY")
+        self.assertEqual(result["penalty"], 5)
 
     def test_quiet_hours_across_midnight_and_null(self):
         self.settings["timezone"] = "Asia/Seoul"
@@ -201,8 +231,8 @@ class GradeTests(unittest.TestCase):
         end = datetime(2024, 3, 11, tzinfo=zone).timestamp()
         # The 168-hour interval includes 113 active hours, with 16 left.
         row = reading(85.8, reset_ts=end, observed_ts=now)
-        self.assertTrue(self.grade(row, now=now)["expiring"])
-        self.assertFalse(self.grade(dict(row, used_pct=85.9), now=now)["expiring"])
+        self.assertEqual(self.grade(row, now=now)["pace_state"], "UNDER")
+        self.assertEqual(self.grade(dict(row, used_pct=85.9), now=now)["pace_state"], "ON_PACE")
 
     def test_overnight_quiet_hours_exclude_both_sides_of_midnight(self):
         self.settings["quiet_hours"] = [22, 6]
@@ -228,7 +258,7 @@ class GradeTests(unittest.TestCase):
         row = reading(92, "custom-weekly", reset_ts=NOW + HOUR)
         result = self.grade(row)
         self.assertTrue(result["expiring"])
-        self.assertEqual(result["grade"], "AMBER")
+        self.assertEqual(result["grade"], "GREEN")
         self.assertIsNone(result["pace_state"])
         self.assertEqual(self.grade(dict(row, used_pct=93))["grade"], "RED")
 
@@ -390,11 +420,11 @@ class GradeTests(unittest.TestCase):
 
     def test_tied_explicit_duration_can_enable_expiry_without_lowering_usage(self):
         timed = reading(12, "other", reset_ts=NOW + HOUR, window_minutes=10080)
-        for peak, expected in [(80, "GREEN"), (95, "AMBER")]:
+        for peak in (80, 95):
             untimed = reading(peak, "other", reset_ts=NOW + HOUR)
             result = self.check_orders(timed, untimed)
             self.assertTrue(result["expiring"])
-            self.assertEqual(result["grade"], expected)
+            self.assertEqual(result["grade"], "GREEN")
             self.assertEqual(result["used_pct"], peak)
 
     def test_signed_zero_is_order_independent(self):

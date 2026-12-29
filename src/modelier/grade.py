@@ -75,7 +75,8 @@ class _ActiveTime:
                 high = middle
         return high
 
-    def seconds(self, start, end):
+    def seconds(self, start, end, *, stop_after=None):
+        """Count active seconds, optionally stopping once a limit is exceeded."""
         if start >= end or not self.day:
             return 0.0
         if self.day == _DAY:
@@ -94,6 +95,11 @@ class _ActiveTime:
                 total += self._local_total(change + offset) - self._local_total(start + offset)
                 start, offset = change, next_offset
             cursor = following
+            if stop_after is not None and cursor < end:
+                elapsed = total + (self._local_total(cursor + offset)
+                                   - self._local_total(start + offset))
+                if elapsed > stop_after:
+                    return elapsed
         return total + (self._local_total(end + offset) - self._local_total(start + offset))
 
 
@@ -239,15 +245,16 @@ def _grade_window(name, window, now, calendar, settings, pool):
     full = calendar.seconds(start, reset)
     if not full:
         return None
-    left = full if now <= start else calendar.seconds(now, reset)
+    expiry_limit = expiring["active_hours"] * 3600
+    # A distant reset can be more than a full window away. Once both
+    # limits are exceeded, neither pace nor expiry needs the exact time.
+    stop_after = max(full, expiry_limit) if now < start else None
+    left = calendar.seconds(now, reset, stop_after=stop_after)
     left_pct = min(100.0, 100.0 * left / full)
     if (minutes == _WEEK_MINUTES and not pool["never_expiring"]
-            and left <= expiring["active_hours"] * 3600 and used < 100 - left_pct):
+            and left <= expiry_limit and used <= pool.get("expiring_max_pct", expiring["max_pct"])):
         window["expiring"] = True
-        if base == "AMBER":
-            window["grade"] = "GREEN"
-        elif base == "RED" and used <= pool.get("expiring_max_pct", expiring["max_pct"]):
-            window["grade"] = "AMBER"
+        window["grade"] = "GREEN"
     elif (base == "GREEN" and minutes >= _WEEK_MINUTES
           and 100 - used < thresholds["pace_floor"] * left_pct):
         window["grade"] = "AMBER"
@@ -277,7 +284,7 @@ def _score(windows, peak, usage_grade, expiring, pace):
                     and (expiring or usage_grade == "GREEN")):
                 bonus = min(_MAX_UNDER_BONUS, abs(weekly_ahead) * _UNDER_BONUS_WEIGHT)
                 penalty = max(0.0, penalty - bonus)
-        elif weekly_ahead <= _DAILY_BUDGET:
+        elif expiring or weekly_ahead <= _DAILY_BUDGET:
             state = "ON_PACE"
         else:
             state = "OVER_DAILY"
