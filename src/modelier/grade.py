@@ -401,6 +401,12 @@ def _evidence_problem(pool, windows, now):
     return None
 
 
+def _is_blind(pool_id, pool, readings, windows):
+    """Even a reading ignored during grading rules out blind selection."""
+    return (pool.get("blind", False) and not windows
+            and not any(row.get("pool") == pool_id for row in readings))
+
+
 def grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict:
     """Grade the selected pool without modifying the readings or settings."""
     pool = settings["pools"][pool_id]
@@ -434,7 +440,7 @@ def grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict
         balance_grade = windows["balance"]["grade"]
         usage_grade = balance_grade if peak is None else max(usage_grade, balance_grade, key=severity)
     reason = _reason(windows, state)
-    if not windows and pool.get("blind"):
+    if _is_blind(pool_id, pool, readings, windows):
         reason = "no reading, blind"
     if problem:
         reason += ", " + problem

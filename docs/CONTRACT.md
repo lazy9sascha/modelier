@@ -60,7 +60,9 @@ grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict
 
 If a metered pool lacks a required window after joining readings or any window base exceeds the pool age limit, the grade is `UNKNOWN` unless it is already `RED`. Neither case permits overflow.
 
-With `blind: true` and no accepted reading (empty `windows`), the pool stays `UNKNOWN` with penalty 0 and reason `no reading, blind`. Source problems such as `command_failed` do not affect this test. An accepted reading with old, invalid or unknown usage still gives a window and disables the exception.
+With `blind: true`, the exception applies only when no input reading names this pool in `pool`. The pool then stays `UNKNOWN` with penalty 0 and reason `no reading, blind`. Source problems such as `command_failed` do not affect this test.
+
+Any reading for the pool disables the exception, even if Step 1 ignores it. If Step 1 ignores all readings for the pool, its grade is `UNKNOWN` and its reason is `no reading`. The route is unavailable whether this is the main pool or an extra pool.
 
 An unmetered pool has the grade `GREEN`, the penalty 0 and no windows.
 

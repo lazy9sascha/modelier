@@ -75,13 +75,27 @@ class RouteCase(unittest.TestCase):
 class BlindTests(RouteCase):
     def test_only_route_and_session_penalty(self):
         policy = build(("fern", 2), pools={"fern": {"blind": True}})
-        for rows in ([], [reading("fern", 90, observed_ts=NOW + 1)]):
+        for rows in ([], [reading("oak", 100)]):
             result = self.select(policy, *rows, sessions={"fern": 2})
             self.assert_routes(result, ("fern", 12))
             route = result["primary"]
             self.assertIs(route["blind"], True)
             self.assertEqual(route["grade"], "UNKNOWN")
             self.assertEqual(route["reason"], "no reading, blind")
+
+    def test_ignored_readings_disable_blind_for_main_and_extra_pools(self):
+        main = build(("fern", 2), pools={"fern": {"blind": True}})
+        extra = build(("oak", 1), pools={"fern": {"blind": True}})
+        extra["routes"]["oak"]["extra_pools"] = ["fern"]
+        for row in (reading("fern", 100, observed_ts=NOW + 10),
+                    {"pool": "fern", "window": "weekly", "used_pct": 100}):
+            with self.subTest(row=row):
+                grade = grade_pool("fern", [row], main["settings"], NOW)
+                self.assertEqual(grade["grade"], "UNKNOWN")
+                self.assertEqual(grade["reason"], "no reading")
+                self.assert_rejected(self.select(main, row), ("fern", "pool_UNKNOWN"))
+                self.assert_rejected(self.select(extra, reading("oak", 0), row),
+                                     ("oak", "limited_by_fern"))
 
     def test_accepted_readings_disable_blind(self):
         policy = build(("fern", 2), pools={"fern": {"blind": True}})

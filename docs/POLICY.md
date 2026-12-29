@@ -56,7 +56,7 @@ A pool is one quota that one or more routes use. You select its ID. Give a pool 
 
 | Field | Default | Meaning |
 |---|---|---|
-| `blind` | `false` | Permit a subscription as a last choice when it has no accepted reading. |
+| `blind` | `false` | Permit a subscription as a last choice when the input has no reading for this pool. |
 | `unmetered` | `false` | `true` if the pool has no quota. Its grade is then always `GREEN`. |
 | `max_age` | `null` | Maximum age in seconds, a finite number of 0 or more. The smaller of this limit and `--max-age` applies. |
 | `limits` | `{}` | A JSON number from 0.000001 to 1000000000000000 inclusive for each window you want to limit. Use the exact window names permitted for `required_windows`. |
@@ -84,7 +84,9 @@ For a subscription that shows its usage only on a web page, you can permit this 
 {"blind": true}
 ```
 
-Without an accepted reading, the pool stays `UNKNOWN` with the reason `no reading, blind`. A source failure such as `command_failed` does not block this choice. Once the pool has an accepted reading, the usual rules apply, even when the reading is old or its usage is invalid or unknown.
+If the input has no reading for this pool, the pool stays `UNKNOWN` with the reason `no reading, blind`. A source failure such as `command_failed` does not block this choice. Any reading for this pool disables the exception, even if the reading is old or its usage is invalid or unknown.
+
+For example, if the only reading has a missing or future `observed_ts`, Modelier ignores it when grading usage. The pool stays `UNKNOWN` with the reason `no reading`. Routes that use it as a main or extra pool are unavailable.
 
 A blind main or extra pool makes the route blind. The command marks it with `blind` in text and `"blind": true` in JSON. All available non-blind routes come first, including paid overflow, emergency routes and alternatives for the same agent. Scores, adjustments and order rules apply within each group. A blind pool adds zero quota penalty. Main pool session penalties still apply. A veto still requires `RED`.
 

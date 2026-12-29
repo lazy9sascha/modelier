@@ -6,7 +6,7 @@ import math
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from .grade import _evidence_problem, grade_pool
+from .grade import _evidence_problem, _is_blind, grade_pool
 from .policy import DOMAINS, TIERS
 
 
@@ -110,7 +110,7 @@ def _cell(policy, tier, domain):
 
 def _grade(pool, readings, settings, now, max_age):
     grade = grade_pool(pool, readings, settings, now)
-    grade["blind"] = settings["pools"][pool]["blind"] and not grade["windows"]
+    grade["blind"] = _is_blind(pool, settings["pools"][pool], readings, grade["windows"])
     windows = grade["windows"].values()
     old = max_age is not None and any(now - window["observed_ts"] > max_age for window in windows)
     if old and grade["grade"] != "RED":
