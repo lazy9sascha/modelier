@@ -56,4 +56,4 @@ Small adapters for providers can come later as separate files. An adapter needs 
 ## Decisions
 
 - A prepaid balance uses a warning by amount, not by days that remain. An amount needs no history.
-- `blind` has no memory of an error at the limit. Failover in version 0.4 can add this.
+- `blind` has no memory of an error at the limit. Failover in version 0.5 can add this.
