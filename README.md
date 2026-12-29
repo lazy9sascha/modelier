@@ -59,6 +59,8 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 
 `--now` sets the clock, so this example gives the same output every time.
 
+To write your own policy, start from [one subscription](examples/one-subscription.json), [two subscriptions](examples/two-subscriptions.json) or [many subscriptions](examples/many-subscriptions.json). [The policy page](docs/POLICY.md) explains each field.
+
 ## How it decides
 
 - Each quota window gets a grade from its used percentage. Your policy file sets the limits.

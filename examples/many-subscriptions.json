@@ -20,15 +20,15 @@
   "cells": {
     "trivial": {
       "*": [
-        {"route": "cook", "rank": 10, "effort": "low"},
         {"route": "spring", "rank": 5, "effort": "low"},
+        {"route": "cook", "rank": 10, "effort": "low"},
         {"route": "clerk", "rank": 20, "effort": "low"}
       ]
     },
     "fast": {
       "*": [
-        {"route": "cook", "rank": 10, "effort": "low"},
         {"route": "spring", "rank": 5, "effort": "low"},
+        {"route": "cook", "rank": 10, "effort": "low"},
         {"route": "keeper", "rank": 20, "effort": "low"}
       ]
     },
@@ -57,9 +57,9 @@
   ],
   "order": [
     {
-      "route": "spring",
-      "tiers": ["trivial", "fast"],
-      "after": ["cook"],
+      "route": "keeper",
+      "tiers": ["standard"],
+      "after": ["chef"],
       "before": "*",
       "when_grade": ["GREEN"]
     }
