@@ -72,6 +72,8 @@ modelier route --policy policy.json --tier standard --domain coding \
 
 Orca output contains account emails and IDs. `usage_orca.py` copies only the fields above. It never writes the raw output to a file, a log or an error message.
 
+If the newest reading of a window is missing, too old or not a valid number, `usage_orca.py` asks Orca for a new reading one time. If the new reading is also bad, the output tells the caller which pool has no valid new reading. The caller does not ask again in the same run. `grade.py` does no input or output, so it never asks for a reading.
+
 ## Policy file
 
 The format is JSON, because Python 3.9 has no TOML reader. These fields replace constants in the code:
@@ -109,11 +111,12 @@ A policy that has an unknown field, a duplicate route or an unknown pool is not 
 These two rules work together. The first rule prevents early use of the full week. The second rule prevents quota that nobody uses.
 
 1. **Daily limit.** The budget is 100% divided by 7, thus 14.3% for each day. Only active hours count as time. When a pool is more than one day ahead of this budget, the router puts it after each `GREEN` pool that is on pace. The pool stays available if no better pool is free.
-2. **Use before the reset.** When a weekly window has 16 active hours or less left and its use is below the elapsed time, do not save it.
+2. **Use before the reset.** When a weekly window has 16 active hours or less left, do not save it. The window is expiring if its use is not above the maximum of the pool.
    - The weekly use adds no penalty, and the daily limit does not apply.
-   - From 60% to 85% used, the grade is `GREEN`. Above 85%, it is `AMBER` up to the maximum of the pool.
+   - The grade of an expiring window is `GREEN`. The maximum is 98%, or a different value that the policy gives for the pool.
+   - Above the maximum, the window is not expiring and the usual rules apply.
    - The five-hour window keeps its limits. This rule never permits paid extra usage.
-   - Example: a weekly window at 70% resets in 10 active hours. The router prefers this pool and does not hold it back.
+   - Example: a weekly window at 95% resets in 10 active hours. The router prefers this pool and does not hold it back.
 
 The answer of `route` gives the reason, for example `expiring: 10.0 active hours left`.
 

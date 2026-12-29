@@ -82,6 +82,14 @@ If a reset passed and no known reading is from the current cycle, the window is 
 
 If a window has no active time in its full length, do not apply the pace and expiring rules.
 
+**Expiring window.** A weekly window is expiring only if all of these conditions are true:
+
+- The pool does not have `never_expiring`.
+- The reset is later than `now`, and `expiring.active_hours` or less of active time is left.
+- The usage is not above `expiring_max_pct` of the pool.
+
+An expiring window is `GREEN`. The weekly usage of the pool then adds no penalty, and `pace_state` is never `OVER_DAILY`. The other windows keep their grades, and the worst window sets the grade of the pool. The private router must get the same rule before the parity check.
+
 Three results of these rules are intentional:
 
 - A newer reading with unknown usage does not remove an older known reading. The private pipeline does the same. `usage_orca.py` must report the age of each reading, and `route.py` must not use a reading that is too old.

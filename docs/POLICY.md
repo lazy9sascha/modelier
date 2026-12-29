@@ -47,8 +47,8 @@ The policy does not show if Orca can run a route. It also does not contain priva
 
 | Field | Default | Range | Meaning |
 |---|---|---|---|
-| `active_hours` | 16 | 0 to 168 | A weekly window can be expiring when it has this number of active hours or less. Quiet hours do not count. |
-| `max_pct` | 98 | 0 to 100 | Above this used percentage, an expiring window stays `RED`. |
+| `active_hours` | 16 | 0 to 168 | A weekly window is expiring when it has this number of active hours or less and its usage is not above the maximum. Its grade is then `GREEN`. Quiet hours do not count. |
+| `max_pct` | 98 | 0 to 100 | Above this used percentage, a window is not expiring and the usual rules apply. |
 
 ## `settings.pools.<id>`
 
