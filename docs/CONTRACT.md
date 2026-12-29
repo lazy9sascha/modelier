@@ -34,7 +34,7 @@
 - A pool's `max_age` is `null` by default or a finite number of seconds of 0 or more. Apply the lower of the pool and caller limits. If only one limit is set, use it.
 - `required_windows` defaults to `[]`. Each entry must be a distinct permitted bucket name from `Orca usage`. Compare the full normalized window names exactly.
 - `limits` defaults to `{}`. Each key is a permitted bucket name and must match the full normalized window name exactly. Each value is a JSON number from 0.000001 to 1000000000000000 inclusive. A limit does not make a window required.
-- The optional pool setting `balance` has exactly two required fields, `warning` and `minimum`. Both use the range and type of a `limits` value. The minimum can also be zero. The warning must exceed the minimum. There is no default setting or amount. A policy with `balance` and `overflow: true` in one pool is invalid.
+- The optional pool setting `balance` has exactly two required fields, `warning` and `minimum`. Both use the range and type of a `limits` value. The minimum can also be zero. The warning must exceed the minimum. There is no default setting or amount. A pool with `balance` must have both `overflow` and `unmetered` set to `false` or omitted. Either flag set to `true` makes the policy invalid.
 - A pool without `expiring_max_pct` gets the value of `expiring.max_pct`.
 
 ## Grade function

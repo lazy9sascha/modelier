@@ -166,8 +166,9 @@ def _pools(value, max_pct) -> dict:
                                         f"{path}.session_penalty", _SESSION_PENALTY),
         }
         if "balance" in item:
-            if result[pool]["overflow"]:
-                raise PolicyError(f"{path}.overflow: cannot be true with balance")
+            for flag in ("overflow", "unmetered"):
+                if result[pool][flag]:
+                    raise PolicyError(f"{path}.{flag}: cannot be true with balance")
             result[pool]["balance"] = _balance(item["balance"], f"{path}.balance")
     _check_vetoes(result)
     return result

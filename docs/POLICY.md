@@ -97,7 +97,7 @@ In readings, `used` must be at least 0 and `limit` must be at least 0.000001. Bo
 
 ### Prepaid balance
 
-For a prepaid pool named `meadow`, set both amounts in the same currency as the provider. You cannot enable `overflow` on this pool.
+For a prepaid pool named `meadow`, set both amounts in the same currency as the provider. Leave `overflow` and `unmetered` off. Modelier rejects the policy if either is enabled. An unmetered pool would skip the balance check.
 
 ```json
 {"balance": {"warning": 12, "minimum": 2}}

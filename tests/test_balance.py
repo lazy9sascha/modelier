@@ -63,9 +63,13 @@ class BalanceTest(unittest.TestCase):
         for value in bad:
             with self.subTest(value=value), self.assertRaisesRegex(PolicyError, "balance"):
                 policy({"balance": value})
-        with self.assertRaisesRegex(PolicyError, "overflow"):
-            policy(dict(PREPAID, overflow=True))
-        policy(dict(PREPAID, overflow=False))
+
+    def test_incompatible_pool_flags(self):
+        for flag in ("overflow", "unmetered"):
+            with self.subTest(flag=flag):
+                with self.assertRaisesRegex(PolicyError, f"{flag}: cannot be true with balance"):
+                    policy(dict(PREPAID, **{flag: True}))
+                policy(dict(PREPAID, **{flag: False}))
 
     def test_amounts(self):
         for amount, expected in [(-10**16, "RED"), (-0.1, "RED"), (0, "RED"), (2, "RED"),
