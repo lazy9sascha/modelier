@@ -68,7 +68,7 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 - A pool with a missing or unknown reading is not available. It is never `GREEN` by default.
 - Daily limit: the budget is 14.3% for each day, and only your active hours count. A pool that runs ahead of it gets a penalty.
 - Pace can change `GREEN` to `AMBER`. Pace never causes `RED`.
-- Quota that resets soon: a weekly window with 16 active hours or less left, and use under its maximum, is expiring. It is `GREEN` and adds no penalty.
+- Quota that resets soon: a weekly window with 16 active hours or less left is expiring if its use is not above a maximum (98% by default). It is `GREEN`, and its weekly use adds no penalty.
 
 ## Options
 
