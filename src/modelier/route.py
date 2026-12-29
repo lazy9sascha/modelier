@@ -1,0 +1,186 @@
+"""Select a route for one task. docs/CONTRACT.md has the rules of each step."""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from .grade import grade_pool
+from .policy import DOMAINS, TIERS
+
+
+_MAX_SELECTED = 3
+_AMBER_PENALTY = 100
+_OVERFLOW_PENALTY = 200
+_OVERFLOW_WEIGHT = 0.15
+_GAP = 0.01
+
+
+def select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *,
+                 exclude_vendors=(), allow_overflow=(), sessions=None, max_age=None) -> dict:
+    """Return the best route, a maximum of two alternatives, and each rejected route."""
+    if tier not in TIERS:
+        raise ValueError(f"unknown tier: {tier!r}")
+    if domain not in DOMAINS:
+        raise ValueError(f"unknown domain: {domain!r}")
+    pools = policy["settings"]["pools"]
+    allow_overflow = list(allow_overflow)
+    for pool in allow_overflow:
+        if pool not in pools:
+            raise ValueError(f"unknown pool in allow_overflow: {pool!r}")
+    exclude_vendors = sorted(exclude_vendors)
+    excluded = {vendor.casefold() for vendor in exclude_vendors}
+
+    grades = {}
+
+    def pool_grade(pool):
+        if pool not in grades:
+            grades[pool] = _grade(pool, readings, policy["settings"], now, max_age)
+        return grades[pool]
+
+    available, rejected = [], []
+    for slot in _cell(policy, tier, domain):
+        route = policy["routes"][slot["route"]]
+        pool = pools[route["pool"]]
+        reason = _rejection(route, pool, pool_grade, excluded, allow_overflow)
+        if reason:
+            rejected.append({"route": slot["route"], "agent": route["agent"],
+                             "model": route["model"], "reason": reason})
+            continue
+        grade = pool_grade(route["pool"])
+        rank, emergency = _rank(slot, grade["expiring"])
+        rank += sum(item["add"] for item in policy["adjust"]
+                    if item["route"] == slot["route"] and _in_scope(item, tier, domain)
+                    and _in_time(item, now))
+        count = _session_count(sessions, route["pool"])
+        available.append({
+            "rank": rank,
+            "emergency": emergency,
+            "result": {
+                "route": slot["route"], "agent": route["agent"], "model": route["model"],
+                "effort": slot["effort"], "vendor": route["vendor"], "pool": route["pool"],
+                "grade": grade["grade"], "score": _score(rank, grade, pool, count),
+                "overflow": grade["grade"] == "RED", "reason": grade["reason"],
+            },
+        })
+
+    for item in policy["order"]:
+        if _in_scope(item, tier, domain):
+            _apply_order(item, available)
+    selected = _select(available)
+    return {
+        "schema": 1, "tier": tier, "domain": domain,
+        "primary": selected[0] if selected else None,
+        "alternatives": selected[1:],
+        "rejected": rejected,
+        "warnings": _warnings(exclude_vendors, policy["routes"]),
+    }
+
+
+def _cell(policy, tier, domain):
+    domains = policy["cells"].get(tier, {})
+    return domains.get(domain, domains.get("*", []))
+
+
+def _grade(pool, readings, settings, now, max_age):
+    grade = grade_pool(pool, readings, settings, now)
+    if max_age is not None and grade["grade"] != "RED" and any(
+            now - window["observed_ts"] > max_age for window in grade["windows"].values()):
+        grade["grade"] = "UNKNOWN"
+    return grade
+
+
+def _rejection(route, pool, pool_grade, excluded, allow_overflow):
+    """Return the first reason that applies, or None for an available route."""
+    if route["vendor"].casefold() in excluded:
+        return "excluded_vendor"
+    veto = pool["vetoed_by"]
+    if veto is not None and pool_grade(veto)["grade"] == "RED":
+        return f"vetoed_by_{veto}"
+    grade = pool_grade(route["pool"])["grade"]
+    if grade == "RED" and pool["overflow"]:
+        return None if route["pool"] in allow_overflow else "overflow_not_permitted"
+    return f"pool_{grade}" if grade in ("RED", "UNKNOWN") else None
+
+
+def _rank(slot, expiring):
+    """Return the rank before the adjust items, and the emergency state."""
+    if expiring and slot["rank_when_expiring"] is not None:
+        return slot["rank_when_expiring"], False
+    return slot["rank"], slot["emergency"]
+
+
+def _in_scope(item, tier, domain):
+    return tier in item["tiers"] and domain in item["domains"]
+
+
+def _in_time(item, now):
+    until, hours = item["until"], item["hours"]
+    if until is not None and now >= datetime.fromisoformat(until).timestamp():
+        return False
+    if hours is None:
+        return True
+    local = datetime.fromtimestamp(math.floor(now), ZoneInfo(hours["timezone"]))
+    return local.weekday() in hours["days"] and any(
+        start <= local.hour < end for start, end in hours["ranges"])
+
+
+def _session_count(sessions, pool):
+    """Return the session count of a pool. It is only a hint, so a bad number is 0."""
+    count = (sessions or {}).get(pool)
+    if isinstance(count, bool) or not isinstance(count, (int, float)):
+        return 0
+    try:
+        count = float(count)
+    except OverflowError:
+        return 0
+    return count if math.isfinite(count) and count > 0 else 0
+
+
+def _score(rank, grade, pool, count):
+    limits = pool["session_penalty"]
+    prefix = "expiring_" if grade["expiring"] else ""
+    score = rank + min(limits[prefix + "each"] * count, limits[prefix + "max"])
+    if grade["grade"] == "RED":  # only a route that uses permitted overflow gets here
+        score += _OVERFLOW_PENALTY + _OVERFLOW_WEIGHT * grade["used_pct"]
+    else:
+        score += grade["penalty"] + (_AMBER_PENALTY if grade["grade"] == "AMBER" else 0)
+    return round(float(score), 2)
+
+
+def _apply_order(item, available):
+    """Move the route of the item if its score does not obey the item."""
+    results = {route["result"]["route"]: route["result"] for route in available}
+    moved = results.pop(item["route"], None)
+    if moved is None or moved["grade"] not in item["when_grade"]:
+        return
+    after = [result["score"] for name, result in results.items() if name in item["after"]]
+    before = [result["score"] for name, result in results.items()
+              if (name not in item["after"] if item["before"] == "*" else name in item["before"])]
+    score = moved["score"]
+    if all(score > other for other in after) and all(score < other for other in before):
+        return
+    moved["score"] = round(min(before) - _GAP if before else max(after) + _GAP, 2)
+
+
+def _select(available):
+    """Take one route for each agent, then fill the free positions."""
+    # The sort is stable, so the order of the cell decides the last ties.
+    ordered = sorted(available, key=lambda route: (route["result"]["score"], route["rank"]))
+    first, agents = [], set()
+    for route in ordered:
+        if not route["emergency"] and route["result"]["agent"] not in agents:
+            agents.add(route["result"]["agent"])
+            first.append(route)
+    rest = [route for route in ordered if route not in first]
+    return [route["result"] for route in (first + rest)[:_MAX_SELECTED]]
+
+
+def _warnings(exclude_vendors, routes):
+    known = {route["vendor"].casefold() for route in routes.values()}
+    result = {}
+    for vendor in exclude_vendors:
+        if vendor.casefold() not in known:
+            result.setdefault(vendor.casefold(), f"excluded vendor {vendor!r} has no route in the policy")
+    return list(result.values())
