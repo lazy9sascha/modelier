@@ -8,7 +8,6 @@ import json
 import math
 import os
 import re
-import sys
 import zoneinfo
 
 
@@ -130,9 +129,7 @@ def _limits(value, path):
     for name, limit in _mapping(value, path).items():
         field = _join(path, name)
         _window_name(name, field)
-        if type(limit) not in (int, float) or not 0 < limit <= sys.float_info.max:
-            raise PolicyError(f"{field}: must be a finite number above 0")
-        result[name] = limit
+        result[name] = _number(limit, field, 1e-6, 10**15)
     return result
 
 
@@ -302,9 +299,9 @@ def _pairs(pairs):
 
 def _parse_int(text: str) -> int:
     """Read a JSON integer. int() has a digit limit in new Python versions, and no path for its error."""
-    if len(text) <= 310:
+    if len(text) <= 100:
         return int(text)
-    return -10 ** 310 if text[0] == "-" else 10 ** 310  # exceeds the largest finite float
+    return -10 ** 100 if text[0] == "-" else 10 ** 100  # out of range for each field
 
 
 def _join(path: str, key: str) -> str:

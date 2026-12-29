@@ -1,8 +1,11 @@
 """Quota behavior at fixed times, using synthetic readings."""
 
+import math
+import random
 import unittest
 from copy import deepcopy
 from datetime import datetime
+from fractions import Fraction
 from itertools import permutations
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -44,6 +47,47 @@ class GradeTests(unittest.TestCase):
         self.assertEqual(self.grade(dict(row, used=0)), self.grade(reading(0)))
         self.assertEqual(self.grade(dict(row, window="other-weekly"))["grade"], "UNKNOWN")
         self.assertEqual(self.grade(dict(row, used=0.51, limit=0.6)), self.grade(reading(85)))
+
+    def amount_grade(self, used, limit, **fields):
+        return self.grade({"pool": "paint", "window": "weekly", "observed_ts": NOW,
+                           "used": used, "limit": limit, **fields})
+
+    def test_amount_just_above_threshold(self):
+        for convert in (int, str):
+            result = self.amount_grade(convert(680000000000006), convert(800000000000007))
+            self.assertGreater(result["used_pct"], 85)
+            self.assertEqual(result["grade"], "RED")
+        result = self.amount_grade(294000000000001, 300000000000001, reset_ts=NOW + HOUR)
+        self.assertGreater(result["used_pct"], 98)
+        self.assertEqual(result["grade"], "RED")
+        self.assertFalse(result["expiring"])
+
+    def test_exact_amount_thresholds(self):
+        for used, pct, grade in [(18, 60.0, "AMBER"), (25.5, 85.0, "AMBER"),
+                                 (29.4, 98.0, "RED"), (30, 100.0, "RED")]:
+            result = self.amount_grade(used, 30)
+            self.assertEqual((result["used_pct"], result["grade"]), (pct, grade))
+
+    def test_amount_ranges(self):
+        self.assertEqual(self.amount_grade(0, 1e-6)["used_pct"], 0)
+        self.assertEqual(self.amount_grade(10**15, 10**15)["used_pct"], 100)
+        self.assertEqual(self.amount_grade(10**15, 1e-6)["used_pct"], 1e23 + math.ulp(1e23))
+        self.pool["limits"] = {"weekly": 10}
+        above = math.nextafter(1e15, math.inf)
+        for used, limit in [(math.nextafter(0, -math.inf), 1), (above, 1),
+                            (1, math.nextafter(1e-6, 0)), (1, above)]:
+            self.assertEqual(self.amount_grade(used, limit)["grade"], "UNKNOWN")
+
+    def test_amount_rounds_to_smallest_float_at_or_above_exact_percentage(self):
+        rng = random.Random(12345)
+        for threshold in (60, 85, 98, 100):
+            for _ in range(500):
+                limit = rng.randrange(10**14, 10**15 - 2)
+                used = threshold * limit // 100 + rng.randint(-2, 2)
+                exact = Fraction(100 * used, limit)
+                pct = self.amount_grade(used, limit)["used_pct"]
+                self.assertGreaterEqual(pct, exact)
+                self.assertLess(math.nextafter(pct, -math.inf), exact)
 
     def test_invalid_amount_or_limit(self):
         self.pool["limits"] = {"weekly": 10}

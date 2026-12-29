@@ -33,7 +33,7 @@
 - A percentage above `red` is `RED`. A percentage from `amber` to `red` is `AMBER`.
 - A pool's `max_age` is `null` by default or a finite number of seconds of 0 or more. Apply the lower of the pool and caller limits. If only one limit is set, use it.
 - `required_windows` defaults to `[]`. Each entry must be a distinct permitted bucket name from `Orca usage`. Compare the full normalized window names exactly.
-- `limits` defaults to `{}`. Each key is a permitted bucket name and must match the full normalized window name exactly. Each value is a finite JSON number above 0. A limit does not make a window required.
+- `limits` defaults to `{}`. Each key is a permitted bucket name and must match the full normalized window name exactly. Each value is a JSON number from 0.000001 to 1000000000000000 inclusive. A limit does not make a window required.
 - A pool without `expiring_max_pct` gets the value of `expiring.max_pct`.
 
 ## Grade function
@@ -69,9 +69,9 @@ The order of the input never changes the result. If the evidence is not sufficie
 - Ignore a reading if `observed_ts` is missing, is not a positive number, or is later than `now`.
 - A decimal string counts as a number in each number field of a reading. It has only the digits 0 to 9 and a maximum of one decimal point between digits, for example `"42.5"`. It has a maximum of 15 digits, because a longer text can change its value in a float and go below a limit. Other text, bytes, a boolean, NaN and infinity do not count.
 - `used_pct` is a number of 0 or more. A value above 100 is valid and is `RED`. Each other value is unknown usage.
-- In place of `used_pct`, a reading can give `used` (0 or more) and `limit` (above 0). Both follow the reading number rules. If `used_pct` occurs with either field, usage is unknown, even if a field is `null`.
+- In place of `used_pct`, a reading can give `used` (0 to 1000000000000000) and `limit` (0.000001 to 1000000000000000). Both ranges include their endpoints. Both follow the reading number rules. If `used_pct` occurs with either field, usage is unknown, even if a field is `null`.
 - Use the lower of the reading limit and the pool's `limits` entry for this window. If only one is present, use it. A missing `used`, no limit from either source, or an invalid reading value makes usage unknown. An invalid reading limit cannot fall back to the policy.
-- Calculate `100 × used ÷ limit` before joining readings. The same percentage rules apply above 100. For example, `{"used": 120, "limit": 300}` gives 40% for a request count. For an API key with `{"limits": {"monthly": 30}}`, a monthly reading with `"used": 21` gives 70%. The amounts use the same currency.
+- Calculate `100 × used ÷ limit` before joining readings. Use the smallest float greater than or equal to the exact percentage of the decimal amounts. If conversion rounds down, take the next larger float. Exact percentages such as 60, 85, 98 and 100 stay unchanged. The same percentage rules apply above 100. For example, `{"used": 120, "limit": 300}` gives 40% for a request count. For an API key with `{"limits": {"monthly": 30}}`, a monthly reading with `"used": 21` gives 70%. The amounts use the same currency.
 - `reset_ts` is `null` or a positive epoch time up to 253402214400. Each other value, also 0 and `false`, makes the usage unknown.
 - `window_minutes` is `null` or a number above 0 and up to 527040 (366 days). Each other value makes the usage unknown.
 - If the window name gives a length and `window_minutes` is a different number, the usage is unknown. The last rule of this step tells which names give a length. The name `session` is an exception: its length of 5 hours is only a default, and `window_minutes` can have a different number.

@@ -1,5 +1,6 @@
 import copy
 import json
+import math
 import os
 import pathlib
 import tempfile
@@ -92,13 +93,14 @@ class DefaultsTest(PolicyCase):
 
     def test_window_limits(self):
         path = ("settings", "pools", "bistro", "limits")
-        limits = {"tea weekly": 50, "monthly": 12.5}
+        limits = {"tea weekly": 1e-6, "monthly": 12.5, "24h": 10**15}
         pool = parse_policy(changed(path, limits))["settings"]["pools"]["bistro"]
         self.assertEqual(pool["limits"], limits)
         for bad in (None, [], {"bad!": 2}, {" ": 1}, {"a" * 65: 1}, {1: 1}):
             with self.subTest(bad=bad), self.assertRaisesRegex(PolicyError, "limits"):
                 parse_policy(changed(path, bad))
-        for bad in (0, -1, True, "30", None, float("inf"), float("nan"), 10 ** 400):
+        for bad in (0, -1, True, "30", None, float("inf"), float("nan"), 10 ** 400,
+                    math.nextafter(1e-6, 0), math.nextafter(1e15, math.inf)):
             with self.subTest(bad=bad), self.assertRaisesRegex(PolicyError, "limits.monthly"):
                 parse_policy(changed(path, {"monthly": bad}))
         with self.assertRaisesRegex(PolicyError, "limits.monthly"):

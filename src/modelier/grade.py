@@ -137,16 +137,15 @@ def _used_percentage(row, limits):
 
     used = _number(row.get("used"))
     configured = limits.get(row["window"])
-    limit = _positive(row.get("limit", configured))
-    if used is None or limit is None:
+    limit = _number(row.get("limit", configured))
+    if used is None or used > 10**15 or limit is None or not 1e-6 <= limit <= 10**15:
         return None
     if configured is not None:
         limit = min(limit, configured)
-    # Round once, so decimal amounts at a grade boundary stay on that boundary.
-    try:
-        return float(100 * Fraction(str(used)) / Fraction(str(limit)))
-    except OverflowError:
-        return None
+    # Compare against the decimal amounts before rounding to a float.
+    exact = 100 * Fraction(str(used)) / Fraction(str(limit))
+    percentage = float(exact)
+    return math.nextafter(percentage, math.inf) if percentage < exact else percentage
 
 
 def _check(row, now, limits):

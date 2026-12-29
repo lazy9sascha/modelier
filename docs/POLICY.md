@@ -58,7 +58,7 @@ A pool is one quota that one or more routes use. You select its ID. Give a pool 
 |---|---|---|
 | `unmetered` | `false` | `true` if the pool has no quota reading. Its grade is then always `GREEN`. |
 | `max_age` | `null` | Maximum age in seconds, a finite number of 0 or more. The smaller of this limit and `--max-age` applies. |
-| `limits` | `{}` | A finite JSON number above 0 for each window you want to limit. Use the exact window names permitted for `required_windows`. |
+| `limits` | `{}` | A JSON number from 0.000001 to 1000000000000000 inclusive for each window you want to limit. Use the exact window names permitted for `required_windows`. |
 | `required_windows` | `[]` | A list of distinct window names. An empty list permits any combination. Names must match the normalized readings exactly. |
 | `never_expiring` | `false` | `true` if the `expiring` rules do not apply to this pool. |
 | `expiring_max_pct` | `expiring.max_pct` | A different maximum for this pool, from 0 to 100. |
@@ -90,9 +90,9 @@ For an API key, the pool setting `{"limits": {"monthly": 30}}` is sufficient. Re
 
 The budget affects route selection. Set a spending cap with the provider to control the bill. Keep API keys out of the policy.
 
-A reading can omit `limit` when the policy supplies it. If both give a limit, the lower one applies. A limit alone does not require a reading for that window. Use `required_windows` for that.
+`limits` has no effect on a reading that gives `used_pct`. A reading can omit `limit` when the policy supplies it. If both give a limit, the lower one applies. A limit alone does not require a reading for that window. Use `required_windows` for that.
 
-In readings, `used` must be 0 or more and `limit` must be above 0. Both accept decimal strings under the [reading number rules](CONTRACT.md#rules-for-readings). Invalid values, a missing limit from both sources, or mixing `used_pct` with either field make usage unknown. Usage above 100% is valid and grades `RED`.
+In readings, `used` must be at least 0 and `limit` must be at least 0.000001. Both have a maximum of 1000000000000000. Both accept decimal strings under the [reading number rules](CONTRACT.md#rules-for-readings). Invalid values, a missing limit from both sources, or mixing `used_pct` with either field make usage unknown. Usage above 100% is valid and grades `RED`.
 
 ## `settings.pools.<id>.session_penalty`
 
