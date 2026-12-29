@@ -1,6 +1,6 @@
 # Modelier: design for version 0.1
 
-Status: approved for work. No code exists.
+Status: approved for work. `policy.py` and `grade.py` are complete.
 
 ## Purpose
 

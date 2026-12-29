@@ -139,3 +139,57 @@ The caller filters routes for availability, privacy, capabilities and catalog st
 - An `until` time that Python cannot change to UTC is not valid.
 - A time zone is `UTC` or an exact name from `zoneinfo.available_timezones()`. Upper case and lower case must match.
 - `load_policy` accepts a string or a path object. Each other type raises `PolicyError`, and the function does not open or close a file.
+
+## Route function
+
+```python
+select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *,
+             exclude_vendors=(), allow_overflow=(), sessions=None, max_age=None) -> dict
+```
+
+`policy` is the object from `parse_policy`. `readings` has the readings of all pools. The function is pure and does not change its arguments.
+
+- `exclude_vendors` contains vendor names. Upper case and lower case do not matter.
+- `allow_overflow` contains the pool IDs for which the caller permits paid extra usage.
+- `sessions` is `null`, or an object with the number of active sessions for each pool ID. A missing or bad number counts as 0.
+- `max_age` is `null`, or the maximum age of a reading in seconds.
+- An unknown tier, domain or pool ID in `allow_overflow` raises `ValueError`.
+
+### Result
+
+```json
+{
+  "schema": 1, "tier": "standard", "domain": "coding",
+  "primary": {"route": "cook", "agent": "bistro-cli", "model": "bistro-petit", "effort": "high",
+              "vendor": "bistro", "pool": "bistro", "grade": "GREEN", "score": 12.5,
+              "overflow": false, "reason": "weekly 14%"},
+  "alternatives": [],
+  "rejected": [{"route": "grocer", "agent": "market-cli", "model": "market-basket", "reason": "pool_UNKNOWN"}],
+  "warnings": []
+}
+```
+
+- `primary` is `null` if no route is available. `alternatives` has a maximum of two routes.
+- `reason` of a selected route is the reason of its pool grade.
+- `rejected` has the routes of the cell that are not available, in the order of the cell.
+- `warnings` has one text for each excluded vendor that has no route in the policy. A wrong name must not stay hidden.
+
+### Steps
+
+1. **Cell.** Take the cell of the domain. If the tier has no such cell, take `*`. If neither exists, no route is available.
+2. **Pool grade.** Use `grade_pool`. If `max_age` is set and the `observed_ts` of a window is older, the pool is `UNKNOWN`. A pool that is `RED` stays `RED`.
+3. **Rejection.** Use the first reason that applies:
+   - `excluded_vendor`
+   - `vetoed_by_<pool>`: the pool in `vetoed_by` is `RED`. Only the grade of that one pool counts. This reason also applies when the caller permits overflow.
+   - `overflow_not_permitted`: the pool is `RED` and has `overflow`, but the caller does not permit it.
+   - `pool_RED` or `pool_UNKNOWN`
+4. **Rank.** If the pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies. An item applies before its `until` time, and in its `hours` if it has them.
+5. **Score.** Add these values and round the result to two decimals:
+   - the rank
+   - 100 if the grade is `AMBER`
+   - the `penalty` of the pool
+   - the session penalty: `each` multiplied by the number of sessions, up to `max`. While the pool is expiring, use `expiring_each` and `expiring_max`.
+
+   A route that uses permitted overflow gets the rank, 200, `0.15 ×` the used percentage and the session penalty. Its result has `overflow: true` and the grade `RED`.
+6. **Order items.** Apply the items in the order of the policy. An item applies when its route is available and the grade of its pool is in `when_grade`. Compare only with available routes. If the score is above each `after` route and below each `before` route, change nothing. If not, the new score is `0.01` below the lowest `before` route. Without an available `before` route, it is `0.01` above the highest `after` route.
+7. **Selection.** Sort by the score. If two scores are the same, the lower rank from step 4 comes first, and then the order of the cell. The first pass takes one route for each agent and ignores emergency routes. The second pass fills the free positions from all available routes, in the same order.
