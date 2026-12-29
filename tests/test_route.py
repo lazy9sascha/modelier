@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from modelier import route as route_module
 from modelier.grade import grade_pool
-from modelier.policy import DOMAINS, TIERS, load_policy, parse_policy
+from modelier.policy import DOMAINS, TIERS, PolicyError, load_policy, parse_policy
 from modelier.route import select_route
 
 
@@ -70,6 +70,84 @@ class RouteCase(unittest.TestCase):
     def assert_rejected(self, result, *expected):
         self.assertEqual([(item["route"], item["reason"]) for item in result["rejected"]],
                          list(expected))
+
+
+class BlindTests(RouteCase):
+    def test_only_route_and_session_penalty(self):
+        policy = build(("fern", 2), pools={"fern": {"blind": True}})
+        for rows in ([], [reading("fern", 90, observed_ts=NOW + 1)]):
+            result = self.select(policy, *rows, sessions={"fern": 2})
+            self.assert_routes(result, ("fern", 12))
+            route = result["primary"]
+            self.assertIs(route["blind"], True)
+            self.assertEqual(route["grade"], "UNKNOWN")
+            self.assertEqual(route["reason"], "no reading, blind")
+
+    def test_accepted_readings_disable_blind(self):
+        policy = build(("fern", 2), pools={"fern": {"blind": True}})
+        for row in (reading("fern", 5, observed_ts=NOW - 2), reading("fern", None),
+                    reading("fern", "bad"), reading("fern", 4, reset_ts=False)):
+            self.assert_rejected(self.select(policy, row, max_age=1), ("fern", "pool_UNKNOWN"))
+        self.assert_rejected(self.select(policy, reading("fern", 99)), ("fern", "pool_RED"))
+        route = self.select(policy, reading("fern", 70))["primary"]
+        self.assertIs(route["blind"], False)
+        self.assertEqual(route["grade"], "AMBER")
+
+    def test_two_blind_routes_use_session_penalties(self):
+        policy = build(("fern", 1), ("birch", 2),
+                       pools={"fern": {"blind": True}, "birch": {"blind": True}})
+        result = self.select(policy, sessions={"fern": 1})
+        self.assert_routes(result, ("birch", 2), ("fern", 6))
+
+    def test_blind_order_is_local_even_with_adjustment_and_amber(self):
+        policy = build(("fern", 1), ("birch", 2), ("oak", 90),
+                       pools={"fern": {"blind": True}, "birch": {"blind": True}},
+                       adjust=[{"route": "fern", "add": -500}],
+                       order=[{"route": "birch", "after": [], "before": "*",
+                               "when_grade": ["UNKNOWN"]}])
+        result = self.select(policy, reading("oak", 70))
+        self.assert_routes(result, "oak", "birch", "fern")
+        self.assertTrue(all(r["blind"] for r in result["alternatives"]))
+
+    def test_duplicate_agent_paid_and_emergency_precede_blind(self):
+        policy = build(("fern", 1), ("oak", 2), ("elm", 3), ("ash", 4, {"emergency": True}),
+                       pools={"fern": {"blind": True}, "elm": {"overflow": True}},
+                       agents={"oak": "grove", "elm": "grove"})
+        result = self.select(policy, reading("oak", 0), reading("elm", 95), reading("ash", 0),
+                             allow_overflow=["elm"])
+        self.assert_routes(result, "oak", "ash", "elm")
+        self.assertTrue(result["alternatives"][1]["overflow"])
+        self.assert_rejected(result)
+
+    def test_extra_pool_and_veto(self):
+        policy = build(("fern", 1), pools={"fern": {"vetoed_by": "stop"},
+                                          "stop": {"blind": True}, "shared": {"blind": True}})
+        row = reading("fern", 20)
+        self.assertFalse(self.select(policy, row)["primary"]["blind"])
+        policy["routes"]["fern"]["extra_pools"] = ["shared"]
+        route = self.select(policy, row)["primary"]
+        self.assertTrue(route["blind"])
+        self.assertEqual(route["grade"], "UNKNOWN")
+        self.assertEqual(route["reason"], "weekly 20%; shared: no reading, blind")
+        self.assert_rejected(self.select(policy, row, reading("stop", 99)), ("fern", "vetoed_by_stop"))
+        for used in (None, 99):
+            self.assert_rejected(self.select(policy, row, reading("shared", used)),
+                                 ("fern", "limited_by_shared"))
+
+    def test_disabled_by_default(self):
+        rows = [reading("oak", 70)]
+        default = build(("fern", 1), ("oak", 5))
+        explicit = build(("fern", 1), ("oak", 5), pools={"fern": {"blind": False}})
+        result = self.select(default, *rows)
+        self.assertEqual(result, self.select(explicit, *rows))
+        self.assert_routes(result, "oak")
+        self.assert_rejected(result, ("fern", "pool_UNKNOWN"))
+
+    def test_invalid_settings(self):
+        for fields in ({"balance": {"warning": 2, "minimum": 1}}, {"unmetered": True},
+                       {"overflow": True}, {"required_windows": ["weekly"]}, {"blind": 1}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(PolicyError, "blind"):
+                build(("fern", 1), pools={"fern": {"blind": True, **fields}})
 
 
 class ExtraPoolTests(RouteCase):
@@ -176,11 +254,11 @@ class ResultTests(RouteCase):
             "schema": 1, "tier": "standard", "domain": "coding",
             "primary": {"route": "gardener", "agent": "garden-cli", "model": "garden-sprout",
                         "effort": None, "vendor": "garden", "pool": "garden", "grade": "GREEN",
-                        "score": 8.0, "overflow": False, "reason": "unmetered"},
+                        "score": 8.0, "blind": False, "overflow": False, "reason": "unmetered"},
             "alternatives": [
                 {"route": "cook", "agent": "bistro-cli", "model": "bistro-petit",
                  "effort": "high", "vendor": "bistro", "pool": "bistro", "grade": "GREEN",
-                 "score": 12.1, "overflow": False, "reason": "weekly 14%"}],
+                 "score": 12.1, "blind": False, "overflow": False, "reason": "weekly 14%"}],
             "rejected": [{"route": "sommelier", "agent": "cellar-cli", "model": "cellar-reserve",
                           "reason": "pool_UNKNOWN"}],
             "warnings": [],

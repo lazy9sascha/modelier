@@ -434,6 +434,8 @@ def grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict
         balance_grade = windows["balance"]["grade"]
         usage_grade = balance_grade if peak is None else max(usage_grade, balance_grade, key=severity)
     reason = _reason(windows, state)
+    if not windows and pool.get("blind"):
+        reason = "no reading, blind"
     if problem:
         reason += ", " + problem
     return dict(grade=grade, usage_grade=usage_grade, used_pct=peak, penalty=penalty,

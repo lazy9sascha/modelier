@@ -147,7 +147,7 @@ def _balance(value, path):
 def _pools(value, max_pct) -> dict:
     result = {}
     for pool, item, path in _named(value, "settings.pools"):
-        item = _object(item, path, (), ("unmetered", "never_expiring", "expiring_max_pct",
+        item = _object(item, path, (), ("unmetered", "blind", "never_expiring", "expiring_max_pct",
                                         "vetoed_by", "overflow", "session_penalty",
                                         "max_age", "required_windows", "limits", "balance"))
         age = item.get("max_age")
@@ -156,6 +156,7 @@ def _pools(value, max_pct) -> dict:
             "max_age": None if age is None else _number(age, f"{path}.max_age", 0, math.inf),
             "required_windows": _unique(item.get("required_windows", []),
                                         f"{path}.required_windows", _window_name, empty=True),
+            "blind": _flag(item.get("blind", False), f"{path}.blind"),
             "unmetered": _flag(item.get("unmetered", False), f"{path}.unmetered"),
             "never_expiring": _flag(item.get("never_expiring", False), f"{path}.never_expiring"),
             "expiring_max_pct": _number(item.get("expiring_max_pct", max_pct),
@@ -165,8 +166,12 @@ def _pools(value, max_pct) -> dict:
             "session_penalty": _numbers(item.get("session_penalty", {}),
                                         f"{path}.session_penalty", _SESSION_PENALTY),
         }
+        if result[pool]["blind"]:
+            for key in ("overflow", "unmetered", "required_windows"):
+                if result[pool][key]:
+                    raise PolicyError(f"{path}.blind: cannot be true with {key}")
         if "balance" in item:
-            for flag in ("overflow", "unmetered"):
+            for flag in ("overflow", "unmetered", "blind"):
                 if result[pool][flag]:
                     raise PolicyError(f"{path}.{flag}: cannot be true with balance")
             result[pool]["balance"] = _balance(item["balance"], f"{path}.balance")

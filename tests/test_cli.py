@@ -177,6 +177,17 @@ class OptionTests(CommandCase):
 
 
 class OrcaTests(CommandCase):
+    def test_blind_route_after_command_failure(self):
+        policy = self.policy(lambda data: data["settings"]["pools"]["cellar"].update(blind=True))
+        usage = {"readings": [], "problems": [{"pool": "cellar", "reason": "command_failed"}]}
+        with mock.patch.object(cli, "read_usage", return_value=usage):
+            code, out, err = self.route(policy=policy, domain="general")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("primary: sommelier:", out)
+        self.assertIn("pool cellar UNKNOWN, blind,", out)
+        self.assertIn("usage problem: cellar: command_failed", out)
+
+
     def orca(self, *arguments, usage=None, **options):
         """Run with a fake reader and return the answer and the reader."""
         usage = usage or {"readings": BOTH, "problems": []}

@@ -15,6 +15,7 @@
   "pools": {
     "example": {
       "unmetered": false,
+      "blind": false,
       "max_age": null,
       "required_windows": [],
       "limits": {},
@@ -31,6 +32,7 @@
 - `timezone` is an IANA name. The default is `UTC`.
 - `quiet_hours` is `null`, or a start hour and an end hour from 0 to 24. The default is `null`. A start that is later than the end goes across midnight. A full day is not valid. An equal start and end is not valid. Use `null` for no quiet hours.
 - A percentage above `red` is `RED`. A percentage from `amber` to `red` is `AMBER`.
+- `blind` is a boolean and defaults to `false`. A value of `true` is invalid with `balance`, enabled `overflow` or `unmetered`, or a nonempty `required_windows` list.
 - A pool's `max_age` is `null` by default or a finite number of seconds of 0 or more. Apply the lower of the pool and caller limits. If only one limit is set, use it.
 - `required_windows` defaults to `[]`. Each entry must be a distinct permitted bucket name from `Orca usage`. Compare the full normalized window names exactly.
 - `limits` defaults to `{}`. Each key is a permitted bucket name and must match the full normalized window name exactly. Each value is a JSON number from 0.000001 to 1000000000000000 inclusive. A limit does not make a window required.
@@ -57,6 +59,8 @@ grade_pool(pool_id: str, readings: list, settings: dict, now: float) -> dict
 | `reason` | Short text for a person |
 
 If a metered pool lacks a required window after joining readings or any window base exceeds the pool age limit, the grade is `UNKNOWN` unless it is already `RED`. Neither case permits overflow.
+
+With `blind: true` and no accepted reading (empty `windows`), the pool stays `UNKNOWN` with penalty 0 and reason `no reading, blind`. Source problems such as `command_failed` do not affect this test. An accepted reading with old, invalid or unknown usage still gives a window and disables the exception.
 
 An unmetered pool has the grade `GREEN`, the penalty 0 and no windows.
 
@@ -192,7 +196,7 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
   "schema": 1, "tier": "standard", "domain": "coding",
   "primary": {"route": "cook", "agent": "bistro-cli", "model": "bistro-petit", "effort": "high",
               "vendor": "bistro", "pool": "bistro", "grade": "GREEN", "score": 12.5,
-              "overflow": false, "reason": "weekly 14%"},
+              "overflow": false, "blind": false, "reason": "weekly 14%"},
   "alternatives": [],
   "rejected": [{"route": "grocer", "agent": "market-cli", "model": "market-basket", "reason": "pool_UNKNOWN"}],
   "warnings": []
@@ -200,7 +204,8 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 ```
 
 - `primary` is `null` if no route is available. `alternatives` has a maximum of two routes. A score of zero has no sign.
-- `reason` of a selected route starts with the main pool reason. Append the ID and reason of each extra pool that has the worst grade or the highest quota penalty, including ties, in list order.
+- Each selected route has `blind: true` if the blind exception applies to its main pool or any extra pool. Otherwise it has `blind: false`. A veto pool alone never sets this flag.
+- `reason` of a selected route starts with the main pool reason. Append the ID and reason of each extra pool that is blind, has the worst grade or has the highest quota penalty, including ties, in list order.
 - `rejected` has the routes of the cell that are not available, in the order of the cell.
 - `warnings` has one text for each excluded vendor that has no route in the policy. Sort the original names in ascending Unicode order before ignoring case for matching and removing duplicates. A wrong name must not stay hidden.
 
@@ -208,7 +213,7 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
 
 1. **Cell.** Take the cell of the domain. If the tier has no such cell, take `*`. If neither exists, no route is available.
 2. **Pool grade.** Use `grade_pool` for the main pool and each extra pool. If a required window is missing or the age from a window's `observed_ts` exceeds either `max_age` limit, the pool is `UNKNOWN`. A pool that is `RED` stays `RED`.
-3. **Rejection.** Use the first reason that applies:
+3. **Rejection.** Skip the `UNKNOWN` rejection for each main or extra pool that qualifies for the blind exception. Use the first reason that applies:
    - `excluded_vendor`
    - `vetoed_by_<pool>`: the pool in `vetoed_by` is `RED`. Only the grade of that one pool counts. This reason also applies when the caller permits overflow.
    - `limited_by_<pool>` for the first extra pool that is `RED` or `UNKNOWN`, even with permission for paid usage. Only the main pool can use overflow. Only its direct `vetoed_by` applies.
@@ -216,15 +221,15 @@ select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *
    - `pool_UNKNOWN` for a `RED` pool with permitted overflow, if a required window is missing or any window has unknown usage or exceeds either age limit. Paid usage needs a full and new reading.
    - `pool_RED` or `pool_UNKNOWN`
 4. **Rank.** If the main pool is expiring and `rank_when_expiring` is set, use it, and the route is not an emergency route. If not, use `rank`. Then add each `adjust` item that applies, and round the result to six decimals. An item applies before its `until` time, and in its `hours` if it has them. A range does not include its end. The time zone `UTC` works without time zone data on the system.
-5. **Score.** The worst grade of the main and extra pools sets the route grade. Add these values and round the result to two decimals:
+5. **Score.** The worst grade of the main and extra pools sets the route grade. From best to worst the grades are `GREEN`, `AMBER`, `UNKNOWN` and `RED`. A blind main pool still has a session penalty. Add these values and round the result to two decimals:
    - the rank
    - 100 once if the route grade is `AMBER`
    - the highest `penalty` of the main and extra pools
    - the session penalty of the main pool: `each` multiplied by the number of sessions, up to `max`. While the main pool is expiring, use `expiring_each` and `expiring_max`.
 
    A route that uses permitted overflow gets the rank, 200, `0.15 ×` the main pool used percentage (1000 as a maximum) and the session penalty. Its result has `overflow: true` and the grade `RED`.
-6. **Order items.** Apply the items in the order of the policy. An item applies when its route is available and its route grade is in `when_grade`. Compare only with available routes. If the score is above each `after` route and below each `before` route, change nothing. If not, the new score is `0.01` below the lowest `before` route. Without an available `before` route, it is `0.01` above the highest `after` route.
-7. **Selection.** Sort by the score. If two scores are the same, the lower rank from step 4 comes first, and then the order of the cell. The first pass takes one route for each agent and ignores emergency routes. The second pass fills the free positions from all available routes, in the same order.
+6. **Order items.** Apply the items in the order of the policy. An item applies when its route is available and its route grade is in `when_grade`. Compare only with available routes that have the same `blind` flag. If the score is above each `after` route and below each `before` route, change nothing. If not, the new score is `0.01` below the lowest `before` route. Without an available `before` route, it is `0.01` above the highest `after` route.
+7. **Selection.** Complete both passes for non-blind routes before using blind routes for any remaining positions. This applies to the primary and alternatives, including paid overflow and emergency routes. Within each group, sort by the score. If two scores are the same, the lower rank from step 4 comes first, and then the order of the cell. The first pass takes one route for each agent and ignores emergency routes. The second pass fills the free positions from all available routes, in the same order.
 
 ## Orca usage
 
@@ -285,7 +290,7 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 - A usage file is a JSON list of normalized readings, or an object with this list in `readings`. An item that is not an object is an error. Each `window` must be a permitted bucket name from `Orca usage`, because its text goes into the output. A missing or different `window` is an error. These rules apply to all readings in the file.
 - With `--usage orca`, the command reads the main and extra pools of the routes in the cell and the direct `vetoed_by` pools of the main pools. It does not read unmetered pools. It takes `now` after the read.
 - The JSON output is the result of `select_route` with one more field, `usage_problems`. This field has the problems of `read_usage`, or an empty list.
-- The text output has one line for each selected route, each rejected route, each warning and each usage problem. With exit 3, it also has the line `no route is available`.
+- The text output has one line for each selected route, each rejected route, each warning and each usage problem. It marks each blind route with `blind`. With exit 3, it also has the line `no route is available`.
 - Exit 0: a route is available. Exit 3: no route is available. Exit 2: an option, the policy or the usage file is not valid.
 - With exit 3, the output has the same form, and `primary` is `null`.
 - An error goes to the standard error stream as one line, without a traceback. It names the option or the field. It never contains a value from the usage data.

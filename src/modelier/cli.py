@@ -170,9 +170,10 @@ def _lines(result):
     selected += [("alternative", route) for route in result["alternatives"]]
     for label, route in selected:
         effort = f", effort {route['effort']}" if route["effort"] else ""
+        blind = ", blind" if route["blind"] else ""
         overflow = ", paid extra usage" if route["overflow"] else ""
         yield (f"{label}: {route['route']}: {route['agent']} {route['model']}{effort}, "
-               f"vendor {route['vendor']}, pool {route['pool']} {route['grade']}{overflow}, "
+               f"vendor {route['vendor']}, pool {route['pool']} {route['grade']}{overflow}{blind}, "
                f"score {route['score']} ({route['reason']})")
     for route in result["rejected"]:
         yield f"rejected: {route['route']}: {route['agent']} {route['model']} ({route['reason']})"

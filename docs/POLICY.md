@@ -56,7 +56,8 @@ A pool is one quota that one or more routes use. You select its ID. Give a pool 
 
 | Field | Default | Meaning |
 |---|---|---|
-| `unmetered` | `false` | `true` if the pool has no quota reading. Its grade is then always `GREEN`. |
+| `blind` | `false` | Permit a subscription as a last choice when it has no accepted reading. |
+| `unmetered` | `false` | `true` if the pool has no quota. Its grade is then always `GREEN`. |
 | `max_age` | `null` | Maximum age in seconds, a finite number of 0 or more. The smaller of this limit and `--max-age` applies. |
 | `limits` | `{}` | A JSON number from 0.000001 to 1000000000000000 inclusive for each window you want to limit. Use the exact window names permitted for `required_windows`. |
 | `required_windows` | `[]` | A list of distinct window names. An empty list permits any combination. Names must match the normalized readings exactly. |
@@ -74,6 +75,20 @@ For example, this pool needs a monthly reading and has a monthly budget of 30. E
 ```
 
 If a required window is missing or any reading used as a window base is too old, a metered pool becomes `UNKNOWN`. A `RED` pool stays `RED` and cannot use paid extra usage in either case.
+
+### Subscriptions without readings
+
+For a subscription that shows its usage only on a web page, you can permit this pool as a last choice.
+
+```json
+{"blind": true}
+```
+
+Without an accepted reading, the pool stays `UNKNOWN` with the reason `no reading, blind`. A source failure such as `command_failed` does not block this choice. Once the pool has an accepted reading, the usual rules apply, even when the reading is old or its usage is invalid or unknown.
+
+A blind main or extra pool makes the route blind. The command marks it with `blind` in text and `"blind": true` in JSON. All available non-blind routes come first, including paid overflow, emergency routes and alternatives for the same agent. Scores, adjustments and order rules apply within each group. A blind pool adds zero quota penalty. Main pool session penalties still apply. A veto still requires `RED`.
+
+Keep `blind` off for paid usage. Modelier rejects `blind: true` with a `balance`, enabled `overflow` or `unmetered`, or a nonempty `required_windows` list.
 
 ### Counts and budgets
 
@@ -145,7 +160,7 @@ Use `extra_pools` when each request counts against several quotas. For example, 
 }
 ```
 
-If `orchard_large` is full, the shared quota can still serve `sprout`. If `orchard` is `RED` or `UNKNOWN`, Modelier rejects `crown` with `limited_by_orchard`, even with paid usage enabled. The first such extra pool in list order gives the reason. Each pool has its own age and required window checks.
+If `orchard_large` is full, the shared quota can still serve `sprout`. If `orchard` is `RED` or is `UNKNOWN` without the blind exception, Modelier rejects `crown` with `limited_by_orchard`, even with paid usage enabled. The first such extra pool in list order gives the reason. Each pool has its own age and required window checks.
 
 The worst grade and the highest quota penalty count, even if they come from different pools. The `AMBER` penalty applies once. Only the main pool controls the session penalty, `rank_when_expiring` and paid usage.
 

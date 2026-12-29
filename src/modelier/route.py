@@ -48,7 +48,7 @@ def select_route(policy: dict, tier: str, domain: str, readings: list, now: floa
             grades[pool] = _grade(pool, readings, policy["settings"], now, max_age)
         return grades[pool]
 
-    available, rejected = [], []
+    available, fallback, rejected = [], [], []
     for slot in _cell(policy, tier, domain):
         route = policy["routes"][slot["route"]]
         pool = pools[route["pool"]]
@@ -64,21 +64,24 @@ def select_route(policy: dict, tier: str, domain: str, readings: list, now: floa
                     and _in_time(item, now))
         rank = round(rank, 6)  # equal sums must be equal ranks, also 0.1 + 0.2 and 0.3
         count = _session_count(sessions, route["pool"])
-        available.append({
+        group = fallback if grade["blind"] else available
+        group.append({
             "rank": rank,
             "emergency": emergency,
             "result": {
                 "route": slot["route"], "agent": route["agent"], "model": route["model"],
                 "effort": slot["effort"], "vendor": route["vendor"], "pool": route["pool"],
                 "grade": grade["grade"], "score": _score(rank, grade, pool, count),
-                "overflow": grade["grade"] == "RED", "reason": grade["reason"],
+                "blind": grade["blind"], "overflow": grade["grade"] == "RED",
+                "reason": grade["reason"],
             },
         })
 
     for item in policy["order"]:
         if _in_scope(item, tier, domain):
             _apply_order(item, available)
-    selected = _select(available)
+            _apply_order(item, fallback)
+    selected = (_select(available) + _select(fallback))[:_MAX_SELECTED]
     return {
         "schema": 1, "tier": tier, "domain": domain,
         "primary": selected[0] if selected else None,
@@ -107,6 +110,7 @@ def _cell(policy, tier, domain):
 
 def _grade(pool, readings, settings, now, max_age):
     grade = grade_pool(pool, readings, settings, now)
+    grade["blind"] = settings["pools"][pool]["blind"] and not grade["windows"]
     windows = grade["windows"].values()
     old = max_age is not None and any(now - window["observed_ts"] > max_age for window in windows)
     if old and grade["grade"] != "RED":
@@ -125,9 +129,12 @@ def _rejection(route, pool, pool_grade, excluded, allow_overflow):
     if veto is not None and pool_grade(veto)["grade"] == "RED":
         return f"vetoed_by_{veto}"
     for name in route["extra_pools"]:
-        if pool_grade(name)["grade"] in ("RED", "UNKNOWN"):
+        extra = pool_grade(name)
+        if extra["grade"] in ("RED", "UNKNOWN") and not extra["blind"]:
             return f"limited_by_{name}"
     grade = pool_grade(route["pool"])
+    if grade["blind"]:
+        return None
     if grade["grade"] == "RED" and pool["overflow"]:
         if route["pool"] not in allow_overflow:
             return "overflow_not_permitted"
@@ -142,13 +149,14 @@ def _route_grade(route, pool_grade):
         return main
     extras = [(name, pool_grade(name)) for name in route["extra_pools"]]
     grades = [main] + [grade for _, grade in extras]
-    worst = max((grade["grade"] for grade in grades), key=("GREEN", "AMBER", "RED").index)
+    worst = max((grade["grade"] for grade in grades), key=("GREEN", "AMBER", "UNKNOWN", "RED").index)
     penalty = max(grade["penalty"] for grade in grades)
     reasons = [main["reason"]]
     for name, grade in extras:
-        if grade["grade"] == worst or grade["penalty"] == penalty:
+        if grade["blind"] or grade["grade"] == worst or grade["penalty"] == penalty:
             reasons.append(f"{name}: {grade['reason']}")
-    return dict(main, grade=worst, penalty=penalty, reason="; ".join(reasons))
+    return dict(main, grade=worst, penalty=penalty, blind=any(g["blind"] for g in grades),
+                reason="; ".join(reasons))
 
 
 def _rank(slot, expiring):

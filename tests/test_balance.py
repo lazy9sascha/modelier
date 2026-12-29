@@ -206,5 +206,5 @@ class BalanceTest(unittest.TestCase):
         self.assertEqual(result["primary"], {
             "route": "grow", "agent": "rose-cli", "model": "bud", "vendor": "rose",
             "pool": "wallet", "effort": None, "grade": "GREEN", "score": 9,
-            "overflow": False, "reason": "monthly 40%",
+            "blind": False, "overflow": False, "reason": "monthly 40%",
         })

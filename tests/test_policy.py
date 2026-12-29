@@ -108,7 +108,7 @@ class DefaultsTest(PolicyCase):
 
     def test_all_defaults(self):
         penalty = {"each": 5, "max": 40, "expiring_each": 2, "expiring_max": 16}
-        pool = {"unmetered": False, "never_expiring": False, "expiring_max_pct": 98,
+        pool = {"blind": False, "unmetered": False, "never_expiring": False, "expiring_max_pct": 98,
                 "max_age": None, "required_windows": [], "limits": {},
                 "vetoed_by": None, "overflow": False, "session_penalty": penalty}
         slot = {"effort": None, "rank_when_expiring": None, "emergency": False}
@@ -572,7 +572,9 @@ class ExampleTest(unittest.TestCase):
         guide = (EXAMPLE.parents[1] / "docs" / "POLICY.md").read_text(encoding="utf-8")
         limits = json.loads(guide.split("## `settings.pools.<id>`")[1].split("```json")[1].split("```")[0])
         parse_policy(changed(("settings", "pools", "bistro"), limits))
-        shown(policy["settings"]["pools"]["bistro"], [*pools, limits])
+        blind = json.loads(guide.split("### Subscriptions without readings")[1].split("```json")[1].split("```")[0])
+        parse_policy(changed(("settings", "pools", "bistro"), blind))
+        shown(policy["settings"]["pools"]["bistro"], [*pools, limits, blind])
         shown(policy["settings"]["pools"]["bistro"]["session_penalty"],
               [pool.get("session_penalty", {}) for pool in pools])
         for name in ("thresholds", "expiring"):
