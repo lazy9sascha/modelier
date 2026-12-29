@@ -89,8 +89,9 @@ def parse_usage(data) -> dict:
         buckets = entry.get("buckets")
         if isinstance(buckets, list) and buckets:
             targets = [_bucket_target(pool, bucket) for bucket in buckets]
-            if None in targets:
-                # The bad bucket can belong to any of these pools.
+            grouped = {target[0] != pool for target in targets if target}
+            if None in targets or len(grouped) > 1:
+                # A bucket without a known group can belong to any of these pools.
                 for name in [pool] + [target[0] for target in targets if target]:
                     problems[name, "bad_value"] = None
                     withheld.add(name)

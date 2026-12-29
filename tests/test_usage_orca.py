@@ -132,6 +132,25 @@ class ParseTests(unittest.TestCase):
                     self.assertCountEqual(result["problems"], [
                         problem(p, "bad_value") for p in ("bistro", "bistro_tea", "bistro_ale")])
 
+    def test_mixed_buckets_withhold_all_pools_of_their_provider(self):
+        grouped = [window(id="tea-5h", minutes=300), window(id="ale-weekly")]
+        for bucket_id in (None, 7, "", "tea", "-weekly", "tea-", "tea.weekly"):
+            named = window(id=bucket_id, name="Weekly")
+            for buckets in ([named, *grouped], [*grouped, named], [grouped[0], named, grouped[1]]):
+                with self.subTest(buckets=buckets):
+                    result = parse_usage(output(provider(buckets=buckets),
+                                                provider("cellar", weekly=window())))
+                    self.assertEqual([r["pool"] for r in result["readings"]], ["cellar"])
+                    self.assertCountEqual(result["problems"], [
+                        problem(p, "bad_value") for p in ("bistro", "bistro_tea", "bistro_ale")])
+
+    def test_buckets_with_only_names_stay_valid(self):
+        entry = provider(buckets=[window(name="Chat"), window(30, id="tea", name="Completions")])
+        result = parse_usage(output(entry))
+        self.assertEqual([(r["pool"], r["window"], r["used_pct"]) for r in result["readings"]],
+                         [("bistro", "chat", 20), ("bistro", "completions", 30)])
+        self.assertEqual(result["problems"], [])
+
     def test_buckets_of_a_wrong_type(self):
         for buckets in (True, False, 0, 7, "", "text", {}, {"a": 1}):
             with self.subTest(buckets=buckets):
@@ -244,7 +263,8 @@ class PrivacyTests(unittest.TestCase):
             private_provider("bistro", session=private_window(), weekly=bad_window(), monthly=mark()),
             private_provider("cellar", weekly=private_window(), updatedAt=mark(), buckets=mark()),
             private_provider("market", buckets=[
-                private_window(id="tea-weekly", name=mark(), group=mark(), windowName=mark()),
+                private_window(id="tea-weekly", name=mark(), group=mark(), windowName=mark())]),
+            private_provider("grocer", buckets=[
                 private_window(id=mark(), name="Chat", group=mark())]),
             private_provider("garden", buckets=[private_window(id=mark(), name=mark()), mark()]),
             private_provider("bakery", status=mark(), weekly=private_window()),
@@ -262,7 +282,7 @@ class PrivacyTests(unittest.TestCase):
 
     def test_no_marker_in_the_result(self):
         data = self.private_output()
-        pools = ["bistro", "cellar", "market", "market_tea", "garden", "bakery", "grill"]
+        pools = ["bistro", "cellar", "market_tea", "grocer", "garden", "bakery", "grill"]
         parsed = parse_usage(data)
         read = read_usage(pools, run=lambda _: json.dumps(data), clock=lambda: NOW,
                           wait=lambda _: None)
@@ -423,7 +443,8 @@ class ReadTests(unittest.TestCase):
         """Replace each value of a full output with each wrong type."""
         full = output(provider(session=window(), weekly=window(), monthly=window()),
                       provider("cellar", buckets=[window(id="tea-weekly", name="Tea"),
-                                                  window(name="Chat")]))
+                                                  window(id="ale-5h", name="Ale")]),
+                      provider("market", buckets=[window(name="Chat"), window(name="Mail")]))
 
         def paths(value, path=()):
             yield path
@@ -441,7 +462,7 @@ class ReadTests(unittest.TestCase):
                     target, key = target[key], step
                 target[key] = wrong
                 text = json.dumps(holder["root"])
-                pools = ["bistro", "cellar", "cellar_tea"]
+                pools = ["bistro", "cellar_ale", "cellar_tea", "market"]
                 with self.subTest(path=path, wrong=wrong):
                     result = self.read(pools, text, text)
                     self.assertEqual(set(result), {"readings", "problems"})
@@ -492,8 +513,12 @@ class GradeTests(unittest.TestCase):
                 self.assertEqual(list(result["windows"]), ["5h", "weekly"])
 
     def test_bad_bucket_cannot_leave_a_green_pool(self):
-        entry = provider(buckets=[window(5, 300, id="tea-5h"), window(100, id="tea.weekly", name="T\u00e9")])
-        self.assertEqual(self.grade("bistro_tea", entry)["grade"], "UNKNOWN")
+        good = window(5, 300, (NOW + 3600) * MS, id="tea-5h")
+        self.assertEqual(self.grade("bistro_tea", provider(buckets=[good]))["grade"], "GREEN")
+        for name in ("T\u00e9", "Weekly"):
+            with self.subTest(name=name):
+                entry = provider(buckets=[good, window(100, id="tea.weekly", name=name)])
+                self.assertEqual(self.grade("bistro_tea", entry)["grade"], "UNKNOWN")
 
     def test_bad_time_is_unknown(self):
         self.assertEqual(self.grade("bistro", provider(weekly=window(), updatedAt=None))["grade"],
