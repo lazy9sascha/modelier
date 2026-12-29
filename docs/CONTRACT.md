@@ -204,24 +204,30 @@ read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.sleep) -
 
 Both functions return `{"readings": [], "problems": []}`. A problem is `{"pool": "claude", "reason": "too_old"}`.
 
-`parse_usage` is pure. It gets the decoded output of `orca account list --json` and reads only `result.rateLimits`.
+`parse_usage` is pure. It gets the decoded output of `orca account list --json` and reads only `result.rateLimits`. If this object does not exist, the function raises `ValueError` with a fixed text and without a cause. An empty object is valid.
 
 - **Pools.** Use each value that is an object with a text in `provider`. The pool ID is this text with `-` changed to `_`, for example `opencode_go`.
+- **Permitted names.** A provider and a bucket ID have only ASCII letters, digits, `-` and `_`. A bucket name can also have spaces. The maximum is 64 characters. Ignore a value with a different provider text.
 - **Windows.** Read `session`, `weekly` and `monthly`. If `buckets` is a list with items, read only the buckets.
-- **Bucket names.** A bucket with the ID `<group>-<window>` goes to the pool `<provider>_<group>`, for example `gemini-weekly` to `antigravity_gemini`. A bucket without an ID uses its `name` in small letters as the window of the provider pool.
+- **Bucket names.** A bucket with the ID `<group>-<window>` goes to the pool `<provider>_<group>`, for example `gemini-weekly` to `antigravity_gemini`. The last `-` divides the ID, and `-` in the group becomes `_`. A bucket without such an ID uses its `name` in small letters as the window of the provider pool.
 - **Window names.** A `session` window with a length of full hours below one day gets the name `<number>h`. It keeps the name `session` if Orca gives no length.
 - **Values.** Copy `usedPercent`, `windowMinutes`, `resetsAt` and `updatedAt`. Orca gives the times in milliseconds. The readings have seconds.
-- **Bad values.** If the percentage, the length, the reset or the time is not valid, `used_pct` is `null` and the pool has the problem `bad_value`. A `null` reset or length is valid.
-- **Status.** If `status` is not `ok`, the pool has no readings and the problem `unavailable`.
+- **Bad values.** If the percentage, the length, the reset or the time is not valid, `used_pct` is `null` and the pool has the problem `bad_value`. A `null` reset or length is valid, and a missing one is the same as `null`. The number rules of `Rules for readings` apply. A bad field is `null` in the reading.
+- **Bad windows.** A window that is not `null` and not an object gives one reading with `used_pct` of `null`, and `bad_value`. If `buckets` is not `null` and not a list, the provider pool has `bad_value`, and the function reads the three windows.
+- **Bad buckets.** If a bucket is not an object or has no permitted name, its pool is not known. Then the provider pool and each bucket pool of the provider have `bad_value` and no readings. If not, the good windows could hide an empty one.
+- **Status.** If `status` is not `ok`, the pool has no readings and the problem `unavailable`. The status `fetching` gives the problem `missing`, because a second run can help.
 - **Privacy.** The result contains only the fields of a normalized reading and the reasons in this section. Never copy an email, an account ID, a plan, an error text or a description. An exception must not contain a part of the output.
 
-`read_usage` runs the command and calls `parse_usage`. `pools` contains the pool IDs that the policy uses and that have quota. The result has only these pools.
+`read_usage` runs the command and calls `parse_usage`. `pools` contains the pool IDs that the policy uses and that have quota. The result has only these pools. One string, or an item that is not a string, raises `ValueError`.
 
-- The command is the value of `ORCA_CLI_COMMAND`. Without it, the command is `orca-ide` on Linux and `orca` on other systems. On Linux, `orca` can be a screen reader.
+- The command is the value of `ORCA_CLI_COMMAND`. Use the value as one argument, because a path can have spaces. If it is not set or is empty, the command is `orca-ide` on Linux and `orca` on other systems. On Linux, `orca` can be a screen reader.
 - `run` gets the list of arguments and returns the standard output. The default runs the command without a shell and stops it after 20 seconds.
-- A pool has the problem `too_old` if `updatedAt` is more than `max_age` seconds before `clock()`. It has the problem `missing` if the output does not have it.
-- If the command fails or a pool has a problem that is not `unavailable`, wait 5 seconds and run the command one more time. Use the second output if it is valid. Never run it a third time.
+- A pool has the problem `too_old` if `updatedAt` is more than `max_age` seconds before `clock()`. If `max_age` is `null`, there is no such check. A pool has the problem `bad_value` if `updatedAt` is later than `clock()`. Keep the reading.
+- A pool without readings and without a problem has the problem `missing`. But if its ID starts with the pool ID of an unavailable provider and `_`, the problem is `unavailable`.
+- If the command fails or a pool has a problem that is not `unavailable`, wait 5 seconds and run the command one more time. Use the second output if `parse_usage` accepts it. Never run it a third time.
 - If no output is valid, `readings` is empty and each pool has the problem `command_failed`.
 - Keep an old reading in `readings`. `select_route` applies `max_age`, and a `RED` pool must stay `RED`.
 
 `orca account list` returns stored readings and has no option to refresh them. Thus the second run helps only if Orca refreshed the usage in this time.
+
+The caller of `select_route` takes `now` after `read_usage` returns. If Orca gives `null` for one window of a pool, the other windows alone set the grade.
