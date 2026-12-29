@@ -165,6 +165,26 @@ class ResultTests(RouteCase):
                 with self.subTest(value=value):
                     self.fresh(policy, max_age=value)
 
+    def test_now_must_be_a_number_in_the_valid_range(self):
+        metered = build(("cook", 10))
+        no_cell = build(("cook", 10))
+        no_cell["cells"] = {}
+        for policy in (metered, no_cell):
+            for value in (True, False, None, "1893456000", [NOW], 0, -NOW, 86399.9, 253402214400.5,
+                          NOW * 1000, 10 ** 400, float("nan"), float("inf"), float("-inf")):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "^now: "):
+                    self.select(policy, now=value)
+
+    def test_limits_of_now_work_in_each_time_zone(self):
+        for now, zone in itertools.product((86400, 253402214400),
+                                           ("UTC", "Pacific/Kiritimati", "Pacific/Pago_Pago")):
+            hours = {"timezone": zone, "days": list(range(7)), "ranges": [[0, 24]]}
+            policy = build(("cook", 10), adjust=[{"route": "cook", "add": 5, "hours": hours}],
+                           settings={"timezone": zone, "quiet_hours": [0, 8], "pools": {"cook": {}}})
+            with self.subTest(now=now, zone=zone):
+                result = self.select(policy, reading("cook", 0, observed_ts=now), now=now)
+                self.assert_routes(result, ("cook", 15))
+
 
 class CellTests(RouteCase):
     def test_domain_cell_replaces_the_star_cell(self):
@@ -233,6 +253,25 @@ class RejectionTests(RouteCase):
         self.assert_rejected(self.select(policy, *rows), ("cook", "vetoed_by_cellar"))
         self.assert_rejected(self.select(policy, rows[0]), ("cook", "overflow_not_permitted"))
 
+    def test_overflow_needs_known_usage_in_each_window(self):
+        policy = build(("cook", 10), pools={"cook": {"overflow": True}})
+        weekly = reading("cook", 99)
+        passed = reading("cook", 20, "5h", observed_ts=NOW - HOUR, reset_ts=NOW - 60)
+        for row in (reading("cook", None, "5h"), passed):
+            with self.subTest(row=row):
+                result = self.select(policy, weekly, row, allow_overflow=["cook"])
+                self.assert_rejected(result, ("cook", "pool_UNKNOWN"))
+                self.assert_rejected(self.select(policy, weekly, row),
+                                     ("cook", "overflow_not_permitted"))
+        result = self.select(policy, weekly, reading("cook", 20, "5h"), allow_overflow=["cook"])
+        self.assert_routes(result, "cook")
+
+    def test_unknown_window_does_not_change_other_red_pools(self):
+        policy = build(("cook", 10), ("wine", 20), pools={"wine": {"vetoed_by": "cook"}})
+        result = self.select(policy, reading("cook", 99), reading("cook", None, "5h"),
+                             reading("wine", 0))
+        self.assert_rejected(result, ("cook", "pool_RED"), ("wine", "vetoed_by_cook"))
+
     def test_old_reading(self):
         policy = build(("cook", 10))
         old = reading("cook", 20, observed_ts=NOW - 100)
@@ -291,6 +330,13 @@ class RankTests(RouteCase):
             {"route": "cook", "add": 5}, {"route": "wine", "add": 7}])
         self.assert_routes(self.select(policy, reading("cook", 0), expiring("wine")),
                            ("cook", 5), ("wine", 7))
+
+    def test_equal_sums_are_equal_ranks(self):
+        policy = build(("cook", 0.3), ("wine", 0.1), ("tea", 0.7),
+                       adjust=[{"route": "wine", "add": 0.2}, {"route": "tea", "add": -0.4}])
+        self.assert_routes(self.fresh(policy), ("cook", 0.3), ("wine", 0.3), ("tea", 0.3))
+        policy["cells"]["fast"]["*"].reverse()
+        self.assert_routes(self.fresh(policy), ("tea", 0.3), ("wine", 0.3), ("cook", 0.3))
 
     def test_adjust_scope(self):
         scope = {"tiers": ["fast"], "domains": ["coding"]}
@@ -410,6 +456,12 @@ class ScoreTests(RouteCase):
     def test_overflow_does_not_get_the_quota_penalty(self):
         result = self.score(reading("cook", 100, "5h"), allow_overflow=["cook"])
         self.assertEqual(result["score"], 225)
+
+    def test_overflow_has_a_maximum_for_the_used_percentage(self):
+        for used, score in [(999, 359.85), (1000, 360), (1001, 360), (1e300, 360)]:
+            with self.subTest(used=used):
+                result = self.score(reading("cook", used), allow_overflow=["cook"])
+                self.assertEqual(result["score"], score)
 
     def test_overflow_while_a_window_is_expiring(self):
         policy = build(("cook", 10, {"rank_when_expiring": 4}), pools={"cook": {"overflow": True}})

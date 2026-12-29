@@ -14,7 +14,11 @@ _MAX_SELECTED = 3
 _AMBER_PENALTY = 100
 _OVERFLOW_PENALTY = 200
 _OVERFLOW_WEIGHT = 0.15
+_MAX_OVERFLOW_USED = 1000
 _GAP = 0.01
+# Outside this range, a local time can be impossible.
+_MIN_NOW = 86400
+_MAX_NOW = 253402214400
 
 
 def select_route(policy: dict, tier: str, domain: str, readings: list, now: float, *,
@@ -30,7 +34,10 @@ def select_route(policy: dict, tier: str, domain: str, readings: list, now: floa
     for pool in allow_overflow:
         if pool not in pools:
             raise ValueError(f"unknown pool in allow_overflow: {pool!r}")
-    if max_age is not None and not _is_age(max_age):
+    # A comparison with NaN is false, so these checks also reject NaN.
+    if not (_is_number(now) and _MIN_NOW <= now <= _MAX_NOW):
+        raise ValueError(f"now: must be a number from {_MIN_NOW} to {_MAX_NOW}")
+    if max_age is not None and not (_is_number(max_age) and 0 <= max_age < math.inf):
         raise ValueError("max_age: must be null or a finite number of 0 or more")
     excluded = {vendor.casefold() for vendor in exclude_vendors}
 
@@ -55,6 +62,7 @@ def select_route(policy: dict, tier: str, domain: str, readings: list, now: floa
         rank += sum(item["add"] for item in policy["adjust"]
                     if item["route"] == slot["route"] and _in_scope(item, tier, domain)
                     and _in_time(item, now))
+        rank = round(rank, 6)  # equal sums must be equal ranks, also 0.1 + 0.2 and 0.3
         count = _session_count(sessions, route["pool"])
         available.append({
             "rank": rank,
@@ -88,10 +96,8 @@ def _names(value, argument):
     return value
 
 
-def _is_age(value):
-    # A comparison with NaN is always false, so NaN would stop the age check.
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and 0 <= value < math.inf)
+def _is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _cell(policy, tier, domain):
@@ -114,10 +120,14 @@ def _rejection(route, pool, pool_grade, excluded, allow_overflow):
     veto = pool["vetoed_by"]
     if veto is not None and pool_grade(veto)["grade"] == "RED":
         return f"vetoed_by_{veto}"
-    grade = pool_grade(route["pool"])["grade"]
-    if grade == "RED" and pool["overflow"]:
-        return None if route["pool"] in allow_overflow else "overflow_not_permitted"
-    return f"pool_{grade}" if grade in ("RED", "UNKNOWN") else None
+    grade = pool_grade(route["pool"])
+    if grade["grade"] == "RED" and pool["overflow"]:
+        if route["pool"] not in allow_overflow:
+            return "overflow_not_permitted"
+        # Paid usage needs a full reading.
+        unknown = any(window["used_pct"] is None for window in grade["windows"].values())
+        return "pool_UNKNOWN" if unknown else None
+    return f"pool_{grade['grade']}" if grade["grade"] in ("RED", "UNKNOWN") else None
 
 
 def _rank(slot, expiring):
@@ -147,7 +157,7 @@ def _in_time(item, now):
 def _session_count(sessions, pool):
     """Return the session count of a pool. It is only a hint, so a bad number is 0."""
     count = (sessions or {}).get(pool)
-    if isinstance(count, bool) or not isinstance(count, (int, float)):
+    if not _is_number(count):
         return 0
     try:
         count = float(count)
@@ -165,7 +175,7 @@ def _score(rank, grade, pool, count):
     prefix = "expiring_" if grade["expiring"] else ""
     score = rank + min(limits[prefix + "each"] * count, limits[prefix + "max"])
     if grade["grade"] == "RED":  # only a route that uses permitted overflow gets here
-        score += _OVERFLOW_PENALTY + _OVERFLOW_WEIGHT * grade["used_pct"]
+        score += _OVERFLOW_PENALTY + _OVERFLOW_WEIGHT * min(grade["used_pct"], _MAX_OVERFLOW_USED)
     else:
         score += grade["penalty"] + (_AMBER_PENALTY if grade["grade"] == "AMBER" else 0)
     return _round(score)
