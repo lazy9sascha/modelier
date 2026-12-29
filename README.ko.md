@@ -1,0 +1,115 @@
+# modelier
+
+[English](README.md)
+
+남은 사용 한도에서 작업에 알맞은 모델을 골라요.
+
+## 무엇을 하나요
+
+- 각 AI 구독의 사용 한도 창마다 `GREEN`, `AMBER`, `RED`, `UNKNOWN` 중 하나의 등급을 매겨요.
+- 작업 유형에 맞는 배정을 하나 고르고, 대안은 최대 두 개까지 골라요.
+- 다른 배정이 왜 탈락했는지 설명해요.
+- 사용 한도를 Orca에서 읽거나 JSON 사용량 파일에서 읽어요.
+- 모델, 순위, 한도 기준을 담은 정책 파일을 읽어요.
+
+## 무엇을 하지 않나요
+
+- 에이전트나 워커를 실행하지 않아요. 돌아오는 것은 실행 중인 작업이 아니라 답이에요.
+- 제공자에게 사용 한도를 직접 묻지 않아요.
+- 리더를 바꾸지 않고, 모델 카탈로그를 동기화하지 않으며, 가드 훅을 실행하지 않아요.
+- 프라이버시, 기능, 카탈로그 상태를 확인하지 않아요. 이런 확인은 Modelier를 호출하는 프로그램이 해요.
+
+## 필요한 것
+
+- Python 3.9 이상.
+- 다른 패키지는 필요 없어요. Modelier는 Python 표준 라이브러리만 사용해요.
+- Orca는 선택 사항이에요. JSON 사용량 파일로도 쓸 수 있어요.
+
+## 설치
+
+이 저장소의 로컬 사본에서 설치하세요.
+
+```sh
+pip install .
+```
+
+## 첫 실행
+
+예시 정책은 가상의 모델을 사용해요. 다음 내용을 `usage.json`으로 저장하세요.
+
+```json
+[
+  {"pool": "bistro", "window": "weekly", "used_pct": 20, "window_minutes": 10080,
+   "reset_ts": 1893726000, "observed_ts": 1893466200},
+  {"pool": "cellar", "window": "weekly", "used_pct": 70, "window_minutes": 10080,
+   "reset_ts": 1893639600, "observed_ts": 1893466200}
+]
+```
+
+저장소 루트에서 다음 명령을 실행하세요.
+
+```sh
+modelier route --policy examples/policy.json --tier standard --domain coding \
+  --usage usage.json --now 2030-01-01T12:00:00+09:00
+```
+
+```
+primary: gardener: garden-cli garden-sprout, vendor garden, pool garden GREEN, score 8.0 (unmetered)
+alternative: cook: bistro-cli bistro-petit, effort high, vendor bistro, pool bistro GREEN, score 13.0 (weekly 20%)
+alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar, pool cellar AMBER, score 131.5 (weekly 70%)
+```
+
+`--now`는 시계를 고정하므로, 이 예시는 항상 같은 출력을 내요.
+
+직접 정책을 작성하려면 [구독 하나](examples/one-subscription.json), [구독 두 개](examples/two-subscriptions.json), [구독 여러 개](examples/many-subscriptions.json)에서 시작하세요. 각 필드의 설명은 [정책 페이지](docs/POLICY.md)에 있어요.
+
+## 어떻게 정하나요
+
+- 각 사용 한도 창은 사용률로 등급을 받아요. 한도 기준은 정책 파일이 정해요.
+- `red`(기본값 85)를 넘으면 `RED`예요. `amber`(60)부터 `red`까지는 `AMBER`예요. `amber` 미만이면 `GREEN`이에요.
+- 가장 나쁜 창이 그 풀의 등급을 정해요.
+- `RED` 풀은 쓸 수 없어요. 이 규칙은 `--allow-overflow`만 바꿀 수 있고, 유료 추가 사용을 허용한 풀에서만 바꿀 수 있어요.
+- 측정값이 없거나 알 수 없는 풀은 쓸 수 없어요. 기본값으로 `GREEN`이 되는 일은 없어요.
+- 일일 한도: 하루 예산은 14.3%이고, 활동 시간만 계산에 들어가요. 이 예산보다 앞서 쓴 풀에는 벌점이 붙어요.
+- 진행 속도가 `GREEN`을 `AMBER`로 바꿀 수 있어요. 진행 속도가 `RED`를 만들지는 않아요.
+- 곧 초기화되는 사용 한도: 남은 활동 시간이 16시간 이하인 주간 창은 사용량이 최대값(기본값 98%)을 넘지 않으면 만료 예정이에요. 이 창은 `GREEN`이고, 주간 사용량에 벌점이 붙지 않아요.
+
+## 옵션
+
+`modelier route`가 받는 옵션은 다음과 같아요.
+
+| 옵션 | 의미 |
+|---|---|
+| `--policy <file>` | 정책 파일이에요. 필수예요. |
+| `--tier <tier>` | `trivial`, `fast`, `standard`, `frontier` 중 하나예요. 필수예요. |
+| `--domain <domain>` | 작업의 종류예요. 예를 들어 `coding`이에요. 필수예요. |
+| `--exclude-vendor <name>` | 제외할 벤더예요. 여러 번 줄 수 있어요. |
+| `--allow-overflow <pool>` | 한 풀에 유료 추가 사용을 허용해요. 여러 번 줄 수 있어요. |
+| `--usage <source>` | `orca`(기본값), 파일, 또는 표준 입력은 `-`예요. |
+| `--max-age <seconds>` | 측정값의 최대 나이예요. 기본값은 1800이에요. |
+| `--now <time>` | 테스트용 시계예요. `--usage orca`와 함께 쓸 수 없어요. |
+| `--json` | JSON 객체 하나를 출력해요. 이 옵션이 없으면 사람이 읽는 텍스트로 출력해요. |
+
+## 종료 코드
+
+| 코드 | 의미 |
+|---|---|
+| 0 | 배정을 쓸 수 있어요. |
+| 3 | 쓸 수 있는 배정이 없어요. |
+| 2 | 옵션, 정책, 사용량 파일 중 하나가 올바르지 않아요. |
+
+## 프라이버시
+
+- `orca account list --json`에서 `result.rateLimits`만 읽어요.
+- 사용률, 창 길이, 초기화 시각, 갱신 시각만 복사해요.
+- 이메일, 계정 ID, 요금제, 오류 문구, 설명은 복사하지 않아요.
+- Orca의 원본 출력을 파일, 로그, 오류 메시지에 쓰지 않아요.
+- 오류 메시지에 사용량 데이터의 값이 들어가지 않아요.
+
+## 상태와 로드맵
+
+0.1 버전에는 `route` 명령 하나만 있어요. 이후 버전에서 `scan`과 `plan`을, 그다음에 `handoff`와 `failover`를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
+
+## 라이선스
+
+[MIT](LICENSE)
