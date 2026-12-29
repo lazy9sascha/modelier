@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from .grade import grade_pool
@@ -30,6 +30,8 @@ def select_route(policy: dict, tier: str, domain: str, readings: list, now: floa
     for pool in allow_overflow:
         if pool not in pools:
             raise ValueError(f"unknown pool in allow_overflow: {pool!r}")
+    if max_age is not None and not _is_age(max_age):
+        raise ValueError("max_age: must be null or a finite number of 0 or more")
     excluded = {vendor.casefold() for vendor in exclude_vendors}
 
     grades = {}
@@ -86,6 +88,12 @@ def _names(value, argument):
     return value
 
 
+def _is_age(value):
+    # A comparison with NaN is always false, so NaN would stop the age check.
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and 0 <= value < math.inf)
+
+
 def _cell(policy, tier, domain):
     domains = policy["cells"].get(tier, {})
     return domains.get(domain, domains.get("*", []))
@@ -129,7 +137,9 @@ def _in_time(item, now):
         return False
     if hours is None:
         return True
-    local = datetime.fromtimestamp(math.floor(now), ZoneInfo(hours["timezone"]))
+    # UTC must also work on a system without time zone data.
+    zone = timezone.utc if hours["timezone"] == "UTC" else ZoneInfo(hours["timezone"])
+    local = datetime.fromtimestamp(math.floor(now), zone)
     return local.weekday() in hours["days"] and any(
         start <= local.hour < end for start, end in hours["ranges"])
 
@@ -146,6 +156,10 @@ def _session_count(sessions, pool):
     return count if math.isfinite(count) and count > 0 else 0
 
 
+def _round(score):
+    return round(float(score), 2) + 0.0  # the addition changes -0.0 to 0.0
+
+
 def _score(rank, grade, pool, count):
     limits = pool["session_penalty"]
     prefix = "expiring_" if grade["expiring"] else ""
@@ -154,7 +168,7 @@ def _score(rank, grade, pool, count):
         score += _OVERFLOW_PENALTY + _OVERFLOW_WEIGHT * grade["used_pct"]
     else:
         score += grade["penalty"] + (_AMBER_PENALTY if grade["grade"] == "AMBER" else 0)
-    return round(float(score), 2)
+    return _round(score)
 
 
 def _apply_order(item, available):
@@ -169,7 +183,7 @@ def _apply_order(item, available):
     score = moved["score"]
     if all(score > other for other in after) and all(score < other for other in before):
         return
-    moved["score"] = round(min(before) - _GAP if before else max(after) + _GAP, 2)
+    moved["score"] = _round(min(before) - _GAP if before else max(after) + _GAP)
 
 
 def _select(available):

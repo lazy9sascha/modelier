@@ -5,7 +5,9 @@ import itertools
 import json
 import pathlib
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
+from zoneinfo import ZoneInfoNotFoundError
 
 from modelier import route as route_module
 from modelier.policy import DOMAINS, TIERS, load_policy, parse_policy
@@ -147,6 +149,21 @@ class ResultTests(RouteCase):
                 self.assert_rejected(result, ("wine", "excluded_vendor"))
                 self.assert_routes(self.select(policy, *rows, exclude_vendors=kind(),
                                                allow_overflow=kind()), ("wine", 20))
+
+
+    def test_max_age_must_be_a_finite_number_of_zero_or_more(self):
+        metered = build(("cook", 10))
+        unmetered = build(("cook", 10), pools={"cook": {"unmetered": True}})
+        no_cell = build(("cook", 10))
+        no_cell["cells"] = {}
+        for policy in (metered, unmetered, no_cell):
+            for value in (True, False, -1, -0.5, float("nan"), float("inf"), float("-inf"),
+                          "60", b"60", [60]):
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, "^max_age: "):
+                    self.fresh(policy, max_age=value)
+            for value in (None, 0, 0.0, 0.5, 60, 10 ** 400):
+                with self.subTest(value=value):
+                    self.fresh(policy, max_age=value)
 
 
 class CellTests(RouteCase):
@@ -304,6 +321,30 @@ class RankTests(RouteCase):
                 with self.subTest(hours=hours):
                     self.assertEqual(self.adjusted(hours=hours), expected)
 
+    def test_utc_hours_need_no_time_zone_data(self):
+        hours = {"timezone": "UTC", "days": [1], "ranges": [[0, 1]]}
+        with mock.patch.object(route_module, "ZoneInfo", side_effect=ZoneInfoNotFoundError):
+            self.assertEqual(self.adjusted(hours=hours), 15)
+            self.assertEqual(self.adjusted(now=NOW + HOUR, hours=hours), 10)
+
+    def hours_that_apply(self, now):
+        """The hours of a Sunday in New York for which a range of one hour applies."""
+        return [hour for hour in range(24) if self.adjusted(now=now, hours={
+            "timezone": "America/New_York", "days": [6], "ranges": [[hour, hour + 1]]}) == 15]
+
+    def test_adjust_hours_at_the_skipped_hour(self):
+        change = datetime(2030, 3, 10, 7, tzinfo=timezone.utc).timestamp()  # 02:00 becomes 03:00
+        for offset, expected in [(-1, [1]), (0, [3]), (HOUR - 1, [3]), (HOUR, [4])]:
+            with self.subTest(offset=offset):
+                self.assertEqual(self.hours_that_apply(change + offset), expected)
+
+    def test_adjust_hours_at_the_repeated_hour(self):
+        change = datetime(2030, 11, 3, 6, tzinfo=timezone.utc).timestamp()  # 02:00 becomes 01:00
+        for offset, expected in [(-HOUR - 1, [0]), (-HOUR, [1]), (-1, [1]), (0, [1]),
+                                 (HOUR - 1, [1]), (HOUR, [2])]:
+            with self.subTest(offset=offset):
+                self.assertEqual(self.hours_that_apply(change + offset), expected)
+
     def test_adjust_hours_follow_daylight_saving_time(self):
         hours = {"timezone": "America/New_York", "days": list(range(7)), "ranges": [[9, 10]]}
         july = NOW + 181 * DAY
@@ -333,6 +374,16 @@ class ScoreTests(RouteCase):
         self.assertEqual(self.score(reading("cook", 33.37))["score"], 15.01)
         policy = build(("cook", 10.126), pools={"cook": {"unmetered": True}})
         self.assertEqual(self.select(policy)["primary"]["score"], 10.13)
+
+    def test_zero_has_no_sign(self):
+        for rank, add in [(0, -0.001), (0, 0), (5, -5), (5, -5.004)]:
+            with self.subTest(rank=rank, add=add):
+                policy = build(("cook", rank), adjust=[{"route": "cook", "add": add}])
+                self.assertEqual(str(self.fresh(policy)["primary"]["score"]), "0.0")
+
+    def test_session_count_with_a_fraction(self):
+        self.assertEqual(self.score(reading("cook", 0), sessions={"cook": 1.5})["score"], 17.5)
+        self.assertEqual(self.score(expiring("cook"), sessions={"cook": 0.25})["score"], 10.5)
 
     def test_session_penalty(self):
         for count, normal, expires in [(0, 10, 10), (3, 25, 16), (8, 50, 26), (500, 50, 26)]:
