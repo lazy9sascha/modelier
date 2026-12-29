@@ -3,6 +3,7 @@
 import unittest
 from copy import deepcopy
 from datetime import datetime
+from itertools import permutations
 from zoneinfo import ZoneInfo
 
 from modelier.grade import grade_pool
@@ -69,7 +70,7 @@ class GradeTests(unittest.TestCase):
                 self.assertEqual(self.grade(reading(90, reset_ts=reset))["grade"], "UNKNOWN")
 
     def test_unknown_wins_unless_another_window_stays_red(self):
-        unknown = {"pool": "paint", "window": "5h"}
+        unknown = reading(None, "5h")
         for used, expected in [(20, "UNKNOWN"), (75, "UNKNOWN"), (95, "RED")]:
             result = self.grade(unknown, reading(used))
             self.assertEqual(result["grade"], expected)
@@ -206,7 +207,7 @@ class GradeTests(unittest.TestCase):
     def test_overnight_quiet_hours_exclude_both_sides_of_midnight(self):
         self.settings["quiet_hours"] = [22, 6]
         self.settings["expiring"]["active_hours"] = 1
-        row = reading(65, reset_ts=NOW + 6 * HOUR)
+        row = reading(65, reset_ts=NOW + 6 * HOUR, observed_ts=NOW - 4 * HOUR)
         self.assertTrue(self.grade(row, now=NOW - 3 * HOUR)["expiring"])
         self.assertFalse(self.grade(row, now=NOW - 3 * HOUR - 1)["expiring"])
 
@@ -235,5 +236,167 @@ class GradeTests(unittest.TestCase):
         self.settings["quiet_hours"] = [0, 8]
         row = reading(15, reset_ts=NOW + 7 * DAY + HOUR, window_minutes=15)
         result = self.grade(row)
-        self.assertEqual(result["pace_state"], "UNDER")
+        self.assertIsNone(result["pace_state"])
         self.assertEqual(result["penalty"], 9.75)
+
+    def check_orders(self, *rows):
+        expected = self.grade(*rows)
+        for order in permutations(rows):
+            self.assertEqual(self.grade(*order), expected)
+        return expected
+
+    def test_undated_updates_keep_reset_length_and_pace(self):
+        base = reading(30, observed_ts=NOW - 100, reset_ts=NOW + 7 * DAY, window_minutes=10080)
+        for used in (30, 35, 59):
+            result = self.check_orders(base, reading(used, window_minutes=300))
+            self.assertEqual(result["grade"], "AMBER")
+            self.assertEqual(result["pace_state"], "OVER_DAILY")
+            window = result["windows"]["weekly"]
+            self.assertEqual(window["reset_ts"], base["reset_ts"])
+            self.assertEqual(window["window_minutes"], 10080)
+            self.assertEqual(window["used_pct"], used)
+
+    def test_later_undated_drop_cannot_erase_a_confirmed_peak(self):
+        for prior, raised in [(95, 95), (80, 90)]:
+            base = reading(prior, observed_ts=NOW - 600, reset_ts=NOW + DAY)
+            result = self.check_orders(base, reading(raised, observed_ts=NOW - 300), reading(5))
+            self.assertEqual(result["grade"], "RED")
+            self.assertEqual(result["used_pct"], raised)
+            self.assertEqual(result["windows"]["weekly"]["reset_ts"], base["reset_ts"])
+
+    def test_unknown_usage_does_not_replace_known_usage_or_break_conflicts(self):
+        reset = NOW + 3 * DAY
+        for age, gap, last in [(600, 300, None), (50, 30, reset)]:
+            result = self.check_orders(reading(95, observed_ts=NOW - age, reset_ts=reset),
+                                       reading(None, observed_ts=NOW - gap, reset_ts=reset),
+                                       reading(5, reset_ts=last))
+            self.assertEqual(result["grade"], "RED")
+            self.assertEqual(result["used_pct"], 95)
+
+    def test_multiple_passed_boundaries_and_simultaneous_confirmation(self):
+        earlier = reading(80, observed_ts=NOW - 200, reset_ts=NOW - 50)
+        later = reading(90, observed_ts=NOW - 100, reset_ts=NOW - 10)
+        stale = reading(5, observed_ts=NOW - 30, reset_ts=NOW + 7 * DAY)
+        result = self.check_orders(earlier, later, stale)
+        self.assertEqual(result["grade"], "UNKNOWN")
+        window = result["windows"]["weekly"]
+        self.assertTrue(window["pending"])
+        self.assertEqual(window["reset_ts"], NOW - 10)
+        passed = reading(95, reset_ts=NOW - 60)
+        fresh = reading(5, reset_ts=NOW + 7 * DAY)
+        self.assertTrue(self.check_orders(passed, fresh)["windows"]["weekly"]["pending"])
+        invalid = dict(passed, window_minutes=-1)
+        self.assertEqual(self.check_orders(invalid, fresh)["grade"], "UNKNOWN")
+
+    def test_highest_usage_across_reset_jitter_and_same_time(self):
+        low = reading(5, "5h", reset_ts=NOW + HOUR + 1)
+        for age in (0, 10, 60):
+            for reset in (None, NOW + HOUR):
+                high = reading(95, "5h", observed_ts=NOW - age, reset_ts=reset)
+                result = self.check_orders(high, low)
+                self.assertEqual(result["grade"], "RED")
+                self.assertEqual(result["used_pct"], 95)
+                self.assertEqual(result["windows"]["5h"]["reset_ts"], low["reset_ts"])
+        self.assertEqual(self.grade(dict(high, observed_ts=NOW - 61), low)["used_pct"], 5)
+
+    def test_conflict_interval_is_anchored_to_base(self):
+        for reset in (None, NOW + DAY):
+            rows = [reading(95, observed_ts=NOW - 61, reset_ts=reset),
+                    reading(70, observed_ts=NOW - 60, reset_ts=reset),
+                    reading(5, reset_ts=reset)]
+            self.assertEqual(self.check_orders(*rows)["used_pct"], 70)
+        self.assertEqual(self.grade(reading(95, observed_ts=NOW - 61),
+                                    reading(5, reset_ts=NOW + DAY))["used_pct"], 5)
+
+    def test_tied_lengths_are_resolved_only_among_base_readings(self):
+        for reset in (None, NOW + HOUR):
+            base = reading(80, reset_ts=reset, window_minutes=300)
+            null = reading(70, reset_ts=reset, window_minutes=None)
+            other = reading(70, reset_ts=reset, window_minutes=10080)
+            result = self.check_orders(base, null)
+            self.assertEqual(result["windows"]["weekly"]["window_minutes"], 300)
+            conflict = self.check_orders(base, null, other)
+            self.assertEqual(conflict["grade"], "UNKNOWN")
+            self.assertIsNone(conflict["used_pct"])
+            older = dict(other, observed_ts=NOW - 1, used_pct=90)
+            result = self.check_orders(base, older)
+            self.assertEqual(result["used_pct"], 90)
+            self.assertEqual(result["windows"]["weekly"]["window_minutes"], 300)
+        self.assertEqual(self.check_orders(base, dict(other, reset_ts=NOW + 2 * HOUR))["grade"],
+                         "UNKNOWN")
+        tied_undated = dict(other, reset_ts=None)
+        self.assertEqual(self.check_orders(base, tied_undated)["grade"], "AMBER")
+
+    def test_all_windows_and_reason_have_stable_order(self):
+        rows = [reading(30, reset_ts=NOW + 7 * DAY), reading(60, "5h"),
+                reading(40, "monthly"), reading(35)]
+        result = self.check_orders(*rows)
+        self.assertEqual(result["grade"], "AMBER")
+        self.assertEqual(result["windows"]["weekly"]["used_pct"], 35)
+
+    def test_expiry_of_undated_readings(self):
+        for name, minutes, age in [("5h", None, 5 * HOUR), ("weekly", None, 7 * DAY),
+                                   ("monthly", None, 31 * DAY), ("other", None, 31 * DAY),
+                                   ("session", None, 5 * HOUR), ("extra-2h", None, 2 * HOUR),
+                                   ("weekly", 15, 900)]:
+            with self.subTest(window=name, minutes=minutes):
+                row = reading(5, name, observed_ts=NOW - age, window_minutes=minutes)
+                self.assertEqual(self.grade(row)["grade"], "GREEN")
+                self.assertEqual(self.grade(dict(row, observed_ts=NOW - age - 1))["grade"],
+                                 "UNKNOWN")
+        passed = reading(95, "5h", observed_ts=NOW - DAY, reset_ts=NOW - 20 * HOUR)
+        stale = reading(5, "5h", observed_ts=NOW - 19 * HOUR, window_minutes=300)
+        self.assertTrue(self.check_orders(passed, stale)["windows"]["5h"]["pending"])
+
+    def test_ignore_missing_pool_and_unusable_or_future_observations(self):
+        missing_pool = reading(5)
+        del missing_pool["pool"]
+        missing_time = reading(5)
+        del missing_time["observed_ts"]
+        for row in [missing_pool, missing_time, reading(5, pool="ink")]:
+            self.assertEqual(self.grade(row), self.grade())
+        for observed in (False, None, "bad", -100, 0, NOW + 1, float("inf"), 10**500):
+            self.assertEqual(self.grade(reading(5, observed_ts=observed)), self.grade())
+        future = reading(5, observed_ts=NOW + HOUR, reset_ts=NOW + 7 * DAY)
+        self.assertEqual(self.check_orders(future, reading(95, reset_ts=NOW + DAY))["grade"],
+                         "RED")
+        passed = reading(95, observed_ts=NOW - 60, reset_ts=NOW)
+        self.assertTrue(self.check_orders(passed, future)["windows"]["weekly"]["pending"])
+
+    def test_invalid_reset_never_supplies_usage(self):
+        for reset in (False, True, "", [], {}, 0, 0.0, "0", 10**500):
+            invalid = reading(10, "5h", reset_ts=reset)
+            self.assertEqual(self.grade(invalid)["grade"], "UNKNOWN")
+            prior = reading(90, "5h", observed_ts=NOW - 10)
+            self.assertEqual(self.check_orders(prior, invalid)["grade"], "RED")
+
+    def test_invalid_and_extreme_durations_and_distant_reset(self):
+        self.settings["quiet_hours"] = [0, 8]
+        for minutes in (True, 0, -1, "bad", 527041, 1e9, 1.2e9, 1e12, 10**500, float("inf")):
+            row = reading(20, "custom", reset_ts=NOW + DAY, window_minutes=minutes)
+            self.assertEqual(self.grade(row)["grade"], "UNKNOWN")
+        row = reading(20, "custom", reset_ts=253402214400, window_minutes=527040)
+        self.assertEqual(self.grade(row)["grade"], "GREEN")
+        short = reading(5, reset_ts=253402214400, window_minutes=15)
+        self.assertEqual(self.grade(short)["grade"], "GREEN")
+
+    def test_no_pace_or_expiry_when_no_active_seconds(self):
+        self.settings["quiet_hours"] = [0, 24]
+        for used, expected in [(80, "AMBER"), (85, "AMBER"), (98, "RED")]:
+            result = self.grade(reading(used, reset_ts=NOW + 7 * DAY))
+            self.assertEqual(result["grade"], expected)
+            self.assertFalse(result["expiring"])
+            self.assertIsNone(result["pace_state"])
+
+    def test_tied_explicit_duration_can_enable_expiry_without_lowering_usage(self):
+        timed = reading(12, "other", reset_ts=NOW + HOUR, window_minutes=10080)
+        for peak, expected in [(80, "GREEN"), (95, "AMBER")]:
+            untimed = reading(peak, "other", reset_ts=NOW + HOUR)
+            result = self.check_orders(timed, untimed)
+            self.assertTrue(result["expiring"])
+            self.assertEqual(result["grade"], expected)
+            self.assertEqual(result["used_pct"], peak)
+
+    def test_signed_zero_is_order_independent(self):
+        result = self.check_orders(reading(0), reading(-0.0))
+        self.assertEqual(result["reason"], "weekly 0%")
