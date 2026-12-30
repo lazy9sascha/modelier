@@ -16,6 +16,7 @@ const data: Status = {
     {
       pool: 'bistro',
       grade: 'GREEN',
+      expiring: false,
       unmetered: false,
       windows: [
         { window: '5h', usedPct: 8, resetsAt: inHours(3) },
@@ -25,10 +26,11 @@ const data: Status = {
     {
       pool: 'cafe',
       grade: 'RED',
+      expiring: true,
       unmetered: false,
       windows: [{ window: 'weekly', usedPct: 91, resetsAt: inHours(40) }]
     },
-    { pool: 'grocer', grade: 'GREEN', unmetered: true, windows: [] }
+    { pool: 'grocer', grade: 'GREEN', expiring: false, unmetered: true, windows: [] }
   ],
   cells: [...example.cells, { ...example.cells[0], domain: 'review', primary: null }]
 }

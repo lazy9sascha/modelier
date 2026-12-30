@@ -1,0 +1,67 @@
+import { assert, test } from 'orca/testing'
+import { output } from './fixture.ts'
+import { parseStatus } from './status.ts'
+
+type Loose = any
+
+/** The example object with one change. */
+function changed(change: (value: Loose) => void): string {
+  const value: Loose = structuredClone(output)
+  change(value)
+  return JSON.stringify(value)
+}
+
+const pool = (v: Loose) => v.pools[0]
+const window = (v: Loose) => v.pools[0].windows[0]
+const primary = (v: Loose) => v.cells[0].primary
+
+test('refuses a wrong type and an unknown grade', () => {
+  const changes: Record<string, (v: Loose) => void> = {
+    'time is a number': (v) => (v.time = 123),
+    'pool grade is unknown': (v) => (pool(v).grade = 'BLUE'),
+    'route grade is unknown': (v) => (primary(v).grade = 'BLUE'),
+    'expiring is a text': (v) => (pool(v).expiring = 'no'),
+    'unmetered is a text': (v) => (pool(v).unmetered = 'true'),
+    'pace is a number': (v) => (pool(v).pace = 1),
+    'pool reason is null': (v) => (pool(v).reason = null),
+    'used_pct is a text': (v) => (window(v).used_pct = '99'),
+    'used_pct is missing': (v) => delete window(v).used_pct,
+    'resets_at is a number': (v) => (window(v).resets_at = 42),
+    'resets_at is not a time': (v) => (window(v).resets_at = 'soon'),
+    'effort is an object': (v) => (primary(v).effort = {}),
+    'effort is missing': (v) => delete primary(v).effort,
+    'score is a text': (v) => (primary(v).score = '15'),
+    'blind is null': (v) => (primary(v).blind = null),
+    'model is a number': (v) => (primary(v).model = 99),
+    'primary is missing': (v) => delete v.cells[0].primary,
+    'a warning is a number': (v) => (v.cells[0].warnings = [1])
+  }
+  const taken = Object.entries(changes).filter(([, change]) => {
+    try {
+      parseStatus(changed(change))
+      return true
+    } catch {
+      return false
+    }
+  })
+  assert.deepEqual(
+    taken.map(([name]) => name),
+    []
+  )
+})
+
+test('takes each grade, and null where the contract permits it', () => {
+  for (const grade of ['GREEN', 'AMBER', 'RED', 'DEGRADED', 'UNKNOWN']) {
+    assert.equal(parseStatus(changed((v) => (pool(v).grade = grade))).pools[0].grade, grade)
+  }
+  const data = parseStatus(
+    changed((v) => {
+      pool(v).pace = null
+      window(v).used_pct = null
+      window(v).resets_at = null
+      primary(v).effort = null
+    })
+  )
+  assert.equal(data.cells[0].primary?.effort, null)
+  assert.equal(data.pools[0].windows[0].usedPct, null)
+})

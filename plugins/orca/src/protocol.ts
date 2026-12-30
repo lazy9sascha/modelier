@@ -22,7 +22,14 @@ export type Cell = {
 
 export type Window = { window: string; usedPct: number | null; resetsAt: number | null }
 
-export type Pool = { pool: string; grade: string; unmetered: boolean; windows: Window[] }
+export type Pool = {
+  pool: string
+  grade: string
+  /** The quota ends soon, so the grade can be GREEN with a high use. */
+  expiring: boolean
+  unmetered: boolean
+  windows: Window[]
+}
 
 export type Problem = { name: string; reason: string }
 

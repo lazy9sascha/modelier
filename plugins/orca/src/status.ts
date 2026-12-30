@@ -1,9 +1,13 @@
-// Reads the object of `modelier status --json`. It copies only the fields that the plugin shows.
+// Reads the object of `modelier status --json`. It refuses a wrong type, also in a field that the
+// plugin does not show, and copies only the fields that the plugin shows.
 import type { Cell, Pool, Problem, Rejected, Route, Status, Window } from './protocol.ts'
 
 export class UnknownSchema extends Error {}
 
 type Json = Record<string, unknown>
+
+const GRADES = new Set(['GREEN', 'AMBER', 'RED', 'DEGRADED', 'UNKNOWN'])
+const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/
 
 function object(value: unknown): Json {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('object')
@@ -20,38 +24,67 @@ function text(value: unknown): string {
   return value
 }
 
-function time(value: unknown): number | null {
-  const at = typeof value === 'string' ? Date.parse(value) : NaN
-  return Number.isNaN(at) ? null : at
+function flag(value: unknown): boolean {
+  if (typeof value !== 'boolean') throw new Error('flag')
+  return value
+}
+
+function number(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('number')
+  return value
+}
+
+function grade(value: unknown): string {
+  if (!GRADES.has(text(value))) throw new Error('grade')
+  return value as string
+}
+
+function time(value: unknown): number {
+  const at = TIME.test(text(value)) ? Date.parse(value as string) : NaN
+  if (Number.isNaN(at)) throw new Error('time')
+  return at
+}
+
+/** For the fields that the contract permits to be null. A missing field is not null. */
+function orNull<T>(value: unknown, read: (value: unknown) => T): T | null {
+  return value === null ? null : read(value)
 }
 
 function window(value: unknown): Window {
   const item = object(value)
   return {
     window: text(item.window),
-    usedPct: typeof item.used_pct === 'number' ? item.used_pct : null,
-    resetsAt: time(item.resets_at)
+    usedPct: orNull(item.used_pct, number),
+    resetsAt: orNull(item.resets_at, time)
   }
 }
 
 function pool(value: unknown): Pool {
   const item = object(value)
+  orNull(item.pace, text)
+  text(item.reason)
   return {
     pool: text(item.pool),
-    grade: text(item.grade),
-    unmetered: item.unmetered === true,
+    grade: grade(item.grade),
+    expiring: flag(item.expiring),
+    unmetered: flag(item.unmetered),
     windows: list(item.windows).map(window)
   }
 }
 
 function route(value: unknown): Route {
   const item = object(value)
+  text(item.vendor)
+  text(item.pool)
+  number(item.score)
+  flag(item.blind)
+  flag(item.overflow)
   return {
     route: text(item.route),
     agent: text(item.agent),
     model: text(item.model),
-    effort: typeof item.effort === 'string' ? item.effort : null,
-    grade: text(item.grade),
+    effort: orNull(item.effort, text),
+    grade: grade(item.grade),
     reason: text(item.reason)
   }
 }
@@ -72,7 +105,7 @@ function cell(value: unknown): Cell {
     tier: text(item.tier),
     domain: text(item.domain),
     warnings: list(item.warnings).map(text),
-    primary: item.primary === null ? null : route(item.primary),
+    primary: orNull(item.primary, route),
     alternatives: list(item.alternatives).map(route),
     rejected: list(item.rejected).map(rejected)
   }
@@ -88,6 +121,7 @@ function problem(value: unknown): Problem {
 export function parseStatus(output: string): Status {
   const data = object(JSON.parse(output))
   if (data.schema !== 1) throw new UnknownSchema()
+  time(data.time)
   return {
     pools: list(data.pools).map(pool),
     cells: list(data.cells).map(cell),

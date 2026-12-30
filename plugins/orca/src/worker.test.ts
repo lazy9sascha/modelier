@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
@@ -80,6 +80,44 @@ if (process.platform !== 'win32') {
         assert.equal(state.error?.kind, 'failed')
         assert.deepEqual(state.data, first.data)
         assert.equal(state.readAt, first.readAt)
+      }
+    )
+  })
+
+  void test('keeps the last good data when a read gives a wrong type', async () => {
+    await run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await until(() => updates(worker).length === 1)
+        const first = await worker.request('status.get')
+        const wrong = JSON.stringify(output).replace('"used_pct":17', '"used_pct":"99"')
+        writeFileSync(join(folder, 'status.json'), wrong)
+        await worker.request('status.read')
+        await until(() => updates(worker).length === 2)
+        const state = await worker.request('status.get')
+        assert.equal(state.error?.kind, 'bad_data')
+        assert.deepEqual(state.data, first.data)
+        assert.equal(state.readAt, first.readAt)
+      }
+    )
+  })
+
+  void test('stops the process group of a running read when Orca stops the worker', async () => {
+    await run(
+      (folder) => `sleep 30 &\necho $! > "${folder}/pid"\nwait`,
+      async (worker, folder) => {
+        const file = join(folder, 'pid')
+        await until(() => existsSync(file) && readFileSync(file, 'utf8').endsWith('\n'))
+        const pid = Number(readFileSync(file, 'utf8'))
+        await worker.deactivate()
+        await until(() => {
+          try {
+            process.kill(pid, 0)
+            return false
+          } catch {
+            return true
+          }
+        })
       }
     )
   })

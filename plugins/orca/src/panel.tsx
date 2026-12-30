@@ -15,17 +15,61 @@ import {
   Row,
   set,
   Stack,
+  update,
   Table,
   Text,
+  type Atom,
   type PanelContext,
   type TableRow
 } from 'orca'
 import type { Cell, ReadError, Route, State, Status } from './protocol.ts'
+import { problemText, why } from './words.ts'
 
 const state = atom<State | null>(null)
 /** The message of a request to the worker that failed. */
 const lost = atom(false)
 const selected = atom<string | null>(null)
+
+const PAGE = 50
+/** Orca refuses a very large drawing, so past this number the first rows go away. */
+const MOST = 500
+const shownPools = atom(PAGE)
+const shownCells = atom(PAGE)
+const shownRejected = atom(PAGE)
+
+/** The rows up to `shown`. A list can become shorter after `shown` was set. */
+function onPage<T>(rows: readonly T[], shown: number): T[] {
+  const end = Math.min(shown, rows.length)
+  return rows.slice(Math.max(0, end - MOST), end)
+}
+
+function More({ what, total, shown }: { what: string; total: number; shown: Atom<number> }) {
+  const count = read(shown)
+  if (total <= PAGE) return null
+  return (
+    <Row gap="xs" wrap>
+      {count < total && (
+        <Button size="sm" variant="ghost" onPress={() => update(shown, (n) => n + PAGE)}>
+          Show 50 more {what}
+        </Button>
+      )}
+      {Math.min(count, total) > MOST && (
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={() => update(shown, (n) => Math.min(n, total) - PAGE)}
+        >
+          Show earlier {what}
+        </Button>
+      )}
+    </Row>
+  )
+}
+
+function select(key: string | null): void {
+  set(selected, key)
+  set(shownRejected, PAGE)
+}
 
 async function ask(name: 'status.get' | 'status.read'): Promise<void> {
   try {
@@ -45,7 +89,8 @@ const cellKey = (cell: Cell): string => `${cell.tier}/${cell.domain}`
 
 function poolRows(data: Status): TableRow[] {
   return data.pools.flatMap((pool) => {
-    const base = { pool: pool.pool, grade: pool.grade }
+    const grade = pool.expiring ? `${pool.grade} expiring` : pool.grade
+    const base = { pool: pool.pool, grade }
     if (pool.windows.length === 0) {
       const use = pool.unmetered ? 'unmetered' : '—'
       return [{ key: pool.pool, cells: { ...base, use, reset: '—' } }]
@@ -74,18 +119,6 @@ function cellRows(data: Status): TableRow[] {
       reason: cell.primary?.reason ?? 'Select to see why'
     }
   }))
-}
-
-/** The rejection reasons of the contract, in plain English. An unknown one shows as it is. */
-function why(reason: string): string {
-  const after = (prefix: string) => reason.slice(prefix.length)
-  if (reason === 'pool_RED') return 'The pool is RED.'
-  if (reason === 'pool_UNKNOWN') return 'The pool is UNKNOWN.'
-  if (reason === 'excluded_vendor') return 'The vendor is excluded.'
-  if (reason === 'overflow_not_permitted') return 'Paid extra use is not permitted.'
-  if (reason.startsWith('vetoed_by_')) return `Pool ${after('vetoed_by_')} blocks it.`
-  if (reason.startsWith('limited_by_')) return `Pool ${after('limited_by_')} limits it.`
-  return reason
 }
 
 function describe(route: Route): string {
@@ -134,11 +167,12 @@ function Details({ cell }: { cell: Cell }) {
         </Text>
       ) : (
         <List label="Rejected">
-          {cell.rejected.map((route) => (
+          {onPage(cell.rejected, read(shownRejected)).map((route) => (
             <ListItem title={route.model} description={`${route.route} · ${why(route.reason)}`} />
           ))}
         </List>
       )}
+      <More what="rejected routes" total={cell.rejected.length} shown={shownRejected} />
     </Stack>
   )
 }
@@ -172,8 +206,13 @@ function Failure({ error }: { error: ReadError }) {
 export default function Panel() {
   const current = read(state)
   const data = current?.data ?? null
-  const loading = current === null || current.loading
+  // A worker that did not answer ends the wait, so that the button works again.
+  const failed = read(lost)
+  const loading = !failed && (current?.loading ?? true)
   const chosen = data?.cells.find((cell) => cellKey(cell) === read(selected))
+  const pools = data ? poolRows(data) : []
+  const cells = data ? cellRows(data) : []
+  const visible = onPage(cells, read(shownCells))
 
   return (
     <Stack gap="md">
@@ -184,7 +223,7 @@ export default function Panel() {
           </Text>
         ) : current?.readAt ? (
           <Text muted size="sm">
-            {current.error ? 'Old data, read ' : 'Read '}
+            {failed || current.error ? 'Old data, read ' : 'Read '}
             <RelativeTime at={current.readAt} />
           </Text>
         ) : (
@@ -196,14 +235,14 @@ export default function Panel() {
           size="sm"
           variant="outline"
           icon="refresh"
-          disabled={current?.loading === true}
+          disabled={loading}
           onPress={() => ask('status.read')}
         >
           Read again
         </Button>
       </Row>
 
-      {read(lost) && (
+      {failed && (
         <Callout tone="warning" title="The plugin worker did not answer">
           <Text size="sm">Press "Read again".</Text>
         </Callout>
@@ -214,7 +253,7 @@ export default function Panel() {
           <Box direction="column" gap="xs">
             {data.problems.map((problem) => (
               <Text size="sm">
-                {problem.name}: {problem.reason}
+                {problem.name}: {problemText(problem.reason)}
               </Text>
             ))}
           </Box>
@@ -233,9 +272,10 @@ export default function Panel() {
                 { key: 'use', label: 'Use' },
                 { key: 'reset', label: 'Reset' }
               ]}
-              rows={poolRows(data)}
+              rows={onPage(pools, read(shownPools))}
               emptyText="No pools."
             />
+            <More what="pool rows" total={pools.length} shown={shownPools} />
           </Stack>
           <Stack gap="xs">
             <Heading level={2}>Tasks</Heading>
@@ -247,12 +287,13 @@ export default function Panel() {
                 { key: 'effort', label: 'Effort' },
                 { key: 'reason', label: 'Reason' }
               ]}
-              rows={cellRows(data)}
+              rows={visible}
               selectionMode="single"
-              selected={chosen ? [cellKey(chosen)] : []}
-              onSelectionChange={({ keys }) => set(selected, keys[0] ?? null)}
+              selected={visible.some((row) => row.key === read(selected)) ? [read(selected)!] : []}
+              onSelectionChange={({ keys }) => select(keys[0] ?? null)}
               emptyText="No tasks."
             />
+            <More what="tasks" total={cells.length} shown={shownCells} />
           </Stack>
           {chosen ? (
             <Details cell={chosen} />

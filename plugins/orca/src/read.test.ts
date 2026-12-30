@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, test } from 'orca/testing'
@@ -93,4 +93,71 @@ shellTest('says when a command is not found or cannot run', async () => {
   chmodSync(file, 0o644)
   assert.equal(errorOf(await readStatus(file))?.kind, 'not_runnable')
   assert.equal(errorOf(await readStatus('bad\0name'))?.kind, 'not_runnable')
+})
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** A command with a child that writes a marker after a second, unless something stops it. */
+function withChild(end: string): { command: string; pid: () => number; marker: string } {
+  const command = fake(
+    `here=$(dirname "$0")\n(sleep 1; echo done > "$here/marker") &\necho $! > "$here/pid"\n${end}`
+  )
+  const folder = folders[folders.length - 1]
+  return {
+    command,
+    pid: () => Number(readFileSync(join(folder, 'pid'), 'utf8')),
+    marker: join(folder, 'marker')
+  }
+}
+
+async function assertStopped(child: ReturnType<typeof withChild>): Promise<void> {
+  assert.equal(alive(child.pid()), false)
+  await pause(1200)
+  assert.equal(existsSync(child.marker), false)
+}
+
+shellTest('stops the child of a command that takes too long', async () => {
+  const child = withChild('wait')
+  const result = await readStatus(child.command, { timeoutMs: 400 })
+  assert.equal(errorOf(result)?.kind, 'timeout')
+  await assertStopped(child)
+})
+
+shellTest('stops the child of a command when the read is stopped', async () => {
+  const child = withChild('wait')
+  const stop = new AbortController()
+  setTimeout(() => stop.abort(), 400)
+  const result = await readStatus(child.command, { signal: stop.signal })
+  assert.equal(errorOf(result)?.kind, 'failed')
+  await assertStopped(child)
+})
+
+shellTest('stops what a command leaves behind, and takes its answer at once', async () => {
+  const child = withChild(print(output))
+  const result = await readStatus(child.command, { timeoutMs: 5000 })
+  assert.ok('data' in result)
+  await assertStopped(child)
+})
+
+shellTest('does not start a command for a read that is already stopped', async () => {
+  const child = withChild('wait')
+  const stop = new AbortController()
+  stop.abort()
+  await readStatus(child.command, { signal: stop.signal })
+  await pause(200)
+  assert.throws(() => child.pid())
+})
+
+shellTest('stops a command that writes too much', async () => {
+  const result = await readStatus(fake('head -c 1100000 /dev/zero\nsleep 5'))
+  assert.match(errorOf(result)?.message ?? '', /too much data/)
 })

@@ -10,9 +10,10 @@ The plugin runs `modelier status --json`. It has no selection rule or quota rule
 
 ## Setup
 
-1. In a copy of this repository, run `pip install .`.
-2. Add this folder in Orca and approve it.
-3. Orca can have a shorter `PATH` than your terminal. If the panel cannot find modelier, run `command -v modelier` (Windows: `where modelier`). Put the result in the plugin setting **modelier command**.
+1. In a copy of this repository, run `pip install .`. The version must have the `status` and `mcp` commands.
+2. modelier finds your policy in `~/.config/modelier/config.json`, the file that the Claude Code hook also uses. The panel and the MCP server need it.
+3. Add this folder in Orca and approve it.
+4. Orca can have a shorter `PATH` than your terminal. If the panel cannot find modelier, run `command -v modelier` (Windows: `where modelier`). Put the result in the plugin setting **modelier command**.
 
 The setting does not change the MCP server. That server runs `modelier mcp`, so `modelier` must be in the `PATH` that agents get.
 
