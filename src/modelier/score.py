@@ -142,7 +142,8 @@ def score(models, scan, refresh, warn):
             errors.append(str(error))
             continue
         tables[key] = data["rows"]
-        names[key] = data.get("names", ())
+        # Only OpenRouter checks this field. A different cache can have any value there.
+        names[key] = data["names"] if module is openrouter else ()
         sources[key] = dict(module.SOURCE, fetched_at=data["fetched_at"])
     if not sources:
         raise ScoreError(", ".join(errors))

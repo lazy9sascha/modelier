@@ -168,6 +168,16 @@ class OpenRouter(unittest.TestCase):
             self.assertEqual(json.loads(self.cache.read_text()), old)
         self.assertEqual(self.values(old["rows"]), [("pear", 80, 1), ("plum", 40, 2)])
 
+    def test_invalid_count_keeps_the_cache(self):
+        old = self.read(answer(item("fruit/pear", code=80), item("fruit/plum", code=40)))
+        for total in (None, True, int("9" * 311), 1.0):
+            with self.subTest(total=str(total)[:20]):
+                self.warn.reset_mock()
+                self.assertEqual(self.read(answer(item("fruit/plum", code=40), total_count=total)), old)
+                self.assertIn("cannot refresh OpenRouter, using cached data aged", self.warn.call_args.args[0])
+                self.assertEqual(json.loads(self.cache.read_text()), old)
+        self.assertEqual(self.values(old["rows"]), [("pear", 80, 1), ("plum", 40, 2)])
+
     def test_pages(self):
         for fields in ({}, dict(total_count=1), dict(links={"next": None}), dict(links={}),
                        dict(total_count=1, links={"next": None})):

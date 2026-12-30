@@ -336,6 +336,30 @@ class Network(unittest.TestCase):
             self.assertEqual(arena.snapshot(True, self.warn), old)
             self.assertIn("cannot refresh Arena, using cached data aged", self.warn.call_args.args[0])
 
+    def test_names_of_a_different_source_have_no_effect(self):
+        common = dict(source="epoch", name="Crown 2.1", effort=None, rank=1, cost_usd=None, published=None)
+        rows = {"arena": [arena._score(item("Crown 2.1", category="overall"), m) for m in arena._METRICS],
+                "epoch": [dict(common, metric="capabilities_index", category="overall", value=80,
+                               low=75, high=85),
+                          dict(common, metric="cursorbench", category="code", value=0.5,
+                               low=None, high=None)]}
+        models = self.root / "models"
+        models.write_text(json.dumps(dict(schema=1, models=[dict(ENTRY, model="fruit/crown-2-1")])))
+        self.cache.parent.mkdir()
+        self.open.side_effect = TimeoutError()
+        for source in rows:
+            for names in (None, ["crown-2-1-0101"]):
+                for key, saved in rows.items():
+                    data = dict(fetched_at=arena._utc(datetime.now(timezone.utc)), rows=saved)
+                    if key == source:
+                        data["names"] = names
+                    self.cache.with_name(key + ".json").write_text(json.dumps(data))
+                with self.subTest(source, names=names):
+                    entry, = score.score(models, None, False, self.warn)["models"]
+                    self.assertEqual([entry["matches"][key] for key in rows],
+                                     [dict(status="rated", candidates=[])] * 2)
+                    self.assertEqual(len(entry["scores"]), 5)
+
     def test_home_cache(self):
         with patch.dict(os.environ, XDG_CACHE_HOME="", HOME=str(self.root)), \
                 patch.object(arena, "_page", return_value=page(item(category="overall"))):

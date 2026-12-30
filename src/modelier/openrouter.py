@@ -64,8 +64,10 @@ def _fetch():
     data = arena.parse_json(arena.download(SOURCE["url"], _LIMIT))
     if not isinstance(data, dict) or not isinstance(data.get("data"), list):
         raise ValueError
-    items, total, links = data["data"], data.get("total_count"), data.get("links")
-    if (total is not None and total != len(items)
+    items, links = data["data"], data.get("links")
+    total = data.get("total_count")
+    # A huge number decodes to None, and True is equal to 1. Only an absent key has no count.
+    if ("total_count" in data and (type(total) is not int or total != len(items))
             or isinstance(links, dict) and links.get("next") is not None):
         raise ValueError
     rows = _rows(items)
