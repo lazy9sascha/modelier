@@ -42,10 +42,12 @@ Each source is an official API or dataset. This information is from 2026-12-29.
 |---|---|---|
 | Arena dataset `lmarena-ai/leaderboard-dataset` | Ratings from real use. Separate `code` and `work` categories, with the effort of many models | No key, CC BY 4.0 |
 | OpenRouter `GET /api/v1/models` | Artificial Analysis indexes: coding agent, intelligence, strategy and operations | No key, credit to Artificial Analysis |
-| Epoch AI `benchmark_data.zip` | Epoch Capabilities Index, with a confidence range | No key, CC BY |
+| Epoch AI `benchmark_data.zip` | Epoch Capabilities Index, with a confidence range. It also has CursorBench, with a score and a cost for each effort | No key, CC BY |
+| Terminal-Bench 4.1 | Success rate for each pair of an agent and a model, with the effort and the cost | So far, only the web page is known. Find an official file and its terms first |
+| Vals AI | Vals Index and other indexes for professional work | So far, only the web page is known. Read the terms first |
 | Artificial Analysis `GET /api/v2/language/agents/coding` | One row for each agent, model and effort | Key. The list of the free tier does not include it |
 
-- Arena is the default. The other sources are a second opinion. `plan` shows the sources side by side and never makes an average of them.
+- Arena is the default. Epoch AI comes next. The other sources are a second opinion. CursorBench is only for a comparison of efforts, because Cursor makes this test and runs it in its own agent. `plan` shows the sources side by side and never makes an average of them.
 - If two sources disagree much about a model, `plan` marks it for a decision by the user.
 - `plan` shows the source, the date, the effort and the necessary credit.
 - The package and the repository contain no score data. Each user gets the scores on their machine. Read all terms again before the release.
@@ -64,6 +66,20 @@ Each source is an official API or dataset. This information is from 2026-12-29.
 - No source measures how well a model leads other agents. The leader scores are only indirect evidence.
 - Two leaders in the order must not use the same quota. If they do, one limit stops the two of them.
 - Quota has the same importance as score. A leader with a good score and little quota is not the first choice.
+
+### Vendors and quota in a plan
+
+A vendor is the company that made the model. A pool is one quota. The two are different: one vendor can have models in more than one pool.
+
+- The reviewer never has the same vendor as the author. The agent or the pool makes no difference. Claude in a different agent is still the same vendor.
+- For each author in the plan, a reviewer from a different vendor must be available. If there is none, `plan` shows an error for that author.
+- A high-risk change needs two reviewers from two vendors. The vendor of the author is not one of them.
+- The leaders in the order use different pools. When possible, they also have different vendors.
+- When possible, each tier has models from two or more vendors. If one vendor has a failure, the work continues.
+- One pool is one budget. If a model has more than one role, such as leader, worker and reviewer, `plan` counts the sum against its pool.
+- `plan` shows the pools that many roles use. The user can then move a role to a different pool.
+- `route` calculates the remaining quota again at each call. `plan` never writes a quota reading into the policy.
+- `route` has `--exclude-vendor` for the reviewer. A later version also accepts the route of the author and excludes its vendor automatically.
 
 ### Conditions for order rules
 
