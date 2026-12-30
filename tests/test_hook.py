@@ -301,7 +301,9 @@ class HookCase(unittest.TestCase):
             self.assertIsNone(self.event(GOOD.replace("--effort", "--timeout-ms 5000" + op + "out --effort")))
 
     def test_escapes_in_backquotes(self):
-        for command in ("`" + GOOD.replace("tool", r"\$TOOL", 1) + "`", r"`echo \`" + BAD + r"\``"):
+        for command in ("`" + GOOD.replace("tool", r"\$TOOL", 1) + "`", r"`echo \`" + BAD + r"\``",
+                        "`" + GOOD + r" --spec $(echo \$x)`", "`" + BAD + r" --spec $(echo \$x)`",
+                        "`" + BAD + r" --spec '\$x'`"):
             with self.subTest(command=command):
                 self.check(command, "cannot read shell command")
 

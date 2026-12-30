@@ -19,6 +19,8 @@ class _Word(NamedTuple):
 
 
 _REDIRECT = re.compile(r"(?=&>|[0-9]*[<>])[0-9]*(&>>?|<<<|<<-?|<>|<&|>>|>[&|]|[<>])")
+_BACKQUOTES = re.compile(r"((?:[^`\\]|\\.)*)`", re.S)
+_ESCAPE = re.compile(r"""\\[\\"'$`]""")
 
 
 class _Reader:
@@ -90,6 +92,14 @@ class _Reader:
                 return
         raise ValueError
 
+    def _backquotes(self):
+        """The shell removes escapes before it reads the inside, so do not guess with them."""
+        inside = _BACKQUOTES.match(self.text, self.pos)
+        if not inside or _ESCAPE.search(inside.group(1)):
+            raise ValueError
+        self.pos = inside.end()
+        self.starts += _Reader(inside.group(1)).read()
+
     def _word(self, end, delimiter=False):
         text, start = self.text, self.pos
         parts, quote = [], ""
@@ -115,8 +125,6 @@ class _Reader:
                     raise ValueError
                 nxt = text[self.pos]
                 self.pos += 1
-                if end == "`" and nxt in "\"'$`":
-                    raise ValueError
                 if nxt != "\n":
                     quoted = True
                     if quote and nxt not in '\\"$`':
@@ -130,7 +138,7 @@ class _Reader:
                 if c == "$" and text.startswith("{", self.pos):
                     parameters += 1
                 if c == "`":
-                    self.read("`")
+                    self._backquotes()
                 elif text.startswith("(", self.pos):
                     self.pos += 1
                     self.read(")", text.startswith("(", self.pos))
