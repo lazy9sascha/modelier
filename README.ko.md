@@ -24,7 +24,7 @@
 
 - Python 3.9 이상.
 - 다른 패키지는 필요 없어요. Modelier는 Python 표준 라이브러리만 사용해요.
-- Orca는 선택 사항이에요. JSON 사용량 파일로도 쓸 수 있어요.
+- `scan`에는 Orca가 필요해요. `route`는 Orca 없이 JSON 사용량 파일로도 쓸 수 있어요.
 
 ## 설치
 
@@ -63,6 +63,16 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 `--now`는 시계를 고정하므로, 이 예시는 항상 같은 출력을 내요.
 
 직접 정책을 작성하려면 [구독 하나](examples/one-subscription.json), [구독 두 개](examples/two-subscriptions.json), [구독 여러 개](examples/many-subscriptions.json)에서 시작하세요. 각 필드의 설명은 [정책 페이지](docs/POLICY.md)에 있어요. 오류가 나오거나 배정이 없으면 [문제 해결 페이지](docs/TROUBLESHOOTING.md)를 읽어 보세요.
+
+## 설치된 에이전트 살펴보기
+
+`modelier scan`을 실행하면 Orca에 설치된 에이전트마다 모델이 몇 개인지 보여줘요. 에이전트 ID를 지정하면 모델 이름과 고를 수 있는 effort까지 나와요. 아래는 가상의 에이전트를 살펴보고 결과를 JSON으로 저장하는 예시예요.
+
+```sh
+modelier scan --agent orchard-cli --out scan.json
+```
+
+목록에 있다고 해서 무료이거나 써도 되는 모델은 아니에요. 쓰기 전에 제공 업체의 약관과 가격을 확인하세요.
 
 ## Orca 없이 직접 만든 프로그램 쓰기
 
@@ -118,7 +128,7 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
 | `--now <time>` | 테스트용 시계예요. 출처가 파일이나 표준 입력일 때만 쓸 수 있어요. |
 | `--json` | JSON 객체 하나를 출력해요. 이 옵션이 없으면 사람이 읽는 텍스트로 출력해요. |
 
-## 종료 코드
+## route 종료 코드
 
 | 코드 | 의미 |
 |---|---|
@@ -136,7 +146,7 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
 
 ## 상태와 로드맵
 
-현재 버전에는 `route` 명령 하나만 있어요. 이후 버전에서 `scan`과 `plan`을, 그다음에 `handoff`와 `failover`를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
+현재 버전에는 `route`와 `scan` 명령이 있어요. 이후 버전에서 `plan`을, 그다음에 `handoff`와 `failover`를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
 
 ## 라이선스
 
