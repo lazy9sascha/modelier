@@ -74,6 +74,17 @@ modelier scan --agent orchard-cli --out scan.json
 
 목록에 있다고 해서 무료이거나 써도 되는 모델은 아니에요. 쓰기 전에 제공 업체의 약관과 가격을 확인하세요.
 
+## Arena 점수 찾아보기
+
+[가상의 모델 파일](examples/models.json)을 `models.json`으로 복사하고, 써도 된다고 정한 에이전트와 모델 조합만 적으세요. Orca가 있으면 먼저 스캔 결과를 저장하세요.
+
+```sh
+modelier scan --out scan.json
+modelier score --models models.json --scan scan.json --out scores.json
+```
+
+공개된 Arena 점수를 내려받아 이름을 내 컴퓨터에서 맞춰요. 점수는 effort마다 따로 보여줘요. ID가 같아도 실제로는 버전이 다를 수 있어서 `--scan`을 함께 쓰는 게 좋아요. 표시 이름의 버전이 다르면 `ambiguous`로 표시하고 점수를 붙이지 않아요. 버전을 직접 확인한 뒤에 `names.arena`에 이름을 적으세요. Orca가 없으면 스캔 단계와 `--scan`을 빼면 되고, 이때는 버전을 확인하지 않아요. 받은 점수는 24시간 동안 다시 써요. 그 전에 새로 받으려면 `--refresh`를 쓰세요.
+
 ## Orca 없이 직접 만든 프로그램 쓰기
 
 이 예시를 `usage.py`로 저장하세요. 가상의 서비스 URL을 바꾸고, 응답 필드는 서비스에 맞게 고치세요. 환경에 `BISTRO_KEY`를 설정하세요. 그 값은 정책과 명령줄에 넣지 마세요.
@@ -146,7 +157,7 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
 
 ## 상태와 로드맵
 
-현재 버전에는 `route`와 `scan` 명령이 있어요. 이후 버전에서 `plan`을, 그다음에 `handoff`와 `failover`를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
+현재 버전에는 `route`, `scan`, `score` 명령이 있어요. 이후 버전에서 `plan`을, 그다음에 `handoff`와 `failover`를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
 
 ## 라이선스
 
