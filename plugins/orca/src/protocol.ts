@@ -1,0 +1,57 @@
+// The panel <-> worker contract, and the parts of `modelier status --json` that both read.
+
+export type Route = {
+  route: string
+  agent: string
+  model: string
+  effort: string | null
+  grade: string
+  reason: string
+}
+
+export type Rejected = { route: string; agent: string; model: string; reason: string }
+
+export type Cell = {
+  tier: string
+  domain: string
+  warnings: string[]
+  primary: Route | null
+  alternatives: Route[]
+  rejected: Rejected[]
+}
+
+export type Window = { window: string; usedPct: number | null; resetsAt: number | null }
+
+export type Pool = { pool: string; grade: string; unmetered: boolean; windows: Window[] }
+
+export type Problem = { name: string; reason: string }
+
+export type Status = { pools: Pool[]; cells: Cell[]; problems: Problem[] }
+
+/** `kind` selects the advice in the panel. `message` is fixed text: it never copies output. */
+export type ReadError = {
+  kind: 'not_found' | 'not_runnable' | 'timeout' | 'failed' | 'bad_data'
+  message: string
+}
+
+export type State = {
+  /** The last good data, kept when a later read fails. */
+  data: Status | null
+  /** When `data` was read, in milliseconds. */
+  readAt: number | null
+  error: ReadError | null
+  loading: boolean
+}
+
+declare module 'orca' {
+  interface PluginRequests {
+    /** The state now. It does not wait for a read. */
+    'status.get': { output: State }
+    /** Starts a read, if none runs, and answers the state now. */
+    'status.read': { output: State }
+  }
+  interface PluginPanelEvents {
+    /** A read ended. The panel then asks for the state, which can be larger than a post. */
+    'status.changed': Record<string, never>
+  }
+}

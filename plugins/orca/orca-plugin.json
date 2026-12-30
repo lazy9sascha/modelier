@@ -1,0 +1,70 @@
+{
+  "manifestVersion": 2,
+  "id": "modelier",
+  "name": "modelier",
+  "version": "0.1.0",
+  "description": "Shows your quota and the model that modelier selects for each task. Gives agents the modelier MCP server.",
+  "license": "MIT",
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "modelier",
+        "title": "modelier",
+        "icon": "gauge",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "read",
+        "title": "modelier: Read quota again"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "cell",
+        "text": "modelier",
+        "icon": "gauge",
+        "tooltip": "modelier: the model for standard/coding. Press to read again.",
+        "command": "read"
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "modelier",
+        "command": "modelier",
+        "args": ["mcp"]
+      }
+    ],
+    "settings": [
+      {
+        "key": "command",
+        "title": "modelier command",
+        "description": "The name or full path of modelier, for the panel and the status bar. The MCP server always runs \"modelier\".",
+        "type": "string",
+        "default": "modelier",
+        "placeholder": "modelier"
+      },
+      {
+        "key": "refreshMinutes",
+        "title": "Minutes between reads",
+        "type": "integer",
+        "default": 10,
+        "minimum": 5,
+        "maximum": 1440
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
