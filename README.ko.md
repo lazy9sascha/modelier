@@ -94,6 +94,29 @@ modelier score --models models.json --scan scan.json --out scores.json
 
 Orca가 없으면 스캔 단계와 `--scan`을 빼세요. 받은 점수는 24시간 동안 다시 써요. 그 전에 새로 받으려면 `--refresh`를 쓰세요. 내려받기에 실패하면 경고를 보여주고, 전에 받아 둔 점수가 있으면 그걸 써요.
 
+## 모델을 3단계로 나누기
+
+`modelier plan`은 허용한 모델을 세 단계로 나누고, `route`가 쓸 정책 파일을 만들어요.
+
+| 단계 | 맡는 일 |
+|---|---|
+| 리더 | 계획, 위험한 코드, 검토 |
+| 중간 | 일반 코드 |
+| 하위 | 작은 수정, 분류, 짧은 글 |
+
+먼저 `models.json`의 모델마다 `vendor`(만든 회사)와 `pool`(함께 쓰는 사용량)을 적고 실행하세요.
+
+```sh
+modelier plan --models models.json --scores scores.json
+modelier plan --models models.json --scores scores.json --out policy.json
+```
+
+첫 번째 명령은 결과만 보여줘요. 읽어 보고 괜찮으면 `--out`에 새 이름을 적어 저장하세요. 이미 있는 파일은 절대 덮어쓰지 않아요. 네트워크를 쓰거나 남은 사용량을 읽지도 않아요.
+
+점수는 단계를 추천만 해요. 직접 정하려면 모델에 `"tier": "leader"`, `"middle"`, `"lower"` 중 하나를 적으세요. `effort`도 직접 적을 수 있어요. 리더는 하나 이상 있어야 하니, 점수로 뽑힌 리더가 없으면 한 모델을 `leader`로 정하세요. `--scan scan.json`을 함께 쓰면 에이전트 목록에 있는 effort만 골라요.
+
+`xhigh`와 `max`는 훨씬 비싸서 자동으로 고르지 않아요. 점수가 그 effort에서 나왔으면 그렇게 표시하고, 스캔 목록에 `high`가 있으면 `high`를 쓰고 없으면 비워 둬요. 자세한 규칙은 [계약 문서](docs/CONTRACT.md#plan)에 있어요.
+
 ## Orca 없이 직접 만든 프로그램 쓰기
 
 이 예시를 `usage.py`로 저장하세요. 가상의 서비스 URL을 바꾸고, 응답 필드는 서비스에 맞게 고치세요. 환경에 `BISTRO_KEY`를 설정하세요. 그 값은 정책과 명령줄에 넣지 마세요.
@@ -166,7 +189,7 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
 
 ## 상태와 로드맵
 
-현재 버전에는 `route`, `scan`, `score` 명령이 있어요. 이후 버전에서 `plan`을, 그다음에 `handoff`와 `failover`를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
+현재 버전에는 `route`, `scan`, `score`, `plan` 명령이 있어요. 이후 버전에서 `handoff`와 `failover`를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
 
 ## 라이선스
 
