@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from modelier import arena, score
+from modelier import arena, epoch, openrouter, score
 from modelier.policy import PolicyError
 
 EXAMPLE = Path(__file__).parents[1] / "examples" / "models.json"
@@ -34,7 +34,8 @@ class Names(unittest.TestCase):
         first, second = score.load_models(EXAMPLE)
         self.assertEqual(first, dict(ENTRY, vendor="orchard", pool="orchard", tier="leader", effort="high"))
         self.assertEqual((second["vendor"], second["pool"]), ("press", "press"))
-        self.assertEqual(second["names"], {"arena": "Sprout-20300101", "epoch": "Sprout 0101"})
+        self.assertEqual(second["names"], {"arena": "Sprout-20300101", "epoch": "Sprout 0101",
+                                           "openrouter": "sprout-0101"})
         settings = score.read_models(EXAMPLE)["settings"]
         self.assertEqual(settings["pools"], {"orchard": {}, "press": {"never_expiring": True}})
 
@@ -136,6 +137,61 @@ class Names(unittest.TestCase):
         result = score._entry(dict(ENTRY, names={"epoch": "Crown 2.1"}), tables, "Crown 3")
         self.assertEqual(result["scores"], tables["epoch"])
         self.assertEqual(result["matches"]["arena"]["candidates"], ["Crown 2.1-0101"])
+
+
+def index_row(metric="coding_agent_index", category="code", value=60, rank=2, name="crown-2.1"):
+    return dict(source="openrouter", name=name, effort=None, metric=metric, category=category,
+                value=value, low=None, high=None, rank=rank, published=None, cost_usd=None)
+
+
+class Indexes(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "scores"
+
+    def result(self, *rows, names=None):
+        entry = dict(ENTRY, names=names) if names else ENTRY
+        sources = {key: dict(module.SOURCE, fetched_at="2030-01-01T00:00:00Z")
+                   for key, module in (("epoch", epoch), ("openrouter", openrouter))}
+        return dict(schema=1, kind="scores", scored_at="2030-01-01T00:00:00Z", sources=sources,
+                    versions_checked=False, models=[score._entry(entry, {"openrouter": list(rows)}, None)])
+
+    def test_matching(self):
+        result = self.result(index_row())["models"][0]
+        self.assertEqual((result["status"], result["matches"]["openrouter"]["status"]), ("rated", "rated"))
+        self.assertEqual(list(result["matches"]), ["arena", "epoch", "openrouter"])
+        named = self.result(index_row(name="pear"), names={"openrouter": "pear"})["models"][0]
+        self.assertEqual(named["matches"]["openrouter"]["status"], "rated")
+        dated = self.result(index_row(name="crown-2.1-0101"))["models"][0]
+        self.assertEqual((dated["status"], dated["matches"]["openrouter"]["candidates"], dated["scores"]),
+                         ("ambiguous", ["crown-2.1-0101"], []))
+
+    def test_text(self):
+        rows = (index_row(value=0, rank=3), index_row("intelligence_index", "overall", 55, 1))
+        lines = list(score.lines(self.result(*rows)))
+        self.assertEqual(lines[1], "  Artificial Analysis: coding agent 0.00 (rank 3), "
+                                   "intelligence 55.00 (rank 1), strategy and operations -")
+        self.assertIn("Artificial Analysis (https://artificialanalysis.ai) through OpenRouter "
+                      "https://openrouter.ai/api/v1/models 2030-01-01T00:00:00Z "
+                      "Artificial Analysis terms, credit required", lines)
+        self.assertIn("  Artificial Analysis: coding agent -, intelligence -, strategy and operations -",
+                      list(score.lines(self.result())))
+
+    def test_saved_file(self):
+        data = self.result(index_row(), index_row("strategy_and_ops_index", "work"))
+        self.path.write_text(json.dumps(data))
+        self.assertEqual(score.load_scores(self.path), data)
+        for change in (dict(value=101), dict(effort="high"), dict(category="work"), dict(source="other")):
+            bad = self.result(index_row())
+            bad["models"][0]["scores"][0].update(change)
+            self.path.write_text(json.dumps(bad))
+            with self.subTest(change), self.assertRaises(arena.ScoreError):
+                score.load_scores(self.path)
+        del data["sources"]["openrouter"]
+        self.path.write_text(json.dumps(data))
+        with self.assertRaises(arena.ScoreError):
+            score.load_scores(self.path)
 
 
 class Network(unittest.TestCase):

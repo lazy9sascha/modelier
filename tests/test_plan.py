@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from modelier import arena, epoch, plan
+from modelier import arena, epoch, openrouter, plan
 from modelier.policy import DOMAINS, TIERS, PolicyError, parse_policy
 from modelier.route import select_route
 
@@ -36,13 +36,18 @@ def index(rank):
                 category="overall", value=80, low=75, high=85, rank=rank, published=None, cost_usd=None)
 
 
+def coding(rank, value=60):
+    return dict(source="openrouter", name="Crown", effort=None, metric="coding_agent_index",
+                category="code", value=value, low=None, high=None, rank=rank, published=None, cost_usd=None)
+
+
 def model(name, vendor=None, pool=None, **fields):
     return dict(agent="orchard-cli", model=name, vendor=vendor or name, pool=pool or name, **fields)
 
 
 def scored(entry, rows, ambiguous=False):
     matches = {}
-    for source in ("arena", "epoch"):
+    for source in ("arena", "epoch", "openrouter"):
         rated = any(r["source"] == source for r in rows)
         names = ["Crown-0101"] if ambiguous and source == "arena" else []
         matches[source] = {"status": "rated" if rated else "ambiguous" if names else "unrated",
@@ -53,7 +58,8 @@ def scored(entry, rows, ambiguous=False):
 
 
 def scores_file(models, checked=True):
-    sources = {"arena": dict(arena.SOURCE, fetched_at=TIME), "epoch": dict(epoch.SOURCE, fetched_at=TIME)}
+    sources = {key: dict(module.SOURCE, fetched_at=TIME)
+               for key, module in (("arena", arena), ("epoch", epoch), ("openrouter", openrouter))}
     return dict(schema=1, kind="scores", scored_at=TIME, sources=sources, versions_checked=checked,
                 models=models)
 
@@ -109,10 +115,13 @@ def about(result, name):
 class TierTests(PlanCase):
     def test_rank_and_value_limits(self):
         result = self.plan((model("ten"), pair(10, 10)), (model("code11"), pair(11, 10)),
-                           (model("work11"), pair(10, 11)), (model("at"), code(1100)),
-                           (model("below"), code(1099.99)))
+                           (model("work11"), pair(10, 11)), (model("at"), code(1200)),
+                           (model("below"), code(1199.99)))
         self.assertEqual(tiers(result), {"leader": ["ten"], "middle": ["code11", "work11", "at"],
                                          "lower": ["below"]})
+        models = by_name(result)
+        self.assertEqual(models["at"]["reason"], "code value 1200 or more")
+        self.assertEqual(models["below"]["reason"], "no effort has a code value of 1200 or more")
 
     def test_efforts_do_not_mix(self):
         rows = [row("code", 1, 1200, "low"), row("work", 40, 1200, "low"),
@@ -129,7 +138,7 @@ class TierTests(PlanCase):
         result = self.plan(
             (model("none"), []), (model("lead"), pair(1, 1)), (model("small"), code(900)),
             (model("work"), [row("work", 1)]), (model("big"), code(1000)), (model("tie"), code(1000)),
-            (model("strong"), code(1300)), (model("good"), code(1100)), (model("missing"), None))
+            (model("strong"), code(1300)), (model("good"), code(1200)), (model("missing"), None))
         self.assertEqual(tiers(result), {"leader": ["lead"], "middle": ["strong", "good"],
                                          "lower": ["big", "tie", "small", "none", "work", "missing"]})
         models = by_name(result)
@@ -163,7 +172,7 @@ class TierTests(PlanCase):
 
     def test_one_pool_for_two_leaders(self):
         result = self.plan((model("worse", pool="one"), pair(1, 9)), (model("better", pool="one"), pair(2, 2)),
-                           (model("mid"), code(1150)))
+                           (model("mid"), code(1200)))
         self.assertEqual(tiers(result), {"leader": ["better"], "middle": ["worse", "mid"], "lower": []})
         worse = by_name(result)["worse"]
         self.assertEqual((worse["suggested"], worse["decided_by"]), ("middle", "score"))
@@ -204,8 +213,8 @@ class TierTests(PlanCase):
 
 class EffortTests(PlanCase):
     def test_lowest_effort_for_each_type_of_work(self):
-        rows = (code(1100, effort="low") + pair(3, 3, effort="high") + pair(1, 1, effort="max")
-                + code(1099.99, effort="minimal"))
+        rows = (code(1200, effort="low") + pair(3, 3, effort="high") + pair(1, 1, effort="max")
+                + code(1199.99, effort="minimal"))
         result = self.plan((model("lead"), rows))
         lead = by_name(result)["lead"]
         self.assertEqual((lead["effort"], lead["other_effort"]), ("high", "low"))
@@ -306,9 +315,9 @@ class TiedRowTests(PlanCase):
         return by_name(first)["crown"]
 
     def test_equal_ranks_keep_the_higher_value(self):
-        older, newer = code(1099, rank=20, effort="low")[0], code(1100, rank=20, effort="low")[0]
+        older, newer = code(1199, rank=20, effort="low")[0], code(1200, rank=20, effort="low")[0]
         crown = self.both_orders([older, dict(newer, published="2030-01-02")])
-        self.assertEqual((crown["tier"], crown["effort"], crown["arena"]["code"]), ("middle", "low", 1100))
+        self.assertEqual((crown["tier"], crown["effort"], crown["arena"]["code"]), ("middle", "low", 1200))
 
     def test_best_rank_and_best_value_of_different_rows(self):
         rows = code(1000, rank=5) + code(1200, rank=30) + [row("work", 40), row("work", 5)]
@@ -404,7 +413,7 @@ class PolicyTests(PlanCase):
     def test_reviewer_never_has_the_vendor_of_the_author(self):
         result = self.plan(
             (model("l1", "Orchard"), pair(1, 1)), (model("l2", "press"), pair(2, 2)),
-            (model("m1", "orchard"), code(1200)), (model("m2", "cellar"), code(1190)),
+            (model("m1", "orchard"), code(1200)), (model("m2", "cellar"), code(1290)),
             (model("s1", "PRESS"), code(900)))
         policy = parse_policy(result["policy"])
         readings = [{"pool": name, "window": "weekly", "used_pct": 10, "window_minutes": 10080,
@@ -425,7 +434,7 @@ class PolicyTests(PlanCase):
 class WarningTests(PlanCase):
     def test_reviewers(self):
         result = self.plan((model("l1", "a"), pair(1, 1)), (model("l2", "b"), pair(2, 2)),
-                           (model("by-c", "c"), code(1200)), (model("by-a", "A"), code(1150)))
+                           (model("by-c", "c"), code(1200)), (model("by-a", "A"), code(1250)))
         models = by_name(result)
         self.assertEqual(models["by-c"]["reviewers"], ["orchard-cli/l1", "orchard-cli/l2"])
         self.assertEqual(models["by-a"]["reviewers"], ["orchard-cli/l2"])
@@ -438,7 +447,7 @@ class WarningTests(PlanCase):
 
     def test_shared_pools_and_one_vendor(self):
         result = self.plan((model("lead", "a", "one"), pair(1, 1)), (model("m1", "b", "one"), code(1200)),
-                           (model("m2", "B", "two"), code(1150)), (model("s1", "c"), code(900)))
+                           (model("m2", "B", "two"), code(1250)), (model("s1", "c"), code(900)))
         self.assertEqual(result["pools"]["one"], {"shared": True, "models": [
             {"route": "orchard-cli/lead", "tier": "leader"}, {"route": "orchard-cli/m1", "tier": "middle"}]})
         self.assertFalse(result["pools"]["two"]["shared"])
@@ -456,6 +465,29 @@ class WarningTests(PlanCase):
             "orchard-cli/top: is not a leader, but its Epoch rank is 10"])
         self.assertEqual(tiers(result)["leader"], ["user", "far", "near"])
         self.assertEqual(by_name(result)["far"]["epoch"], {"value": 80, "rank": 21})
+
+    def test_coding_agent_index_never_changes_a_tier(self):
+        result = self.plan(
+            (model("far"), pair(1, 1) + [coding(21)]), (model("near"), pair(2, 2) + [coding(20)]),
+            (model("user", tier="leader"), [coding(50)]), (model("top"), code(1200) + [coding(10)]),
+            (model("next"), code(1200) + [coding(11)]))
+        self.assertEqual(result["warnings"][-2:], [
+            "orchard-cli/far: is a leader from Arena, but its coding agent rank is 21",
+            "orchard-cli/top: is not a leader, but its coding agent rank is 10"])
+        self.assertNotIn("Epoch", str(result["warnings"]))
+        self.assertEqual(tiers(result), {"leader": ["user", "far", "near"], "middle": ["top", "next"],
+                                         "lower": []})
+
+    def test_coding_agent_field_and_text(self):
+        result = self.plan((model("lead"), pair(1, 1) + [index(3), coding(4, 0), coding(9, 0)]),
+                           (model("bare"), code(1200)))
+        models = by_name(result)
+        self.assertEqual(models["lead"]["coding_agent"], {"value": 0, "rank": 4})
+        self.assertIsNone(models["bare"]["coding_agent"])
+        text = list(plan.lines(result))
+        self.assertIn("; Epoch 80.00 (rank 3); coding agent 0.00 (rank 4); by score", text[1])
+        self.assertIn("; Epoch -; coding agent -; by score", text[3])
+        self.assertTrue(text[-1].startswith("Artificial Analysis (https://artificialanalysis.ai) "))
 
     def test_versions_not_checked(self):
         warning = "versions not checked: make the scores again with score --scan"

@@ -10,12 +10,12 @@ from . import arena
 from .arena import EFFORTS, ScoreError
 from .policy import TIERS as TASKS, parse_policy
 from .scan import _utc
-from .score import TIERS, _catalog, credits, load_scores, read_models
+from .score import TIERS, _catalog, best, credits, load_scores, read_models
 
 
 _LEADER_RANK = 10
-_MIDDLE_VALUE = 1100
-_EPOCH_LOW = 20
+_MIDDLE_VALUE = 1200
+_INDEX_LOW = 20
 _STEP = 10
 _GAP = 60
 _MAX_RANK = 1000
@@ -47,6 +47,12 @@ def _leads(rows):
 
 def _works(rows):
     return "code" in rows and rows["code"]["value"] >= _MIDDLE_VALUE
+
+
+def _index(scores, metric):
+    """Return the value and the rank of an index that is not from Arena, or None."""
+    row = best(scores, metric)
+    return row and {"value": row["value"], "rank": row["rank"]}
 
 
 def _best(efforts, tier):
@@ -88,9 +94,9 @@ def _model(entry, scored, listed, warnings):
     if any(map(_leads, efforts.values())):
         suggested, reason = "leader", "rank 10 or better in code and work"
     elif any(map(_works, efforts.values())):
-        suggested, reason = "middle", "code value 1100 or more"
+        suggested, reason = "middle", f"code value {_MIDDLE_VALUE} or more"
     else:
-        suggested, reason = "lower", "no effort has a code value of 1100 or more"
+        suggested, reason = "lower", f"no effort has a code value of {_MIDDLE_VALUE} or more"
         if not coded:
             reason = "no Arena code score"
             if scored and scored["matches"]["arena"]["status"] == "ambiguous":
@@ -112,14 +118,13 @@ def _model(entry, scored, listed, warnings):
 
     other = effort(_works)
     own = effort(_leads) if tier == "leader" else other
-    index = [row for row in scores if row["metric"] == "capabilities_index"]
-    index = min(index, key=lambda row: (row["rank"], -row["value"]), default=None)
     return dict(route=route, agent=entry["agent"], model=entry["model"], vendor=entry["vendor"],
                 pool=entry["pool"], tier=tier, decided_by=decided_by, suggested=suggested,
                 reason=reason, unrated=not coded, effort=own[0], score_effort=own[1],
                 other_effort=other[0], other_score_effort=other[1],
                 arena=_best(efforts, tier), efforts=efforts,
-                epoch=index and {"value": index["value"], "rank": index["rank"]})
+                epoch=_index(scores, "capabilities_index"),
+                coding_agent=_index(scores, "coding_agent_index"))
 
 
 def _single_leaders(models, warnings):
@@ -189,6 +194,18 @@ def _review(models, leaders, warnings):
                             "from two vendors")
 
 
+def _second_opinion(models, key, name, led, warnings):
+    """Warn when an index and the tier do not agree. An index never changes a tier."""
+    for model in models:
+        if model[key] is None:
+            continue
+        rank = model[key]["rank"]
+        if model["tier"] == "leader" and model["decided_by"] == "score" and rank > _INDEX_LOW:
+            warnings.append(f"{model['route']}: is a leader from Arena, but its {name} rank is {rank}")
+        elif model["vendor"].casefold() not in led and rank <= _LEADER_RANK:
+            warnings.append(f"{model['route']}: is not a leader, but its {name} rank is {rank}")
+
+
 def plan(models_file, scores_file, scan_file=None):
     """Return the result of the plan command. It reads files only."""
     data = read_models(models_file)
@@ -241,14 +258,8 @@ def plan(models_file, scores_file, scan_file=None):
             warnings.append(f"all models of the {name} tier have one vendor")
     _review(models, tiers["leader"], warnings)
     led = {m["vendor"].casefold() for m in tiers["leader"]}
-    for model in models:
-        rank = model["epoch"] and model["epoch"]["rank"]
-        if rank is None:
-            continue
-        if model["tier"] == "leader" and model["decided_by"] == "score" and rank > _EPOCH_LOW:
-            warnings.append(f"{model['route']}: is a leader from Arena, but its Epoch rank is {rank}")
-        elif model["vendor"].casefold() not in led and rank <= _LEADER_RANK:
-            warnings.append(f"{model['route']}: is not a leader, but its Epoch rank is {rank}")
+    _second_opinion(models, "epoch", "Epoch", led, warnings)
+    _second_opinion(models, "coding_agent", "coding agent", led, warnings)
     policy = _policy(data["settings"], models, tiers)
     parse_policy(policy)
     return dict(schema=1, kind="plan", planned_at=_utc(datetime.now(timezone.utc)), models=models,
@@ -257,6 +268,10 @@ def plan(models_file, scores_file, scan_file=None):
 
 def _effort(effort, score_effort):
     return (effort or "-") + (f" (score from {score_effort})" if score_effort else "")
+
+
+def _shown(index):
+    return f"{index['value']:.2f} (rank {index['rank']})" if index else "-"
 
 
 def _line(model):
@@ -270,10 +285,9 @@ def _line(model):
         work = "-" if best["work_rank"] is None else best["work_rank"]
         numbers = (f"Arena {best['effort'] or 'unspecified'}: code rank {best['code_rank']}, "
                    f"work rank {work}, code {best['code']:.2f}")
-    epoch = model["epoch"]
-    index = f"{epoch['value']:.2f} (rank {epoch['rank']})" if epoch else "-"
     mark = ", unrated" if model["unrated"] else ""
-    return (f"  {model['route']}: effort {effort}; {numbers}; Epoch {index}; "
+    return (f"  {model['route']}: effort {effort}; {numbers}; Epoch {_shown(model['epoch'])}; "
+            f"coding agent {_shown(model['coding_agent'])}; "
             f"by {model['decided_by']} (score suggests {model['suggested']}){mark}: {model['reason']}")
 
 

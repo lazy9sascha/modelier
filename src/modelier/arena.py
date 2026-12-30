@@ -1,4 +1,4 @@
-"""Fetch and cache one complete snapshot of the public Arena leaderboards."""
+"""Fetch and cache Arena snapshots. The other score sources share the helpers of this module."""
 
 import json
 import math
@@ -46,8 +46,27 @@ def _page(metric, offset):
     query = urlencode(dict(dataset=DATASET, config="agent_" + metric, split="latest",
                            offset=offset, length=100))
     body = download(f"https://{_HOST}/rows?{query}", _LIMIT)
+    return parse_json(body)
+
+
+def parse_json(body):
     # A huge integer in one row must not prevent decoding the other rows.
     return json.loads(body, parse_int=lambda text: int(text) if len(text) <= 310 else None)
+
+
+def name_key(name):
+    """Return the form of a model name that matching compares."""
+    return re.sub(r"[ ._]", "-", name.lower())
+
+
+def ranked(scores):
+    """Sort the scores of one metric by value and give equal values the same rank."""
+    scores.sort(key=lambda score: score["value"], reverse=True)
+    for rank, score in enumerate(scores, 1):
+        if rank > 1:
+            previous = scores[rank - 2]
+            score["rank"] = previous["rank"] if score["value"] == previous["value"] else rank
+    return scores
 
 
 def valid_name(name):

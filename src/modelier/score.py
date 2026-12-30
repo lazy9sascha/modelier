@@ -6,13 +6,15 @@ import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import arena, epoch
+from . import arena, epoch, openrouter
 from .arena import ScoreError
 from .policy import _items, _object, _pairs, _parse_int, _settings
 from .scan import _name, _timestamp, _unique, _utc, _valid_agent
 
 
-_SOURCES = {"arena": arena, "epoch": epoch}
+_SOURCES = {"arena": arena, "epoch": epoch, "openrouter": openrouter}
+_INDEXES = (("coding_agent_index", "coding agent"), ("intelligence_index", "intelligence"),
+            ("strategy_and_ops_index", "strategy and operations"))
 TIERS = ("leader", "middle", "lower")
 
 
@@ -80,10 +82,6 @@ def _catalog(path):
     raise ScoreError("--scan: expected a valid scan")
 
 
-def _key(name):
-    return re.sub(r"[ ._]", "-", name.lower())
-
-
 _NUMBERS = re.compile(r"\d+(?:\.\d+)*")
 
 
@@ -97,12 +95,12 @@ def _different_version(label, name):
 
 def _match(entry, rows, label=None, source="arena"):
     alias = entry.get("names", {}).get(source)
-    key = _key(alias or entry["model"].rsplit("/", 1)[-1])
-    exact = [row for row in rows if _key(row["name"]) == key]
+    key = arena.name_key(alias or entry["model"].rsplit("/", 1)[-1])
+    exact = [row for row in rows if arena.name_key(row["name"]) == key]
     candidates = set()
     if alias is None:
         dated = re.compile(re.escape(key) + r"-(?:[0-9]{4}|[0-9]{8})")
-        candidates = {row["name"] for row in rows if dated.fullmatch(_key(row["name"]))}
+        candidates = {row["name"] for row in rows if dated.fullmatch(arena.name_key(row["name"]))}
         if candidates or any(_different_version(label, row["name"]) for row in exact):
             candidates.update(row["name"] for row in exact)
             exact = []
@@ -153,6 +151,12 @@ def score(models, scan, refresh, warn):
                         for e in entries])
 
 
+def best(scores, metric):
+    """Return the row with the best rank for a metric, then the best value, or None."""
+    rows = [row for row in scores if row["metric"] == metric]
+    return min(rows, key=lambda row: (row["rank"], -row["value"]), default=None)
+
+
 def lines(result):
     for entry in result["models"]:
         heading = f"{entry['agent']} {entry['model']}: {entry['status']}"
@@ -178,6 +182,12 @@ def lines(result):
                 cost = "-" if row["cost_usd"] is None else f"${row['cost_usd']:.2f}"
                 yield (f"  CursorBench {row['effort'] or 'unspecified'}: {row['value']:.1%} "
                        f"(rank {row['rank']}), cost {cost} per task")
+        values = []
+        for metric, label in _INDEXES:
+            row = best(entry["scores"], metric)
+            value = "-" if row is None else f"{row['value']:.2f} (rank {row['rank']})"
+            values.append(f"{label} {value}")
+        yield f"  Artificial Analysis: {', '.join(values)}"
     yield from credits(result["sources"])
     if not result["versions_checked"]:
         yield "versions not checked: use --scan"
@@ -197,7 +207,7 @@ def _valid_entry(entry, sources):
         return False
     rated = set()
     for row in entry["scores"]:
-        if not arena.valid_score(row) and not epoch.valid_score(row):
+        if not any(source.valid_score(row) for source in _SOURCES.values()):
             return False
         rated.add(row["source"])
     for key, match in entry["matches"].items():

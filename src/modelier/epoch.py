@@ -47,15 +47,6 @@ def _table(archive, path, columns):
     return rows
 
 
-def _ranked(scores):
-    scores.sort(key=lambda score: score["value"], reverse=True)
-    for rank, score in enumerate(scores, 1):
-        if rank > 1:
-            previous = scores[rank - 2]
-            score["rank"] = previous["rank"] if score["value"] == previous["value"] else rank
-    return scores
-
-
 def _index(archive):
     scores = []
     for row in _table(archive, _INDEX, {"Display name", "eci", "eci_ci_low", "eci_ci_high", "date"}):
@@ -69,7 +60,7 @@ def _index(archive):
             continue
         if valid_score(score):
             scores.append(score)
-    return _ranked(scores)
+    return arena.ranked(scores)
 
 
 def _cursor(archive):
@@ -94,7 +85,7 @@ def _cursor(archive):
             continue
         if valid_score(score):
             scores.append(score)
-    return _ranked(scores)
+    return arena.ranked(scores)
 
 
 def _complete(rows):

@@ -76,7 +76,7 @@ modelier scan --agent orchard-cli --out scan.json
 
 A listed model is not always permitted or free. Check the provider's terms and prices before use.
 
-## Look up Arena and Epoch AI scores
+## Look up benchmark scores
 
 Copy [the fictional models file](examples/models.json) to `models.json`. List only the agent
 and model pairs you approve. If you have Orca, save a scan first.
@@ -87,8 +87,13 @@ modelier score --models models.json --scan scan.json --out scores.json
 ```
 
 The command matches names on your machine. It shows Arena scores, the Epoch Capabilities
-Index and CursorBench results. Each effort stays separate. CursorBench also shows the
-cost per task in US dollars when available.
+Index, CursorBench results and three Artificial Analysis indexes: coding agent, intelligence,
+and strategy and operations. Arena and CursorBench keep each effort separate. CursorBench also
+shows the cost per task in US dollars when available.
+
+The Artificial Analysis indexes come from [Artificial Analysis](https://artificialanalysis.ai)
+through the public model list of OpenRouter. It needs no key. Each index is the best result of
+all agents and efforts, not the result of one effort.
 
 Use `--scan` to check versions. A mismatch leaves out scores from that source only.
 After you check the build, you can give its exact names in `models.json`. For example,
@@ -96,7 +101,7 @@ the second model in the sample file uses these names.
 
 ```json
 {"agent": "orchard-cli", "model": "press/sprout-free",
- "names": {"arena": "Sprout-20300101", "epoch": "Sprout 0101"}}
+ "names": {"arena": "Sprout-20300101", "epoch": "Sprout 0101", "openrouter": "sprout-0101"}}
 ```
 
 Without Orca, skip the scan and omit `--scan`. Use `--refresh` to update the

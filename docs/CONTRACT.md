@@ -365,7 +365,8 @@ modelier score --models FILE [--scan FILE] [--out FILE] [--refresh] [--json]
 
 Each entry in [the models file](../examples/models.json) approves one agent and model pair.
 Use a JSON object with integer `schema` 1 and a `models` list. Each entry has an `agent` and
-a `model` with the same ID rules as a scan. The optional `names` object accepts `arena`, `epoch` or both.
+a `model` with the same ID rules as a scan. The optional `names` object accepts `arena`, `epoch`
+and `openrouter`.
 Each name must be a nonblank printable string of up to 200 characters. Unknown fields,
 repeated keys, repeated pairs and invalid types give a field path in the error.
 With `--scan`, a missing pair gives a warning on standard error. It stays in the result.
@@ -381,8 +382,9 @@ The file has optional fields for [`plan`](#plan). `score` checks them and does n
 
 ### Sources and cache
 
-Both sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-The command uses HTTPS, refuses redirects and sends no model IDs or user data.
+Arena and Epoch AI use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The indexes
+from OpenRouter are under the Artificial Analysis terms, and a credit is required.
+The command uses HTTPS, refuses redirects, needs no key and sends no model IDs or user data.
 Each request has a 30 second timeout. The command skips invalid rows.
 
 - [Arena (LMArena)](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset)
@@ -392,17 +394,42 @@ Each request has a 30 second timeout. The command skips invalid rows.
   [ZIP file](https://epoch.ai/data/benchmark_data.zip) of up to 20 MiB. The command reads
   `epoch_capabilities_index/eci_scores.csv` and `cursorbench_external.csv` in memory.
   Each file has a 10 MiB limit after decompression.
+- [Artificial Analysis](https://artificialanalysis.ai) indexes come from the public
+  [list of models](https://openrouter.ai/api/v1/models) of OpenRouter. The response has a
+  10 MiB limit. The source key is `openrouter`. The credit is
+  `Artificial Analysis (https://artificialanalysis.ai) through OpenRouter` and the license text is
+  `Artificial Analysis terms, credit required`.
 
-The command saves accepted rows in `arena.json` and `epoch.json` under
+The command reads the list `data` of OpenRouter. Each model has an `id` and can have the object
+`benchmarks.artificial_analysis`.
+
+| Field of the object | Metric | Category |
+|---|---|---|
+| `coding_agent_index` | `coding_agent_index` | `code` |
+| `intelligence_index` | `intelligence_index` | `overall` |
+| `strategy_and_ops_index` | `strategy_and_ops_index` | `work` |
+
+- A valid value is a number from 0 to 100. `null` means that there is no measurement. It gives
+  no score and is not zero.
+- An ID that starts with `~` or contains `:` is another name or a price variant. The command
+  skips it.
+- The name of a score is the part of the ID after the last slash. If two companies have the same
+  name, also with a different case or punctuation, no score has this name.
+- The source gives the best result of all agents and efforts. It is not the result of one
+  effort, so `effort` is `null`.
+
+The command saves accepted rows in `arena.json`, `epoch.json` and `openrouter.json` under
 `$XDG_CACHE_HOME/modelier/` or `~/.cache/modelier/`. Data less than 24 hours old
-needs no request. Use `--refresh` to fetch both sources again. A missing table or
-required column, or a table without a valid row, fails the whole source.
+needs no request. Use `--refresh` to fetch all sources again. A missing table or
+required column, or a table without a valid row, fails the whole source. An OpenRouter response
+that is not complete, or has no valid row for one of the three metrics, fails that source.
 If a request fails, the command warns on standard error. It uses that source's last
 complete snapshot and reports its age, or skips the source if no copy is available.
 
 ### Matching
 
-Check each source separately. One `names.epoch` applies to both Epoch tables.
+Check each source separately. One `names.epoch` applies to both Epoch tables. A
+`names.openrouter` is the part of an OpenRouter ID after the last slash.
 
 - Known efforts are `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`,
   regardless of case. Remove a final known effort in parentheses for Arena or after
@@ -430,14 +457,17 @@ With `--json`, the result has `schema` 1, `kind` set to `scores`, `scored_at`, `
 is true when a scan was supplied. Only sources with data appear in `sources`. Each has
 `url`, `license`, `credit` and `fetched_at`. Both timestamps use UTC to the second.
 
-Each entry has `agent`, `model`, `status`, `scores` and `matches`. Both `matches.arena`
-and `matches.epoch` have `status` and a list of `candidates`. A skipped source is
-`unrated`. The entry is `rated` if either match is rated. Otherwise it is `ambiguous`
-if either match is ambiguous, and `unrated` in all other cases.
+Each entry has `agent`, `model`, `status`, `scores` and `matches`. Each of `matches.arena`,
+`matches.epoch` and `matches.openrouter` has `status` and a list of `candidates`. A skipped
+source is `unrated`. The entry is `rated` if one match or more is rated. Otherwise it is
+`ambiguous` if one match or more is ambiguous, and `unrated` in all other cases. A scores file
+without `matches.openrouter`, from an earlier version, is not valid. Delete it and run `score`
+again.
 
 Each score gives `source`, `name`, `effort`, `metric`, `category`, `value`, `low`, `high`,
 `rank`, `published` and `cost_usd`. Missing limits, score publication dates and costs
-are `null`. Both Epoch tables give model release dates, so `published` is `null`.
+are `null`. Both Epoch tables give model release dates, so `published` is `null`. The
+OpenRouter list gives no date of a score, so `published` is also `null`.
 The command never compares or averages scores across sources.
 
 - Arena gives `capability` and `task_outcome` for `code`, `work` and `overall`,
@@ -448,16 +478,20 @@ The command never compares or averages scores across sources.
   Cost is in US dollars per task.
 - In both Epoch tables, rank is one plus the number of valid rows with a higher value.
   Rows with equal values share a rank.
+- OpenRouter gives `coding_agent_index` for `code`, `intelligence_index` for `overall` and
+  `strategy_and_ops_index` for `work`, from 0 to 100, with no range, effort or cost. The rank
+  of each metric follows the same rule as in the Epoch tables.
 
 Text shows status and possible names, then Arena code and work capability scores and
 ranks per effort. Next come the Epoch index with its range and rank, then CursorBench
-percentages, ranks and costs per effort. A dash means missing data. Each available
+percentages, ranks and costs per effort. Then one line for each model shows the three
+Artificial Analysis indexes and their ranks. A dash means missing data. Each available
 source gets a line with credit, URL, fetch time and license. Without a scan, the final
 line is `versions not checked: use --scan`.
 
 `--out` saves JSON through a temporary file in the same directory. The target must be
 absent or a valid regular scores file. Exit 0 for at least one rated entry, 3 for none
-and 2 for errors, including no data from either source.
+and 2 for errors, including no data from all sources.
 
 ## Plan
 
@@ -473,13 +507,13 @@ file gets a warning and has no scores.
 
 ### Tier
 
-`plan` reads the Arena metric `capability` only. It does not calculate a mean and does not
+For the tier, `plan` reads the Arena metric `capability` only. It does not calculate a mean and does not
 mix efforts.
 
 | Tier | Rule of the score |
 |---|---|
 | `leader` | One effort has a rank of 10 or better in `code` and also in `work`. |
-| `middle` | Not a leader, and one effort has a `code` value of 1100 or more. |
+| `middle` | Not a leader, and one effort has a `code` value of 1200 or more. |
 | `lower` | All other models. |
 
 A model without an Arena `code` score is `lower` and has the mark `unrated`. This includes a
@@ -505,7 +539,7 @@ the result has a warning. A plan without a leader is an error, because `route` w
 
 - The `effort` of the models file always wins.
 - In `frontier` and `review` cells, a leader gets the lowest effort that obeys the leader rule.
-- In the other cells, a model gets the lowest effort with a `code` value of 1100 or more.
+- In the other cells, a model gets the lowest effort with a `code` value of 1200 or more.
 - The order is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, then no effort.
   If no effort obeys the rule, the cell has no effort.
 - `plan` never selects `xhigh` or `max`, because they cost much more. If the lowest effort that
@@ -546,11 +580,12 @@ tiers is shared, because their use counts against one quota.
 - scores without Arena data, which `score` must get again later
 - a model without a reviewer, or with reviewers from fewer than two vendors
 - a tier with two or more models that all have one vendor
-- a leader from the score with an Epoch Capabilities Index rank worse than 20
-- a model with an Epoch rank of 10 or better whose vendor has no leader
+- a leader from the score with an Epoch Capabilities Index rank or a coding agent index rank
+  worse than 20
+- a model with one of these ranks of 10 or better whose vendor has no leader
 - scores with `versions_checked` set to `false`
 
-The Epoch warnings never change a tier.
+The warnings about an index never change a tier.
 
 ### Result
 
@@ -559,14 +594,17 @@ With `--json`, the result has `schema` 1, `kind` set to `plan`, `planned_at`, `m
 
 - `models` is in the order of the tiers. Each has `route`, `agent`, `model`, `vendor`, `pool`,
   `tier`, `decided_by` (`user` or `score`), `suggested`, `reason`, `unrated`, `effort`,
-  `score_effort`, `other_effort`, `other_score_effort`, `arena`, `epoch` and `reviewers`. For a
+  `score_effort`, `other_effort`, `other_score_effort`, `arena`, `epoch`, `coding_agent` and
+  `reviewers`. For a
   leader, `effort` is for leader work and `other_effort` is for other work. For other models they
   are equal.
 - `score_effort` and `other_score_effort` are `null`, or `xhigh` or `max`. A value says that the
   score is from this effort and that `effort` or `other_effort` is different.
 - `arena` is `null` without a `code` score. Otherwise it has `effort`, `code_rank`, `work_rank`
   and `code` of the effort that the order compares. These numbers are the best of its rows.
-  `epoch` is `null`, or has `value` and `rank`.
+  `epoch` and `coding_agent` are `null`, or have `value` and `rank`. `epoch` is from the Epoch
+  Capabilities Index and `coding_agent` is from the coding agent index. The text shows them in
+  this order.
 - `pools` has one object for each pool ID, with `shared` and the `route` and `tier` of each model.
 
 The text shows the tiers, the reviewers, the shared pools, the warnings and one credit line for

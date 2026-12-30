@@ -99,11 +99,11 @@ def _parser():
     catalog.add_argument("--out", metavar="FILE", help="save the scan as JSON")
     catalog.add_argument("--json", action="store_true", help="write one JSON object")
     scores = commands.add_parser("score", allow_abbrev=False, exit_on_error=False,
-                                 help="look up Arena and Epoch AI scores for approved models")
+                                 help="look up benchmark scores for approved models")
     scores.add_argument("--models", required=True, metavar="FILE", help="approved agent and model pairs")
     scores.add_argument("--scan", metavar="FILE", help="check versions and warn about missing models")
     scores.add_argument("--out", metavar="FILE", help="save the scores as JSON")
-    scores.add_argument("--refresh", action="store_true", help="request new Arena and Epoch AI data")
+    scores.add_argument("--refresh", action="store_true", help="request new score data")
     scores.add_argument("--json", action="store_true", help="write one JSON object")
     planner = commands.add_parser("plan", allow_abbrev=False, exit_on_error=False,
                                   help="put approved models in tiers and write a policy")

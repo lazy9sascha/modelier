@@ -14,7 +14,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from modelier import arena, cli, usage_command
+from modelier import arena, cli, openrouter, usage_command
 from modelier.policy import load_policy
 from modelier.route import select_route
 from modelier.usage_orca import read_usage
@@ -733,7 +733,12 @@ class ScoreTests(CliCase):
         env.start()
         self.addCleanup(env.stop)
         from test_epoch import archive
-        download = mock.patch("modelier.arena.download", return_value=archive())
+        indexes = dict(coding_agent_index=61, intelligence_index=55, strategy_and_ops_index=48)
+        models = {"data": [{"id": "orchard/crown-2.1", "benchmarks": {"artificial_analysis": indexes}}]}
+        self.bodies = {openrouter.SOURCE["url"]: json.dumps(models).encode()}
+        zipped = archive()
+        download = mock.patch("modelier.arena.download",
+                              side_effect=lambda url, limit: self.bodies.get(url, zipped))
         self.download = download.start()
         self.addCleanup(download.stop)
         network = mock.patch("modelier.arena._page")
@@ -761,7 +766,10 @@ class ScoreTests(CliCase):
         self.assertIn("high: code -, work 80.00 (rank 4)", out)
         self.assertIn("Epoch Capabilities Index: 80.00 [75.00, 85.00] (rank 1)", out)
         self.assertIn("CursorBench high: 68.0% (rank 1), cost $2.50 per task", out)
-        self.assertIn("Epoch AI, Capabilities & benchmarking", out.splitlines()[-1])
+        self.assertIn("Artificial Analysis: coding agent 61.00 (rank 1), intelligence 55.00 (rank 1), "
+                      "strategy and operations 48.00 (rank 1)", out)
+        self.assertIn("Artificial Analysis: coding agent -, intelligence -, strategy and operations -", out)
+        self.assertIn("through OpenRouter", out.splitlines()[-1])
         self.assertEqual(out.count("CC BY 4.0"), 2)
         result = json.loads(target.read_text())
         self.assertEqual(result["kind"], "scores")
@@ -790,6 +798,7 @@ class ScoreTests(CliCase):
         entry = json.loads(out)["models"][0]
         self.assertEqual(entry["matches"]["epoch"], dict(status="ambiguous",
                          candidates=["Crown 2.1", "crown-2-1"]))
+        self.assertEqual(entry["matches"]["openrouter"], dict(status="ambiguous", candidates=["crown-2.1"]))
         self.assertEqual((entry["status"], entry["matches"]["arena"]["candidates"], entry["scores"]),
                          ("ambiguous", ["Crown 2.1"], []))
 
@@ -811,8 +820,9 @@ class ScoreTests(CliCase):
         code, out, err = self.main(*self.args, "--json")
         self.assertEqual(code, 0)
         self.assertIn("warning: cannot read Arena", err)
-        self.assertEqual(list(json.loads(out)["sources"]), ["epoch"])
+        self.assertEqual(list(json.loads(out)["sources"]), ["epoch", "openrouter"])
         (self.folder / "modelier/epoch.json").unlink()
+        (self.folder / "modelier/openrouter.json").unlink()
         self.page.side_effect = None
         self.download.side_effect = TimeoutError()
         code, out, err = self.main(*self.args, "--json")
@@ -820,6 +830,17 @@ class ScoreTests(CliCase):
         self.assertIn("warning: cannot read Epoch", err)
         self.assertEqual(list(json.loads(out)["sources"]), ["arena"])
         self.assertTrue(all(r["cost_usd"] is None for r in json.loads(out)["models"][0]["scores"]))
+
+    def test_openrouter_fails_alone(self):
+        self.bodies[openrouter.SOURCE["url"]] = b"MARKER"
+        code, out, err = self.main(*self.args, "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "modelier: warning: cannot read OpenRouter and no cache is available\n")
+        result = json.loads(out)
+        self.assertEqual(list(result["sources"]), ["arena", "epoch"])
+        first = result["models"][0]
+        self.assertEqual(first["matches"]["openrouter"], dict(status="unrated", candidates=[]))
+        self.assertEqual(first["status"], "rated")
 
     def test_errors_and_no_scores(self):
         self.download.side_effect = TimeoutError()
@@ -853,11 +874,12 @@ class PlanTests(CliCase):
         self.assertEqual(lines[:11], [
             "leader:",
             "  orchard-cli/lead: effort high; Arena high: code rank 2, work rank 3, code 1203.00; "
-            "Epoch 80.00 (rank 4); by score (score suggests leader): rank 10 or better in code and work",
+            "Epoch 80.00 (rank 4); coding agent -; by score (score suggests leader): "
+            "rank 10 or better in code and work",
             "middle:",
             "lower:",
-            "  orchard-cli/low: effort -; Arena -; Epoch -; by score (score suggests lower), unrated: "
-            "no Arena code score",
+            "  orchard-cli/low: effort -; Arena -; Epoch -; coding agent -; by score (score suggests lower), "
+            "unrated: no Arena code score",
             "reviewers:",
             "  orchard-cli/lead: -",
             "  orchard-cli/low: orchard-cli/lead",
@@ -867,7 +889,9 @@ class PlanTests(CliCase):
             "warning: orchard-cli/low: high-risk changes do not have two reviewers from two vendors"])
         self.assertEqual(lines[11], f"Arena (LMArena) {arena.SOURCE['url']} {TIME} CC BY 4.0")
         self.assertIn("Epoch AI, Capabilities & benchmarking", lines[12])
-        self.assertEqual(lines[13:], ["add --out FILE to save the policy"])
+        self.assertEqual(lines[13], f"{openrouter.SOURCE['credit']} {openrouter.SOURCE['url']} {TIME} "
+                                    f"{openrouter.SOURCE['license']}")
+        self.assertEqual(lines[14:], ["add --out FILE to save the policy"])
         self.assertNotIn("cells", out)
 
     def test_json_and_out(self):
@@ -879,6 +903,8 @@ class PlanTests(CliCase):
                                        "sources", "policy"})
         self.assertEqual((result["schema"], result["kind"]), (1, "plan"))
         self.assertEqual(result["sources"], json.loads(pathlib.Path(self.scores).read_text())["sources"])
+        self.assertEqual(result["sources"]["openrouter"]["credit"], openrouter.SOURCE["credit"])
+        self.assertEqual([m["coding_agent"] for m in result["models"]], [None, None])
         self.assertEqual(json.loads(target.read_text()), result["policy"])
         load_policy(target)
         saved = target.read_bytes()
