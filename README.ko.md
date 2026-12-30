@@ -165,6 +165,7 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
 | `--policy <file>` | 정책 파일이에요. 필수예요. |
 | `--tier <tier>` | `trivial`, `fast`, `standard`, `frontier` 중 하나예요. 필수예요. |
 | `--domain <domain>` | 작업의 종류예요. 예를 들어 `coding`이에요. 필수예요. |
+| `--author <route>` | 검토할 작업을 쓴 모델의 route ID예요. 그 모델과 같은 벤더를 모두 제외해요. 여러 번 줄 수 있고 `--exclude-vendor`와 함께 쓸 수 있어요. |
 | `--exclude-vendor <name>` | 제외할 벤더예요. 여러 번 줄 수 있어요. |
 | `--allow-overflow <pool>` | 한 풀에 유료 추가 사용을 허용해요. 여러 번 줄 수 있어요. |
 | `--usage <source>` | `orca`, 파일, 또는 표준 입력은 `-`예요. 여러 번 줄 수 있어요. 출처 옵션을 하나도 주지 않으면 Orca가 기본값이에요. |

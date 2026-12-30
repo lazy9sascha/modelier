@@ -12,7 +12,7 @@ A rejected line ends with its reason in brackets, for example `rejected: cook: b
 
 | Reason | Cause | What to do |
 |---|---|---|
-| `excluded_vendor` | You gave `--exclude-vendor` for the vendor of this route. | Remove the option, or pick another vendor. |
+| `excluded_vendor` | You gave `--exclude-vendor` for the vendor of this route, or `--author` for a route of this vendor. | Remove the option, or pick another vendor. For a review, keep `--author`. |
 | `vetoed_by_market_direct` | The pool in `vetoed_by` is `RED`. The name after `vetoed_by_` is that pool. | Wait for that pool to reset. Change the policy only if the veto is wrong. |
 | `limited_by_cellar` | An extra pool of the route is `RED` or `UNKNOWN`. The name after `limited_by_` is that pool. | If the pool is `RED`, wait for the reset. If it is `UNKNOWN`, supply a reading. Change `extra_pools` only if the route does not use that quota. |
 | `overflow_not_permitted` | The pool is `RED` and has `overflow`, and you did not permit paid extra usage. | Wait for the reset. The option `--allow-overflow <pool>` exists if you want it. |

@@ -82,15 +82,17 @@ A vendor is the company that made the model. A pool is one quota. The two are di
 - One pool is one budget. If a model has more than one role, such as leader, worker and reviewer, `plan` counts the sum against its pool.
 - `plan` shows the pools that many roles use. The user can then move a role to a different pool.
 - `route` calculates the remaining quota again at each call. `plan` never writes a quota reading into the policy.
-- `route` has `--exclude-vendor` for the reviewer. A later version also accepts the route of the author and excludes its vendor automatically.
+- `route` has `--exclude-vendor` for the reviewer. `--author` accepts the route of the author and excludes its vendor automatically.
 
-### Conditions for order rules
+### Order by quota
 
-An `order` item can read only the grade of a pool. The first daily use showed that it also needs these conditions:
+[`prefer`](POLICY.md#prefer) in the policy does this:
 
-- The pool is not over its daily pace.
-- The pool is expiring.
-- Of two routes, the route with more quota left goes first.
+- A route over its daily pace is not preferred.
+- A route with an expiring pool goes first.
+- In one group, the route with more quota left goes first.
+
+`plan` does not write `prefer`. The user adds it to the policy.
 
 ## Version 0.4: plugin
 
