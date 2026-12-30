@@ -7,6 +7,7 @@ import struct
 import tempfile
 import unittest
 import zipfile
+from http.client import HTTPResponse
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -26,6 +27,44 @@ def archive(index=INDEX, cursor=CURSOR):
     return buf.getvalue()
 
 
+class Response(io.BytesIO):
+    """A fake HTTP answer with a status and headers."""
+
+    def __init__(self, body, status=200, headers=()):
+        super().__init__(body)
+        self.status, self.headers = status, dict(headers)
+
+
+def wire(body, status="200 OK", header=None):
+    """Return an answer that the standard library reads from bytes. By default it has no length."""
+    raw = f"HTTP/1.1 {status}\r\n{header + chr(13) + chr(10) if header else ''}\r\n".encode() + body
+    response = HTTPResponse(Mock(makefile=Mock(return_value=io.BytesIO(raw))))
+    response.begin()
+    return response
+
+
+class Download(unittest.TestCase):
+    def download(self, response, limit=100):
+        with patch.object(arena, "build_opener") as opener:
+            opener.return_value.open.return_value = response
+            return arena.download("https://example.invalid/", limit)
+
+    def test_complete_answer(self):
+        for header in (None, "Content-Length: 4"):
+            self.assertEqual(self.download(wire(b"full", header=header)), b"full")
+
+    def test_answer_that_is_not_complete(self):
+        for response in (wire(b"part", header="Content-Length: 5"),
+                         wire(b"part", "206 Partial Content", "Content-Range: bytes 0-3/8"),
+                         wire(b"part", "203 Non-Authoritative Information"),
+                         wire(b"long body", header="Content-Length: 4x"),
+                         Response(b"long", headers={"Content-Length": "3"})):
+            with self.assertRaises(ValueError):
+                self.download(response)
+        with self.assertRaises(ValueError):
+            self.download(wire(b"over", header="Content-Length: 4"), limit=3)
+
+
 class Epoch(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -40,7 +79,7 @@ class Epoch(unittest.TestCase):
         self.warn = Mock()
 
     def read(self, data):
-        self.open.return_value = io.BytesIO(data)
+        self.open.return_value = Response(data)
         return epoch.snapshot(True, self.warn)
 
     def test_scores(self):
@@ -86,6 +125,16 @@ class Epoch(unittest.TestCase):
             struct.pack_into("<I", body, central + 16, zipfile.crc32(INDEX.encode()))
             with self.assertRaises(arena.ScoreError):
                 self.read(body)
+
+    def test_short_answer_keeps_the_cache(self):
+        old = self.read(archive())
+        body = archive(INDEX + "Pear,90,80,95,\n")
+        for response in (Response(body, headers={"Content-Length": str(len(body) + 1)}),
+                         Response(body, status=206)):
+            self.open.return_value = response
+            self.assertEqual(epoch.snapshot(True, self.warn), old)
+            self.assertIn("cannot refresh Epoch, using cached data aged", self.warn.call_args.args[0])
+        self.assertEqual(json.loads(self.cache.read_text()), old)
 
     def test_cache(self):
         old = self.read(archive())

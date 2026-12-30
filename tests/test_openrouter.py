@@ -1,6 +1,5 @@
 """Offline OpenRouter snapshot tests with fictional models."""
 
-import io
 import json
 import os
 import tempfile
@@ -10,6 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from modelier import arena, openrouter
+from test_epoch import Response, wire
 
 
 METRICS = ("coding_agent_index", "intelligence_index", "strategy_and_ops_index")
@@ -20,8 +20,8 @@ def item(model="orchard/crown-2.1", code=61.5, intelligence=55, work=48, **field
     return dict({"id": model, "benchmarks": {"artificial_analysis": indexes}}, **fields)
 
 
-def answer(*items):
-    return json.dumps({"data": list(items)}).encode()
+def answer(*items, **fields):
+    return json.dumps(dict(data=list(items), **fields)).encode()
 
 
 class OpenRouter(unittest.TestCase):
@@ -38,7 +38,7 @@ class OpenRouter(unittest.TestCase):
         self.warn = Mock()
 
     def read(self, body):
-        self.open.return_value = io.BytesIO(body)
+        self.open.return_value = Response(body)
         return openrouter.snapshot(True, self.warn)
 
     def rows(self, *items):
@@ -120,7 +120,7 @@ class OpenRouter(unittest.TestCase):
         self.assertNotIn("MARKER", str(self.warn.call_args))
         stale = dict(old, fetched_at=arena._utc(datetime.now(timezone.utc) - timedelta(days=1)))
         self.cache.write_text(json.dumps(stale))
-        self.open.return_value = io.BytesIO(answer(item(code=70)))
+        self.open.return_value = Response(answer(item(code=70)))
         self.assertEqual(openrouter.snapshot(False, self.warn)["rows"][0]["value"], 70)
         self.open.side_effect = TimeoutError()
         for change in (dict(value=101), dict(effort="high"), dict(source="epoch"), dict(category="overall"),
@@ -132,6 +132,53 @@ class OpenRouter(unittest.TestCase):
         self.cache.write_text(json.dumps(dict(old, rows=old["rows"][1:])))
         with self.assertRaises(arena.ScoreError):
             openrouter.snapshot(False, self.warn)
+
+    def test_names_of_all_models(self):
+        data = self.read(answer(item(), {"id": "a/plum-0101"}, {"id": "b/plum-0101"}, item("~a/latest"),
+                                item("a/fig:free")))
+        self.assertEqual(data["names"], ["crown-2.1", "plum-0101"])
+        self.assertEqual({r["name"] for r in data["rows"]}, {"crown-2.1"})
+        self.assertEqual(openrouter.snapshot(False, self.warn), data)
+        # A cache without the names is not valid, so the command requests the data again.
+        for names in (None, "plum", [1], [""]):
+            old = dict(data, names=names)
+            if names is None:
+                del old["names"]
+            self.cache.write_text(json.dumps(old))
+            self.open.reset_mock()
+            self.open.return_value = Response(answer(item()))
+            with self.subTest(names=names):
+                self.assertEqual(openrouter.snapshot(False, self.warn)["names"], ["crown-2.1"])
+                self.open.assert_called_once()
+            self.cache.write_text(json.dumps(old))
+            self.open.side_effect = TimeoutError()
+            with self.subTest(names=names), self.assertRaises(arena.ScoreError):
+                openrouter.snapshot(False, self.warn)
+            self.open.side_effect = None
+
+    def test_short_answer_keeps_the_cache(self):
+        old = self.read(answer(item("fruit/pear", code=80), item("fruit/plum", code=40)))
+        body = answer(item("fruit/plum", code=40))
+        for response in (wire(body, header=f"Content-Length: {len(body) + 16}"),
+                         wire(body, "206 Partial Content", f"Content-Range: bytes 0-{len(body) - 1}/254")):
+            self.open.return_value = response
+            self.warn.reset_mock()
+            self.assertEqual(openrouter.snapshot(True, self.warn), old)
+            self.assertIn("cannot refresh OpenRouter, using cached data aged", self.warn.call_args.args[0])
+            self.assertEqual(json.loads(self.cache.read_text()), old)
+        self.assertEqual(self.values(old["rows"]), [("pear", 80, 1), ("plum", 40, 2)])
+
+    def test_pages(self):
+        for fields in ({}, dict(total_count=1), dict(links={"next": None}), dict(links={}),
+                       dict(total_count=1, links={"next": None})):
+            with self.subTest(fields):
+                self.assertEqual(len(self.read(answer(item(), **fields))["rows"]), 3)
+        self.cache.unlink()
+        for fields in (dict(total_count=2), dict(total_count=0), dict(total_count="1"),
+                       dict(links={"next": "https://openrouter.ai/api/v1/models?offset=1"}),
+                       dict(total_count=1, links={"next": ""})):
+            with self.subTest(fields), self.assertRaises(arena.ScoreError):
+                self.read(answer(item(), **fields))
 
 
 if __name__ == "__main__":

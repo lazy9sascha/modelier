@@ -54,15 +54,25 @@ def _complete(rows):
     return {row["metric"] for row in rows} == {metric for metric, _ in _METRICS}
 
 
+def _listed(data):
+    """Check the names of all models, also of those without an index."""
+    names = data.get("names")
+    return isinstance(names, list) and all(map(arena.valid_name, names))
+
+
 def _fetch():
     data = arena.parse_json(arena.download(SOURCE["url"], _LIMIT))
     if not isinstance(data, dict) or not isinstance(data.get("data"), list):
         raise ValueError
-    rows = _rows(data["data"])
+    items, total, links = data["data"], data.get("total_count"), data.get("links")
+    if (total is not None and total != len(items)
+            or isinstance(links, dict) and links.get("next") is not None):
+        raise ValueError
+    rows = _rows(items)
     if not _complete(rows):
         raise ValueError
-    return rows
+    return {"rows": rows, "names": sorted({name for _, name, _ in _models(items)})}
 
 
 def snapshot(refresh, warn):
-    return arena.cached_snapshot("OpenRouter", _fetch, valid_score, _complete, refresh, warn)
+    return arena.cached_snapshot("OpenRouter", _fetch, valid_score, _complete, refresh, warn, _listed)

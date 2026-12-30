@@ -93,16 +93,18 @@ def _different_version(label, name):
     return numbers != _NUMBERS.findall(dotted)
 
 
-def _match(entry, rows, label=None, source="arena"):
+def _match(entry, rows, label=None, source="arena", names=()):
+    """names are more names of the source, without scores. They count for the search of builds."""
     alias = entry.get("names", {}).get(source)
     key = arena.name_key(alias or entry["model"].rsplit("/", 1)[-1])
     exact = [row for row in rows if arena.name_key(row["name"]) == key]
     candidates = set()
     if alias is None:
         dated = re.compile(re.escape(key) + r"-(?:[0-9]{4}|[0-9]{8})")
-        candidates = {row["name"] for row in rows if dated.fullmatch(arena.name_key(row["name"]))}
+        listed = {row["name"] for row in rows}.union(names)
+        candidates = {name for name in listed if dated.fullmatch(arena.name_key(name))}
         if candidates or any(_different_version(label, row["name"]) for row in exact):
-            candidates.update(row["name"] for row in exact)
+            candidates.update(name for name in listed if arena.name_key(name) == key)
             exact = []
     status = "ambiguous" if candidates else "rated" if exact else "unrated"
     return dict(status=status, scores=exact, candidates=sorted(candidates))
@@ -113,11 +115,11 @@ def _status(matches):
     return "rated" if "rated" in statuses else "ambiguous" if "ambiguous" in statuses else "unrated"
 
 
-def _entry(entry, tables, label):
+def _entry(entry, tables, label, names=()):
     matches = {}
     scores = []
     for key in _SOURCES:
-        match = _match(entry, tables.get(key, []), label, key)
+        match = _match(entry, tables.get(key, []), label, key, dict(names).get(key, ()))
         scores.extend(match.pop("scores"))
         matches[key] = match
     return dict(agent=entry["agent"], model=entry["model"], status=_status(matches),
@@ -132,7 +134,7 @@ def score(models, scan, refresh, warn):
         for entry in entries:
             if (entry["agent"], entry["model"]) not in catalog:
                 warn(f"{entry['agent']} {entry['model']} is missing from the scan")
-    sources, tables, errors = {}, {}, []
+    sources, tables, names, errors = {}, {}, {}, []
     for key, module in _SOURCES.items():
         try:
             data = module.snapshot(refresh, warn)
@@ -140,6 +142,7 @@ def score(models, scan, refresh, warn):
             errors.append(str(error))
             continue
         tables[key] = data["rows"]
+        names[key] = data.get("names", ())
         sources[key] = dict(module.SOURCE, fetched_at=data["fetched_at"])
     if not sources:
         raise ScoreError(", ".join(errors))
@@ -147,7 +150,7 @@ def score(models, scan, refresh, warn):
         warn(message)
     return dict(schema=1, kind="scores", scored_at=_utc(datetime.now(timezone.utc)),
                 sources=sources, versions_checked=scan is not None,
-                models=[_entry(e, tables, catalog.get((e["agent"], e["model"]), {}).get("label"))
+                models=[_entry(e, tables, catalog.get((e["agent"], e["model"]), {}).get("label"), names)
                         for e in entries])
 
 

@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from modelier import arena, epoch, openrouter, score
 from modelier.policy import PolicyError
+from test_epoch import Response
 
 EXAMPLE = Path(__file__).parents[1] / "examples" / "models.json"
 ENTRY = {"agent": "orchard-cli", "model": "crown-2-1"}
@@ -178,6 +179,21 @@ class Indexes(unittest.TestCase):
         self.assertIn("  Artificial Analysis: coding agent -, intelligence -, strategy and operations -",
                       list(score.lines(self.result())))
 
+    def test_builds_without_an_index(self):
+        rows = [index_row(name="plum")]
+        for build in ("plum-0101", "plum-20300101"):
+            names = ["pear", "plum", build]
+            entry = dict(ENTRY, model="fruit/plum")
+            found = score._entry(entry, {"openrouter": rows}, None, {"openrouter": names})
+            self.assertEqual((found["status"], found["scores"]), ("ambiguous", []))
+            self.assertEqual(found["matches"]["openrouter"]["candidates"], ["plum", build])
+            alias = dict(entry, names={"openrouter": "plum"})
+            found = score._entry(alias, {"openrouter": rows}, None, {"openrouter": names})
+            self.assertEqual((found["status"], found["scores"]), ("rated", rows))
+            # The undated model is also a possible name when only the dated build has a score.
+            found = score._entry(entry, {"openrouter": [index_row(name=build)]}, None, {"openrouter": names})
+            self.assertEqual(found["matches"]["openrouter"]["candidates"], ["plum", build])
+
     def test_saved_file(self):
         data = self.result(index_row(), index_row("strategy_and_ops_index", "work"))
         self.path.write_text(json.dumps(data))
@@ -211,7 +227,7 @@ class Network(unittest.TestCase):
     def test_pages_and_request(self):
         first = dict(rows=[item()] * 100, num_rows_total=101)
         last = dict(rows=[item(category="work")], num_rows_total=101)
-        self.open.side_effect = [io.BytesIO(json.dumps(p).encode()) for p in
+        self.open.side_effect = [Response(json.dumps(p).encode()) for p in
                                  [first, last, page(item()), page(item(category="overall"))]]
         rows = arena.snapshot(False, self.warn)["rows"]
         self.assertEqual(len(rows), 103)
@@ -235,7 +251,7 @@ class Network(unittest.TestCase):
     def test_huge_integer_only_discards_its_row(self):
         body = json.dumps(page(item(rank="huge"), item())).replace('"huge"', "9" * 5000)
         other = json.dumps(page(item(category="overall")))
-        self.open.side_effect = [io.BytesIO(b.encode()) for b in (body, other, other)]
+        self.open.side_effect = [Response(b.encode()) for b in (body, other, other)]
         self.assertEqual(len(arena.snapshot(False, self.warn)["rows"]), 3)
 
     def test_redirect(self):
@@ -257,7 +273,7 @@ class Network(unittest.TestCase):
     def test_invalid_response_and_limits(self):
         for body in (b"MARKER", b" " * (5 * 1024 * 1024) + b"{}", b"[]",
                      b'{"rows":[],"num_rows_total":1}', b'{"rows":[],"num_rows_total":2001}'):
-            self.open.return_value = io.BytesIO(body)
+            self.open.return_value = Response(body)
             with self.assertRaises(arena.ScoreError) as err:
                 arena.snapshot(False, self.warn)
             self.assertNotIn("MARKER", str(err.exception))
@@ -306,6 +322,19 @@ class Network(unittest.TestCase):
             self.cache.write_text("broken")
             with self.assertRaises(arena.ScoreError):
                 arena.snapshot(False, self.warn)
+
+    def test_short_answer_keeps_the_cache(self):
+        def answers(missing=0, status=200):
+            body = json.dumps(page(item(category="overall"))).encode()
+            headers = {"Content-Length": str(len(body) + missing)}
+            return [Response(body, status, headers) for _ in range(3)]
+
+        self.open.side_effect = answers()
+        old = arena.snapshot(False, self.warn)
+        for bad in (answers(missing=1), answers(status=206)):
+            self.open.side_effect = bad
+            self.assertEqual(arena.snapshot(True, self.warn), old)
+            self.assertIn("cannot refresh Arena, using cached data aged", self.warn.call_args.args[0])
 
     def test_home_cache(self):
         with patch.dict(os.environ, XDG_CACHE_HOME="", HOME=str(self.root)), \

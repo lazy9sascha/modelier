@@ -386,6 +386,8 @@ Arena and Epoch AI use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 from OpenRouter are under the Artificial Analysis terms, and a credit is required.
 The command uses HTTPS, refuses redirects, needs no key and sends no model IDs or user data.
 Each request has a 30 second timeout. The command skips invalid rows.
+An answer is complete only with status 200 and, if it has the header `Content-Length`, with that
+number of bytes. An answer that is not complete is a failed request, for all sources.
 
 - [Arena (LMArena)](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset)
   supplies three tables from `datasets-server.huggingface.co`. Each table has a limit of
@@ -409,6 +411,8 @@ The command reads the list `data` of OpenRouter. Each model has an `id` and can 
 | `intelligence_index` | `intelligence_index` | `overall` |
 | `strategy_and_ops_index` | `strategy_and_ops_index` | `work` |
 
+- The response fails if `links.next` has a value, or if `total_count` is not equal to the number
+  of models in `data`. Without these fields, the command accepts the response.
 - A valid value is a number from 0 to 100. `null` means that there is no measurement. It gives
   no score and is not zero.
 - An ID that starts with `~` or contains `:` is another name or a price variant. The command
@@ -417,6 +421,9 @@ The command reads the list `data` of OpenRouter. Each model has an `id` and can 
   name, also with a different case or punctuation, no score has this name.
 - The source gives the best result of all agents and efforts. It is not the result of one
   effort, so `effort` is `null`.
+- `openrouter.json` also has `names`: the name of each model that is not another name or a price
+  variant, also without an index. The command uses them to find dated builds. A cache file
+  without `names` is not valid, and the command requests the data again.
 
 The command saves accepted rows in `arena.json`, `epoch.json` and `openrouter.json` under
 `$XDG_CACHE_HOME/modelier/` or `~/.cache/modelier/`. Data less than 24 hours old
@@ -441,7 +448,8 @@ Check each source separately. One `names.epoch` applies to both Epoch tables. A
 - With a name for the source, look for that name only. Otherwise a build ending in
   `-YYYYMMDD` or `-MMDD` after the requested name makes the match `ambiguous`, even with
   an exact match. List all possible names and give no scores from that source.
-  Otherwise an equal name is `rated` and a missing name is `unrated`.
+  Otherwise an equal name is `rated` and a missing name is `unrated`. For OpenRouter, a build
+  without an index also counts, and it gets no score.
 - Prefer `--scan` because an ID can match the wrong version. For an automatic match,
   compare the numbers in the scan label after the last ` / ` with those in each matching
   name. Read each group of digits with its decimal parts as one number, such as `2.1`.

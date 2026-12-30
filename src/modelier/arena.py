@@ -34,10 +34,13 @@ class _Redirect(HTTPRedirectHandler):
 
 
 def download(url, limit):
+    """Return the complete answer of up to limit bytes."""
     request = Request(url, headers={"User-Agent": "modelier"})
     with build_opener(_Redirect()).open(request, timeout=30) as response:
+        status, length = response.status, response.headers.get("Content-Length")
         body = response.read(limit + 1)
-    if len(body) > limit:
+    # A read with a limit returns a short answer without an error.
+    if status != 200 or len(body) > limit or length is not None and int(length) != len(body):
         raise ValueError
     return body
 
@@ -177,7 +180,7 @@ def write_json(path, data, check=None):
             temporary.unlink(missing_ok=True)
 
 
-def _cached(path, now, validate, complete):
+def _cached(path, now, validate, complete, extra):
     try:
         data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
         # Arena snapshots from before the cost field remain usable offline.
@@ -187,7 +190,7 @@ def _cached(path, now, validate, complete):
                     row.setdefault("cost_usd", None)
         if (isinstance(data, dict) and _timestamp(data.get("fetched_at"))
                 and isinstance(data.get("rows"), list) and all(map(validate, data["rows"]))
-                and complete(data["rows"])):
+                and complete(data["rows"]) and (extra is None or extra(data))):
             fetched = datetime.fromisoformat(data["fetched_at"][:-1] + "+00:00")
             if fetched <= now:
                 return data, int((now - fetched).total_seconds())
@@ -200,19 +203,22 @@ def snapshot(refresh, warn):
     return cached_snapshot("Arena", _fetch, valid_score, _complete, refresh, warn)
 
 
-def cached_snapshot(name, fetch, validate, complete, refresh, warn):
+def cached_snapshot(name, fetch, validate, complete, refresh, warn, extra=None):
+    """A source with more fields than rows gives extra, which checks them. Its fetch returns all."""
     path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "modelier" / (name.lower() + ".json")
-    old, age = _cached(path, datetime.now(timezone.utc), validate, complete)
+    old, age = _cached(path, datetime.now(timezone.utc), validate, complete, extra)
     if old and age < 86400 and not refresh:
         return old
     try:
-        rows = fetch()
+        fields = fetch()
     except (OSError, HTTPException, ValueError, RecursionError, OverflowError):
         if old is None:
             raise ScoreError(f"cannot read {name} and no cache is available") from None
         warn(f"cannot refresh {name}, using cached data aged {age} seconds")
         return old
-    data = {"fetched_at": _utc(datetime.now(timezone.utc)), "rows": rows}
+    if extra is None:
+        fields = {"rows": fields}
+    data = {"fetched_at": _utc(datetime.now(timezone.utc)), **fields}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json(path, data)

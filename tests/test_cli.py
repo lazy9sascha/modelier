@@ -842,6 +842,24 @@ class ScoreTests(CliCase):
         self.assertEqual(first["matches"]["openrouter"], dict(status="unrated", candidates=[]))
         self.assertEqual(first["status"], "rated")
 
+    def test_dated_build_without_an_index(self):
+        indexes = dict(coding_agent_index=40, intelligence_index=55, strategy_and_ops_index=48)
+        plum = {"id": "fruit/plum", "benchmarks": {"artificial_analysis": indexes}}
+        models = self.file({"schema": 1, "models": [{"agent": "orchard-cli", "model": "fruit/plum"}]},
+                           "plum.json")
+        empty = dict.fromkeys(indexes)
+        for build in ({"id": "fruit/plum-0101"},
+                      {"id": "fruit/plum-20300101", "benchmarks": {"artificial_analysis": empty}}):
+            self.bodies[openrouter.SOURCE["url"]] = json.dumps({"data": [plum, build]}).encode()
+            # The second run reads the cache.
+            for refresh in (("--refresh",), ()):
+                with self.subTest(build["id"], refresh=refresh):
+                    code, out, _ = self.main("score", "--models", models, "--json", *refresh)
+                    entry = json.loads(out)["models"][0]
+                    self.assertEqual((code, entry["status"], entry["scores"]), (3, "ambiguous", []))
+                    self.assertEqual(entry["matches"]["openrouter"]["candidates"],
+                                     ["plum", build["id"].split("/")[1]])
+
     def test_errors_and_no_scores(self):
         self.download.side_effect = TimeoutError()
         self.assert_error(self.main("score"), "--models")
