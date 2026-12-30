@@ -424,7 +424,7 @@ class PolicyTests(PlanCase):
             for task in TIERS:
                 for domain in DOMAINS:
                     answer = select_route(policy, task, domain, readings, NOW,
-                                          exclude_vendors=[author["vendor"]])
+                                          authors=[author["route"]])
                     chosen = [answer["primary"], *answer["alternatives"]]
                     self.assertNotIn(vendor, [r["vendor"].casefold() for r in chosen if r])
                     if domain == "review":

@@ -81,5 +81,8 @@
       "when_grade": ["GREEN"]
     },
     {"route": "cook", "after": [], "before": ["sommelier"], "when_grade": ["GREEN", "AMBER"]}
+  ],
+  "prefer": [
+    {"tiers": ["frontier"], "domains": ["coding"], "groups": [["chef", "sommelier"]]}
   ]
 }

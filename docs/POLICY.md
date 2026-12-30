@@ -26,6 +26,7 @@ The policy does not show if Orca can run a route. It also does not contain priva
 | `cells` | Yes | The routes for each type of task. |
 | `adjust` | No | Rank changes for a period or for some hours. The default is an empty list. |
 | `order` | No | Fixed positions between routes. The default is an empty list. |
+| `prefer` | No | Groups of routes to select by quota. The default is an empty list. |
 
 ## `settings`
 
@@ -155,7 +156,7 @@ A route is one model in one agent. You select its ID. Only `extra_pools` is opti
 |---|---|
 | `agent` | The tool that runs the model. |
 | `model` | The model ID that the agent uses. |
-| `vendor` | The company that made the model. `--exclude-vendor` uses this value. |
+| `vendor` | The company that made the model. `--author` and `--exclude-vendor` compare this value without case or surrounding whitespace. |
 | `pool` | The main pool ID in `settings.pools`. |
 | `extra_pools` | A list of distinct IDs in `settings.pools`, excluding the main pool. The default is `[]`. |
 
@@ -231,6 +232,20 @@ Each item puts one route in a fixed position relative to other routes.
 | `domains` | All domains | The domains where the item applies. `*` is not permitted. |
 
 `after` and `before` must not contain `route`, and must not have a route in common. If the item cannot obey both of them, `before` wins.
+
+## `prefer[]`
+
+Use `order` for a fixed position that depends on the grade. Use `prefer` to choose among routes by the time until reset and the quota left. Modelier applies `prefer` after all `order` items.
+
+```json
+{"tiers": ["standard"], "domains": ["coding"], "groups": [["cook", "sommelier"], ["gardener"]]}
+```
+
+Here, Modelier prefers the less used of `cook` and `sommelier` for standard coding. The second group comes next. An expiring main pool takes priority across groups. Only available `GREEN` routes qualify, and none of their main or extra pools can be `OVER_DAILY`. The emergency and one-route-per-agent rules still apply.
+
+- `groups` is a required, nonempty list of nonempty lists. Each route ID can appear once per item.
+- `tiers` and `domains` follow the rules of `order`. At most one item can cover a given tier and domain.
+- Usage is the highest percentage across the main and extra pools, ignoring expiring windows. An unmetered pool or a pool with only expiring windows counts as zero. A pool with only a balance puts the route after routes with known percentages in the same expiry class and group.
 
 ## Load a policy in Python
 

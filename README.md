@@ -184,6 +184,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 | `--policy <file>` | The policy file. Necessary. |
 | `--tier <tier>` | `trivial`, `fast`, `standard` or `frontier`. Necessary. |
 | `--domain <domain>` | The kind of work, for example `coding`. Necessary. |
+| `--author <route>` | Exclude the vendor of the route that wrote the work under review. Repeat for each author. You can also use `--exclude-vendor`. |
 | `--exclude-vendor <name>` | A vendor to exclude. Can be given more than one time. |
 | `--allow-overflow <pool>` | Permits paid extra usage for one pool. Can be given more than one time. |
 | `--usage <source>` | `orca`, a file, or `-` for standard input. Repeatable. Orca is the default when neither source option is given. |

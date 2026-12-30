@@ -8,7 +8,7 @@ from typing import Iterable
 from zoneinfo import ZoneInfo
 
 from .grade import _evidence_problem, _is_blind, grade_pool
-from .policy import DOMAINS, TIERS
+from .policy import DOMAINS, TIERS, vendor_key
 
 
 _MAX_SELECTED = 3
@@ -24,7 +24,7 @@ _MAX_NOW = 253402214400
 
 def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: float, *,
                  exclude_vendors=(), allow_overflow=(), sessions=None, max_age=None,
-                 withheld=()) -> dict:
+                 withheld=(), authors=()) -> dict:
     """Return the best route, a maximum of two alternatives, and each rejected route."""
     if tier not in TIERS:
         raise ValueError(f"unknown tier: {tier!r}")
@@ -41,7 +41,12 @@ def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: 
         raise ValueError(f"now: must be a number from {_MIN_NOW} to {_MAX_NOW}")
     if max_age is not None and not (_is_number(max_age) and 0 <= max_age < math.inf):
         raise ValueError("max_age: must be null or a finite number of 0 or more")
-    excluded = {vendor.casefold() for vendor in exclude_vendors}
+    excluded = {vendor_key(vendor) for vendor in exclude_vendors}
+
+    for name in _names(authors, "authors"):
+        if name not in policy["routes"]:
+            raise ValueError("authors: unknown route")
+        excluded.add(vendor_key(policy["routes"][name]["vendor"]))
 
     withheld = set(_names(withheld, "withheld"))
     readings = list(readings)
@@ -88,6 +93,10 @@ def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: 
         if _in_scope(item, tier, domain):
             _apply_order(item, available)
             _apply_order(item, fallback)
+    for item in policy.get("prefer", ()):
+        if _in_scope(item, tier, domain):
+            _apply_prefer(item, available + fallback, policy["routes"], grades)
+            break
     selected = (_select(available) + _select(fallback))[:_MAX_SELECTED]
     return {
         "schema": 1, "tier": tier, "domain": domain,
@@ -131,7 +140,7 @@ def _grade(pool, readings, settings, now, max_age):
 
 def _rejection(route, pool, pool_grade, excluded, allow_overflow):
     """Return the first reason that applies, or None for an available route."""
-    if route["vendor"].casefold() in excluded:
+    if vendor_key(route["vendor"]) in excluded:
         return "excluded_vendor"
     veto = pool["vetoed_by"]
     if veto is not None and pool_grade(veto)["grade"] == "RED":
@@ -233,6 +242,41 @@ def _apply_order(item, available):
     moved["score"] = _round(min(before) - _GAP if before else max(after) + _GAP)
 
 
+def _pool_usage(grade):
+    """A balance alone sorts after any known percentage."""
+    windows = grade["windows"].values()
+    percentages = [w for w in windows if w["used_pct"] is not None]
+    if windows and not percentages:
+        return math.inf
+    return max((w["used_pct"] for w in percentages if not w["expiring"]), default=0)
+
+
+def _apply_prefer(item, available, routes, grades):
+    groups = {name: index for index, group in enumerate(item["groups"]) for name in group}
+    preferred = []
+    limit = math.inf
+    for candidate in available:
+        result = candidate["result"]
+        name = result["route"]
+        route = routes[name]
+        main = grades[route["pool"]]
+        pools = [main] + [grades[pool] for pool in route["extra_pools"]]
+        if (name not in groups or result["grade"] != "GREEN"
+                or any(pool["pace_state"] == "OVER_DAILY" for pool in pools)):
+            limit = min(limit, result["score"])
+            continue
+        # Stable sorting preserves cell order when all five keys tie.
+        key = (not main["expiring"], groups[name], max(map(_pool_usage, pools)),
+               result["score"], candidate["rank"])
+        preferred.append((key, result))
+
+    preferred.sort(key=lambda pair: pair[0])
+    for _, result in reversed(preferred):
+        if result["score"] >= limit:
+            result["score"] = _round(limit - _GAP)
+        limit = result["score"]
+
+
 def _select(available):
     """Take one route for each agent, then fill the free positions."""
     # The sort is stable, so the order of the cell decides the last ties.
@@ -247,9 +291,10 @@ def _select(available):
 
 
 def _warnings(exclude_vendors, routes):
-    known = {route["vendor"].casefold() for route in routes.values()}
+    known = {vendor_key(route["vendor"]) for route in routes.values()}
     result = {}
     for vendor in exclude_vendors:
-        if vendor.casefold() not in known:
-            result.setdefault(vendor.casefold(), f"excluded vendor {vendor!r} has no route in the policy")
+        key = vendor_key(vendor)
+        if key not in known:
+            result.setdefault(key, f"excluded vendor {vendor!r} has no route in the policy")
     return list(result.values())

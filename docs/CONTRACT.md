@@ -131,7 +131,7 @@ The time zone `UTC` works without time zone data on the system. This applies to 
 
 ## Policy routes
 
-`load_policy(path)` and `parse_policy(data)` return one object with `settings`, `routes`, `cells`, `adjust` and `order`. Both raise `PolicyError` for a policy that is not valid.
+`load_policy(path)` and `parse_policy(data)` return one object with `settings`, `routes`, `cells`, `adjust`, `order` and `prefer`. Both raise `PolicyError` for a policy that is not valid.
 
 ```json
 {
@@ -152,6 +152,9 @@ The time zone `UTC` works without time zone data on the system. This applies to 
   ],
   "order": [
     {"route": "cook", "tiers": ["fast"], "domains": ["coding"], "after": [], "before": "*", "when_grade": ["GREEN"]}
+  ],
+  "prefer": [
+    {"tiers": ["standard"], "domains": ["coding"], "groups": [["cook"]]}
   ]
 }
 ```
@@ -160,7 +163,8 @@ The time zone `UTC` works without time zone data on the system. This applies to 
 - The tiers are `trivial`, `fast`, `standard` and `frontier`.
 - The domains are `coding`, `agentic`, `reasoning`, `planning`, `review`, `writing`, `knowledge`, `korean`, `visual`, `classification` and `general`.
 - The domain `*` applies when a tier has no cell for the domain.
-- An `adjust` or `order` item without `tiers` or `domains` applies to all of them.
+- An `adjust`, `order` or `prefer` item without `tiers` or `domains` applies to all of them.
+- `prefer` defaults to `[]`. Each item requires `groups`, a nonempty list of nonempty lists of route IDs. An ID can appear once per item. The optional `tiers` and `domains` follow the rules of `order`. If two items cover the same tier and domain, the error names the second item.
 - `before` is a list of route IDs, or `*` for each route that is not in `after`.
 - In `days`, 0 is Monday.
 - `effort` is optional. Its default is `null`.
@@ -179,19 +183,20 @@ The caller filters routes for availability, privacy, capabilities and catalog st
 ```python
 select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: float, *,
              exclude_vendors=(), allow_overflow=(), sessions=None, max_age=None,
-             withheld=()) -> dict
+             withheld=(), authors=()) -> dict
 ```
 
-`policy` is the object from `parse_policy`. `readings` has the readings of all pools. The function is pure and does not change its arguments.
+`policy` is the object from `parse_policy`. `readings` has the readings of all pools. The function is pure and does not change its arguments. An older policy without `prefer` behaves as if it had `prefer: []`.
 
-- `exclude_vendors` contains vendor names. Upper case and lower case do not matter.
+- `exclude_vendors` contains vendor names. Vendor comparisons ignore case and surrounding whitespace.
+- `authors` contains route IDs from anywhere in the policy, including outside the selected cell. Each author excludes its vendor in addition to `exclude_vendors`. An unknown route ID raises `ValueError`.
 - `allow_overflow` contains the pool IDs for which the caller permits paid extra usage.
 - `sessions` is `null`, or an object with the number of active sessions for each pool ID. A missing or bad number counts as 0. An integer that is too large for a float is a bad number. A number can have a fraction.
 - `max_age` is `null`, or the maximum age of a reading in seconds: a finite number of 0 or more. A boolean or each other value raises `ValueError`. If not, a bad value could stop the age check.
 - `now` is a number from 86400 to 253402214400. Each other value raises `ValueError`, because a local time outside this range can be impossible.
 - An unknown tier, domain or pool ID in `allow_overflow` raises `ValueError`.
 - `withheld` contains pool IDs for which the source withheld usage data. A listed pool cannot use the blind exception. Without a reading its grade is `UNKNOWN` and its reason is `no reading`. If it has a reading, the usual rules apply.
-- `exclude_vendors`, `allow_overflow` and `withheld` are a list, a tuple or a set of strings. One string, or an item that is not a string, raises `ValueError`. If not, the function could ignore an exclusion.
+- `authors`, `exclude_vendors`, `allow_overflow` and `withheld` are a list, a tuple or a set of strings. One string, or an item that is not a string, raises `ValueError`. If not, the function could ignore an exclusion.
 
 ### Result
 
@@ -211,14 +216,14 @@ select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: floa
 - Each selected route has `blind: true` if the blind exception applies to its main pool or any extra pool. Otherwise it has `blind: false`. A veto pool alone never sets this flag.
 - `reason` of a selected route starts with the main pool reason. Append the ID and reason of each extra pool that is blind, has the worst grade or has the highest quota penalty, including ties, in list order.
 - `rejected` has the routes of the cell that are not available, in the order of the cell.
-- `warnings` has one text for each excluded vendor that has no route in the policy. Sort the original names in ascending Unicode order before ignoring case for matching and removing duplicates. A wrong name must not stay hidden.
+- `warnings` has one text for each excluded vendor that has no route in the policy. Sort the original names in ascending Unicode order before ignoring case and surrounding whitespace for matching and removing duplicates. A wrong name must not stay hidden.
 
 ### Steps
 
 1. **Cell.** Take the cell of the domain. If the tier has no such cell, take `*`. If neither exists, no route is available.
 2. **Pool grade.** Use `grade_pool` for the main pool and each extra pool. If a required window is missing or the age from a window's `observed_ts` exceeds either `max_age` limit, the pool is `UNKNOWN`. A pool that is `RED` stays `RED`.
 3. **Rejection.** Skip the `UNKNOWN` rejection for each main or extra pool that qualifies for the blind exception. Use the first reason that applies:
-   - `excluded_vendor`
+   - `excluded_vendor` if the vendor matches an explicit exclusion or any author vendor
    - `vetoed_by_<pool>`: the pool in `vetoed_by` is `RED`. Only the grade of that one pool counts. This reason also applies when the caller permits overflow.
    - `limited_by_<pool>` for the first extra pool that is `RED` or `UNKNOWN`, even with permission for paid usage. Only the main pool can use overflow. Only its direct `vetoed_by` applies.
    - `overflow_not_permitted`: the pool is `RED` and has `overflow`, but the caller does not permit it.
@@ -233,7 +238,11 @@ select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: floa
 
    A route that uses permitted overflow gets the rank, 200, `0.15 ×` the main pool used percentage (1000 as a maximum) and the session penalty. Its result has `overflow: true` and the grade `RED`.
 6. **Order items.** Apply the items in the order of the policy. An item applies when its route is available and its route grade is in `when_grade`. Compare only with available routes that have the same `blind` flag. If the score is above each `after` route and below each `before` route, change nothing. If not, the new score is `0.01` below the lowest `before` route. Without an available `before` route, it is `0.01` above the highest `after` route.
-7. **Selection.** Complete both passes for non-blind routes before using blind routes for any remaining positions. This applies to the primary and alternatives, including paid overflow and emergency routes. Within each group, sort by the score. If two scores are the same, the lower rank from step 4 comes first, and then the order of the cell. The first pass takes one route for each agent and ignores emergency routes. The second pass fills the free positions from all available routes, in the same order.
+7. **Preferred routes.** Apply the `prefer` item for the requested tier and domain, if any. A route in its groups qualifies only if available, graded `GREEN` and free of `OVER_DAILY` in every main and extra pool. Blind routes and paid overflow never qualify.
+   - Sort qualifying routes first by expiring main pool (expiring first across all groups), then by group in policy order, lower used percentage, lower score, lower adjusted rank and finally cell order.
+   - Use the highest percentage across the main and extra pools. Ignore expiring windows. Unmetered pools and pools with only expiring windows count as zero. A pool with only a balance puts the route after those with a known percentage for every pool within the same expiry class and group.
+   - Keep all other available scores unchanged. Start with their lowest score as the limit, or no limit if all qualify. Visit qualifying routes from last to first. If a score is at or above the limit, set it to `0.01` below the limit. Round to two decimals and use the resulting score as the next limit.
+8. **Selection.** Complete both passes for non-blind routes before using blind routes for any remaining positions. This applies to the primary and alternatives, including paid overflow and emergency routes. Within each group, sort by the score. If two scores are the same, the lower rank from step 4 comes first, and then the order of the cell. The first pass takes one route for each agent and ignores emergency routes. The second pass fills the free positions from all available routes, in the same order.
 
 ## Orca usage
 
@@ -287,6 +296,7 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 |---|---|
 | `--policy <file>` | The policy file. Necessary. |
 | `--tier`, `--domain` | The type of the task. Necessary. |
+| `--author <route>` | Exclude the vendor of this author route. Repeatable with other authors and `--exclude-vendor`. An unknown route gives exit 2 and an error naming only the option, without its value. |
 | `--exclude-vendor <name>` | A vendor to exclude. The caller can give it more than one time. |
 | `--allow-overflow <pool>` | Permits paid extra usage for one pool. The caller can give it more than one time. |
 | `--usage <source>` | `orca`, a file, or `-` for standard input. Repeatable. |
@@ -579,7 +589,7 @@ reading and no score.
 
 ### Reviewers, pools and warnings
 
-A reviewer is a leader with a different vendor than the author. Vendors compare without case,
+A reviewer is a leader with a different vendor than the author. Vendors compare without case or surrounding whitespace,
 as in `route`. The agent and the pool make no difference. A pool with models in two or more
 tiers is shared, because their use counts against one quota.
 

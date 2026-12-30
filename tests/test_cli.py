@@ -213,6 +213,17 @@ class OptionTests(CommandCase):
         self.assertEqual([item["reason"] for item in result["rejected"]], ["excluded_vendor"] * 2)
         self.assertEqual(len(result["warnings"]), 1)
 
+    def test_author_routes_and_explicit_exclusion(self):
+        result = self.result(BOTH, "--author", "chef", "--author", "sommelier",
+                             "--exclude-vendor", " GARDEN ", code=3)
+        self.assertEqual([item["reason"] for item in result["rejected"]], ["excluded_vendor"] * 3)
+        self.assertEqual(result["warnings"], [])
+
+    def test_unknown_author_stops_before_usage_and_hides_the_value(self):
+        with mock.patch.object(cli, "read_usage") as read:
+            self.assert_error(self.route("--author", "cook", "--author", MARKER), "--author")
+        read.assert_not_called()
+
     def test_allow_overflow(self):
         full = [reading("bistro", 95), reading("cellar", 95)]
         denied = self.result(full)

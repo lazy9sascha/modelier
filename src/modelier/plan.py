@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import arena
 from .arena import EFFORTS, ScoreError
-from .policy import TIERS as TASKS, parse_policy
+from .policy import TIERS as TASKS, parse_policy, vendor_key
 from .scan import _utc
 from .score import TIERS, _catalog, best, credits, load_scores, read_models
 
@@ -132,7 +132,7 @@ def _single_leaders(models, warnings):
     vendors, pools = {}, {}
 
     def conflict(model):
-        for kind, owners, key in (("vendor", vendors, model["vendor"].casefold()),
+        for kind, owners, key in (("vendor", vendors, vendor_key(model["vendor"])),
                                   ("pool", pools, model["pool"])):
             if owners.get(key, model["route"]) != model["route"]:
                 return kind, owners[key]
@@ -147,7 +147,7 @@ def _single_leaders(models, warnings):
             continue
         if found:
             warnings.append("{}: uses the same {} as the leader {}".format(model["route"], *found))
-        vendors.setdefault(model["vendor"].casefold(), model["route"])
+        vendors.setdefault(vendor_key(model["vendor"]), model["route"])
         pools.setdefault(model["pool"], model["route"])
     for model in models:
         if model["tier"] != "leader" and model["suggested"] == "leader" and conflict(model):
@@ -183,13 +183,13 @@ def _policy(settings, models, tiers):
 
 def _review(models, leaders, warnings):
     for model in models:
-        vendor = model["vendor"].casefold()
-        others = [leader for leader in leaders if leader["vendor"].casefold() != vendor]
+        vendor = vendor_key(model["vendor"])
+        others = [leader for leader in leaders if vendor_key(leader["vendor"]) != vendor]
         model["reviewers"] = [leader["route"] for leader in others]
         if not others:
             warnings.append(f"{model['route']}: has no reviewer from a different vendor, "
                             "so high-risk changes do not have two reviewers")
-        elif len({leader["vendor"].casefold() for leader in others}) < 2:
+        elif len({vendor_key(leader["vendor"]) for leader in others}) < 2:
             warnings.append(f"{model['route']}: high-risk changes do not have two reviewers "
                             "from two vendors")
 
@@ -202,7 +202,7 @@ def _second_opinion(models, key, name, led, warnings):
         rank = model[key]["rank"]
         if model["tier"] == "leader" and model["decided_by"] == "score" and rank > _INDEX_LOW:
             warnings.append(f"{model['route']}: is a leader from Arena, but its {name} rank is {rank}")
-        elif model["vendor"].casefold() not in led and rank <= _LEADER_RANK:
+        elif vendor_key(model["vendor"]) not in led and rank <= _LEADER_RANK:
             warnings.append(f"{model['route']}: is not a leader, but its {name} rank is {rank}")
 
 
@@ -254,10 +254,10 @@ def plan(models_file, scores_file, scan_file=None):
     for pool in pools.values():
         pool["shared"] = len({m["tier"] for m in pool["models"]}) > 1
     for name, group in tiers.items():
-        if len(group) > 1 and len({m["vendor"].casefold() for m in group}) == 1:
+        if len(group) > 1 and len({vendor_key(m["vendor"]) for m in group}) == 1:
             warnings.append(f"all models of the {name} tier have one vendor")
     _review(models, tiers["leader"], warnings)
-    led = {m["vendor"].casefold() for m in tiers["leader"]}
+    led = {vendor_key(m["vendor"]) for m in tiers["leader"]}
     _second_opinion(models, "epoch", "Epoch", led, warnings)
     _second_opinion(models, "coding_agent", "coding agent", led, warnings)
     policy = _policy(data["settings"], models, tiers)

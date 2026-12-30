@@ -79,6 +79,8 @@ def _parser():
     route.add_argument("--policy", required=True, metavar="FILE", help="the policy file")
     route.add_argument("--tier", required=True, choices=TIERS)
     route.add_argument("--domain", required=True, choices=DOMAINS)
+    route.add_argument("--author", action="append", default=[], metavar="ROUTE",
+                       help="exclude the vendor of an author route; can be given more than one time")
     route.add_argument("--exclude-vendor", action="append", default=[], metavar="NAME",
                        help="a vendor to exclude; can be given more than one time")
     route.add_argument("--allow-overflow", action="append", default=[], metavar="POOL",
@@ -191,6 +193,8 @@ def _route(args) -> dict:
             raise _InputError("--now: is not valid with --usage orca")
         now = datetime.fromisoformat(_time(args.now, "--now")).timestamp()
     policy = load_policy(args.policy)
+    if any(name not in policy["routes"] for name in args.author):
+        raise _InputError("--author: unknown route")
     for pool in args.allow_overflow:
         if pool not in policy["settings"]["pools"]:
             raise _InputError(f"--allow-overflow: {pool!r} is an unknown pool")
@@ -200,7 +204,7 @@ def _route(args) -> dict:
         result = select_route(policy, args.tier, args.domain, usage["readings"],
                               time.time() if now is None else now,
                               withheld=usage.get("withheld", ()), exclude_vendors=args.exclude_vendor,
-                              allow_overflow=args.allow_overflow, max_age=args.max_age)
+                              authors=args.author, allow_overflow=args.allow_overflow, max_age=args.max_age)
     except (OverflowError, ValueError):
         if now is None:
             raise

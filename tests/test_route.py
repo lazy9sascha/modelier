@@ -72,6 +72,107 @@ class RouteCase(unittest.TestCase):
                          list(expected))
 
 
+class PreferTests(RouteCase):
+    def test_after_order_scope_and_old_policy(self):
+        policy = build(("ash", 10), ("elm", 20),
+                       order=[dict(route="elm", after=[], before="*", when_grade=["GREEN"])],
+                       prefer=[dict(groups=[["ash"]], tiers=["fast"], domains=["coding"])])
+        self.assert_routes(self.fresh(policy), ("ash", 9.98), ("elm", 9.99))
+        self.assert_routes(self.fresh(policy, domain="review"), "elm", "ash")
+        policy["cells"]["standard"] = policy["cells"]["fast"]
+        self.assert_routes(self.fresh(policy, tier="standard"), "elm", "ash")
+        del policy["prefer"]
+        self.assert_routes(self.fresh(policy), "elm", "ash")
+
+    def test_group_and_expiring_priority_with_short_window(self):
+        policy = build(("ash", 10), ("elm", 300), ("oak", 1),
+                       prefer=[dict(groups=[["ash"], ["oak", "elm"]])])
+        rows = [reading("ash", 40), reading("elm", 5), reading("oak", 1)]
+        self.assert_routes(self.select(policy, *rows), "ash", "oak", "elm")
+        rows = [reading("ash", 0), expiring("elm", 95), expiring("oak", 80),
+                reading("oak", 50, "5h")]
+        self.assert_routes(self.select(policy, *rows), "elm", "oak", "ash")
+
+    def test_equal_usage_then_score_rank_and_cell_order(self):
+        policy = build(("ash", 10), ("elm", 5), ("oak", 5),
+                       prefer=[dict(groups=[["oak", "elm", "ash"]])])
+        self.assert_routes(self.fresh(policy, sessions={"elm": 1, "oak": 1}),
+                           ("elm", 9.98), ("oak", 9.99), ("ash", 10))
+        self.assert_routes(self.fresh(policy, sessions={"elm": 2}),
+                           ("oak", 5), ("ash", 10), ("elm", 15))
+
+    def test_extra_usage_and_expiry(self):
+        policy = build(("ash", 1), ("elm", 20), pools={"root": {}},
+                       prefer=[dict(groups=[["ash", "elm"]])])
+        policy["routes"]["ash"]["extra_pools"] = ["root"]
+        rows = [reading("ash", 1), reading("elm", 15)]
+        self.assert_routes(self.select(policy, *rows, reading("root", 20)), "elm", "ash")
+        self.assert_routes(self.select(policy, *rows, expiring("root", 90)), "ash", "elm")
+        self.assert_routes(self.select(policy, reading("ash", 30), rows[1], expiring("root")),
+                           "elm", "ash")
+
+    def test_over_daily_lowest_score_in_main_or_extra(self):
+        for pool in ("ash", "root"):
+            policy = build(("ash", 0), ("elm", 300), pools={"root": {}},
+                           prefer=[dict(groups=[["ash"], ["elm"]])])
+            policy["routes"]["ash"]["extra_pools"] = ["root"]
+            rows = [reading(pool, 20, reset_ts=NOW + 7 * DAY),
+                    reading("ash" if pool == "root" else "root", 0), reading("elm", 0)]
+            result = self.select(policy, *rows)
+            self.assert_routes(result, "elm", "ash")
+            other = result["alternatives"][0]
+            self.assertEqual(other["grade"], "GREEN")
+            self.assertEqual(result["primary"]["score"], round(other["score"] - 0.01, 2))
+            del policy["prefer"]
+            self.assertEqual(other, self.select(policy, *rows)["primary"])
+
+    def test_balance_only_unmetered_and_mixed(self):
+        policy = build(("ash", 1), ("elm", 50), ("oak", 100),
+                       pools={"root": {"balance": {"warning": 2, "minimum": 0}},
+                              "oak": {"unmetered": True}},
+                       prefer=[dict(groups=[["ash", "elm", "oak"]])])
+        policy["routes"]["ash"]["extra_pools"] = ["root"]
+        rows = [reading("ash", 1), reading("elm", 20),
+                dict(pool="root", window="balance", balance=5, observed_ts=NOW)]
+        self.assert_routes(self.select(policy, *rows), "oak", "elm", "ash")
+        self.assert_routes(self.select(policy, *rows, reading("root", 10)), "oak", "ash", "elm")
+
+    def test_no_preferred_routes(self):
+        policy = build(("ash", 10), ("elm", 20), ("oak", 0), ("fir", 1),
+                       pools={"elm": {"overflow": True}, "oak": {"blind": True}},
+                       prefer=[dict(groups=[["oak"], ["elm"], ["ash"], ["fir"]])])
+        rows = [reading("ash", 65), reading("elm", 90)]
+        result = self.select(policy, *rows, allow_overflow=["elm"])
+        del policy["prefer"]
+        self.assertEqual(result, self.select(policy, *rows, allow_overflow=["elm"]))
+        self.assert_rejected(result, ("fir", "pool_UNKNOWN"))
+
+    def test_emergency_and_same_agent_still_wait(self):
+        for options, agents in (({"emergency": True}, {}), ({}, {"elm": "ash-cli"})):
+            policy = build(("ash", 50), ("elm", 40, options), ("oak", 0), agents=agents,
+                           prefer=[dict(groups=[["ash"], ["elm"]])])
+            self.assert_routes(self.fresh(policy), ("ash", -0.02), ("oak", 0), ("elm", -0.01))
+
+
+class AuthorTests(RouteCase):
+    def test_vendor_matching_and_warnings(self):
+        policy = build(("ash", 10), ("elm", 20), ("oak", 30),
+                       vendors={"ash": " Birch ", "elm": "BIRCH", "oak": " Fir "})
+        policy["cells"]["fast"]["*"].pop(0)
+        for authors in (["ash"], ("ash",), {"ash"}):
+            result = self.fresh(policy, authors=authors,
+                                exclude_vendors=[" fir", " Maple ", "maple", "birch"])
+            self.assert_rejected(result, ("elm", "excluded_vendor"), ("oak", "excluded_vendor"))
+            self.assertEqual(result["warnings"], ["excluded vendor ' Maple ' has no route in the policy"])
+            self.assert_rejected(self.fresh(policy, authors=authors), ("elm", "excluded_vendor"))
+
+    def test_invalid_author_fails_even_without_a_cell(self):
+        policy = build(("ash", 0))
+        for authors in ("ash", None, {}, [1], ["ash", "missing"], [["ash"]]):
+            with self.subTest(authors=authors), self.assertRaisesRegex(ValueError, "authors"):
+                self.fresh(policy, tier="standard", authors=authors)
+
+
 class BlindTests(RouteCase):
     def test_only_route_and_session_penalty(self):
         policy = build(("fern", 2), pools={"fern": {"blind": True}})

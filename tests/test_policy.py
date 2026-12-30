@@ -124,6 +124,7 @@ class DefaultsTest(PolicyCase):
             "cells": {"fast": {"*": [{"route": "cook", "rank": 10, **slot},
                                      {"route": "wine", "rank": 20, **slot}]}},
             "adjust": [{"route": "cook", "add": 5, "until": None, "hours": None, **every}],
+            "prefer": [],
             "order": [{"route": "cook", "after": [], "before": "*", "when_grade": ["GREEN"], **every}],
         })
 
@@ -558,6 +559,32 @@ class LoadTest(PolicyCase):
         self.assertLess(len(self.assert_load_error(json.dumps({"k" * 9000: 1}), "unknown field")), 120)
 
 
+class PreferTests(unittest.TestCase):
+    def test_defaults_and_scope(self):
+        self.assertEqual(parse_policy(small())["prefer"], [])
+        item = {"groups": [["cook"], ["wine"]]}
+        self.assertEqual(parse_policy(dict(small(), prefer=[item]))["prefer"],
+                         [dict(item, tiers=list(TIERS), domains=list(DOMAINS))])
+        items = [dict(item, tiers=["fast"], domains=["coding"]),
+                 dict(item, tiers=["fast"], domains=["review"]),
+                 dict(item, tiers=["standard"])]
+        self.assertEqual(len(parse_policy(dict(small(), prefer=items))["prefer"]), 3)
+        for other in (item, dict(item, tiers=["fast", "standard"], domains=["coding"])):
+            with self.assertRaisesRegex(PolicyError, r"^prefer\[1\]:"):
+                parse_policy(dict(small(), prefer=[items[0], other]))
+
+    def test_invalid_groups_and_filters(self):
+        item = {"groups": [["cook"]]}
+        for value in (None, {}, [None], [{}], [dict(item, extra=True)],
+                      [dict(item, tiers=[])], [dict(item, domains=["*"])],
+                      [dict(item, tiers=["fast", "fast"])],
+                      *[[{"groups": groups}] for groups in
+                        ([], None, [[]], ["cook"], [["missing"]], [[1]],
+                         [["cook", "cook"]], [["cook"], ["cook"]])]):
+            with self.subTest(value=value), self.assertRaisesRegex(PolicyError, "^prefer"):
+                parse_policy(dict(small(), prefer=value))
+
+
 class ExampleTest(unittest.TestCase):
     def test_examples_show_each_optional_field(self):
         policy = load_policy(EXAMPLE)
@@ -581,7 +608,7 @@ class ExampleTest(unittest.TestCase):
             shown(policy["settings"][name], [data["settings"][name]])
         slots = [slot for tier in data["cells"].values() for cell in tier.values() for slot in cell]
         shown(policy["cells"]["fast"]["*"][0], slots)
-        for name in ("adjust", "order"):
+        for name in ("adjust", "order", "prefer"):
             shown(policy[name][0], data[name])
 
 

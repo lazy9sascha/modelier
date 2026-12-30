@@ -74,7 +74,7 @@ def load_policy(path) -> dict:
 
 def parse_policy(data) -> dict:
     """Return a new, complete policy with all defaults. Raise PolicyError if data is not valid."""
-    data = _object(data, "", ("schema", "routes", "cells"), ("settings", "adjust", "order"))
+    data = _object(data, "", ("schema", "routes", "cells"), ("settings", "adjust", "order", "prefer"))
     if type(data["schema"]) is not int or data["schema"] != 1:
         raise PolicyError("schema: must be 1")
     settings = _settings(data.get("settings", {}))
@@ -85,6 +85,7 @@ def parse_policy(data) -> dict:
         "cells": _cells(data["cells"], routes),
         "adjust": [_adjust(item, path, routes)
                    for item, path in _items(data.get("adjust", []), "adjust", empty=True)],
+        "prefer": _prefer(data.get("prefer", []), routes),
         "order": [_order(item, path, routes)
                   for item, path in _items(data.get("order", []), "order", empty=True)],
     }
@@ -195,6 +196,11 @@ def _check_vetoes(pools: dict) -> None:
             other = pools[other]["vetoed_by"]
 
 
+def vendor_key(name: str) -> str:
+    """Compare vendor names without changing their spelling in results."""
+    return name.strip().casefold()
+
+
 def _routes(value, pools: dict) -> dict:
     result, seen = {}, {}
     for route, item, path in _named(value, "routes"):
@@ -300,6 +306,31 @@ def _order(value, path: str, routes: dict) -> dict:
         "when_grade": _unique(item["when_grade"], f"{path}.when_grade",
                               lambda grade, here: _choice(grade, here, GRADES, "grade")),
     }
+
+
+def _prefer(value, routes: dict) -> list:
+    result = []
+    covered = set()
+    for raw, path in _items(value, "prefer", empty=True):
+        item = _object(raw, path, ("groups",), ("tiers", "domains"))
+        scope = _scope(item, path)
+        cells = {(tier, domain) for tier in scope["tiers"] for domain in scope["domains"]}
+        if covered & cells:
+            raise PolicyError(f"{path}: overlaps an earlier prefer item")
+        covered.update(cells)
+        groups = []
+        seen = set()
+        for group, here in _items(item["groups"], f"{path}.groups"):
+            names = []
+            for name, field in _items(group, here):
+                name = _choice(name, field, routes, "route")
+                if name in seen:
+                    raise PolicyError(f"{field}: is a duplicate")
+                seen.add(name)
+                names.append(name)
+            groups.append(names)
+        result.append({**scope, "groups": groups})
+    return result
 
 
 def _scope(item: dict, path: str) -> dict:

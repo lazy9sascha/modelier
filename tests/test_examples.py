@@ -40,6 +40,13 @@ class ExampleTests(unittest.TestCase):
             with self.subTest(tier):
                 self.assertIsNotNone(primary(policy, tier))
 
+    def test_frontier_coding_prefers_the_less_used_pool(self):
+        policy = load_policy(Path(__file__).parents[1] / "examples" / "policy.json")
+        rows = [dict(pool=name, window="weekly", used_pct=used, observed_ts=NOW)
+                for name, used in (("bistro", 12), ("cellar", 10))]
+        result = select_route(policy, "frontier", "coding", rows, NOW)
+        self.assertEqual(result["primary"]["route"], "sommelier")
+
     def test_each_example_selects_a_route_for_each_tier(self):
         self.assertGreaterEqual(len(EXAMPLES), 4)
         for path in EXAMPLES:
