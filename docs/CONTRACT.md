@@ -308,3 +308,48 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 - Exit 0: a route is available. Exit 3: no route is available. Exit 2: an option, the policy or the usage file is not valid.
 - With exit 3, the output has the same form, and `primary` is `null`.
 - An error goes to the standard error stream as one line, without a traceback. For an unknown option, an unknown command or an extra argument, the full line is `modelier: error: unknown option or extra argument`. It never repeats the unrecognized text. Other errors name the option or field. An error never copies usage data except for a duplicate pool ID already in the policy.
+
+## Scan
+
+```sh
+modelier scan [--agent ID]... [--out FILE] [--json]
+```
+
+A listed model is not always permitted or free. Check the provider's terms and prices before use.
+The scan needs Orca. It does not need a policy file or start a model.
+
+1. Read `result.agents[].id` from `orca agent installed --json`. Keep distinct valid IDs.
+   With one or more `--agent` options, keep only those agents. Each must be installed.
+2. Read the catalogs from `orca agent models --json`. For each selected agent without a usable
+   catalog, run `orca agent models --agent ID --json`. If the bulk command fails, query every
+   selected agent. Run up to four individual queries at once.
+3. Use the same command path as for Orca usage. Each command has 120 seconds. Discard standard
+   error. Never include command output in an error.
+
+With `--json`, write one object to standard output.
+
+```json
+{
+  "schema": 1, "kind": "scan", "scanned_at": "2030-01-01T00:00:00Z",
+  "agents": [
+    {"agent": "orchard-cli", "status": "ok", "fetched_at": "2030-01-01T00:00:00Z",
+     "ignored": 0, "models": [{"id": "crown", "default": true, "efforts": ["low", "high"]}]}
+  ]
+}
+```
+
+- Sort agents by ID. A catalog with a model list has status `ok`, even if the list is empty.
+  An individual query with error code `capability_unsupported` gives `no_model_choice`.
+  Other query failures give `failed`. Both have no models, zero ignored models and a null fetch time.
+- Times are in UTC to the second. Convert `fetchedAt` from milliseconds. Use `null` for a missing
+  or invalid time.
+- IDs and effort names must have 1 to 200 printable characters without spaces. Count each model
+  without a valid ID in `ignored`. Keep the first model for each valid ID in Orca order.
+  Set `default` from `isDefault`. Keep valid effort values in order. An empty list means no
+  effort options. If `effortsKnown` is false, use `null` for unknown options.
+- Text output gives one line per agent with status, model count, ignored count and counts by
+  prefix before the first slash. With `--agent`, it also lists each model and its efforts.
+- `--out` saves the JSON object even with text output. Write a temporary file in the same
+  directory and replace the target only if it is absent or contains a valid scan.
+- Exit 0 if any agent has a model. Exit 3 if none has a model. Exit 2 for an invalid option,
+  an uninstalled agent, a file error or a failure to read the installed agents.

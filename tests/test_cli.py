@@ -81,6 +81,86 @@ class CliCase(unittest.TestCase):
         self.assertNotIn(MARKER, err)
 
 
+class ScanCase(CliCase):
+    def setUp(self):
+        super().setUp()
+        self.rows = [{"agent": "tree", "models": [
+            {"id": "red/apple", "efforts": [{"value": "high"}]},
+            {"id": "red/pear/core", "effortsKnown": False}, {"id": "blue/plum"}, None]},
+            {"agent": "vine", "models": []}]
+        runner = mock.patch("modelier.scan.subprocess.run", side_effect=self.run_fake)
+        self.runner = runner.start()
+        self.addCleanup(runner.stop)
+
+    def run_fake(self, args, **kwargs):
+        result = self.rows
+        if args[2] == "installed":
+            result = {"agents": [{"id": row["agent"]} for row in self.rows]}
+        return mock.Mock(returncode=0, stdout=json.dumps({"result": result}))
+
+    def test_summary_and_filters(self):
+        summary = "tree: ok, 3 models, 1 ignored, red=2, blue=1\n"
+        vine = "vine: ok, 0 models, 0 ignored\n"
+        details = "  red/apple: high\n  red/pear/core: unknown\n  blue/plum: none\n"
+        self.assertEqual(self.main("scan"), (0, summary + vine, ""))
+        self.assertEqual(self.main("scan", "--agent", "vine"), (3, vine, ""))
+        self.assertEqual(self.main("scan", "--agent", "vine", "--agent", "tree"),
+                         (0, summary + details + vine, ""))
+        self.rows[0]["models"] = [{"id": f"red/apple-{i}"} for i in range(300)]
+        self.assertEqual(self.main("scan")[1], "tree: ok, 300 models, 0 ignored, red=300\n" + vine)
+
+    def test_errors(self):
+        self.assert_error(self.main("scan", "--agent", MARKER), "--agent")
+        self.assertEqual(self.runner.call_count, 1)
+        self.assert_error(self.main("scan", "--bad", MARKER), "unknown option")
+        self.assert_error(self.main("scan", "--out"), "--out")
+        self.runner.side_effect = OSError(MARKER)
+        self.assert_error(self.main("scan", "--json"), "Orca")
+
+    def test_json_file(self):
+        path = self.folder / "scan.json"
+        code, out, err = self.main("scan", "--json", "--out", str(path))
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(path.read_text()), json.loads(out))
+        self.assertEqual(len(json.loads(out)["agents"]), 2)
+        self.assertEqual(self.main("scan", "--agent", "vine", "--out", str(path))[0], 3)
+        self.assertEqual([a["agent"] for a in json.loads(path.read_text())["agents"]], ["vine"])
+        self.assertEqual(list(self.folder.iterdir()), [path])
+
+    def test_protect_existing_file(self):
+        data = json.loads(self.main("scan", "--json")[1])
+        row = data["agents"][0]
+        model = row["models"][0]
+        for bad in [MARKER, b"\xff", "[]", {"schema": 1, "kind": "scan"},
+                    dict(data, schema=True), dict(data, kind="policy"), dict(data, extra=MARKER),
+                    dict(data, scanned_at=MARKER), dict(data, agents=[row, row]),
+                    dict(data, agents=[dict(row, ignored=False)]),
+                    dict(data, agents=[dict(row, status="failed")]),
+                    dict(data, agents=[dict(row, models=[dict(model, efforts=[None])])]),
+                    json.dumps(data).replace('"schema": 1', '"schema": 2, "schema": 1')]:
+            path = pathlib.Path(self.file(bad))
+            original = path.read_bytes()
+            self.assert_error(self.main("scan", "--out", str(path)), "--out")
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(list(self.folder.iterdir()), [path])
+        self.assert_error(self.main("scan", "--out", str(self.folder)), "--out")
+
+    def test_atomic_replace_failure(self):
+        path = pathlib.Path(self.file(self.main("scan", "--json")[1]))
+        original = path.read_bytes()
+
+        def fail(source, target):
+            self.assertEqual(source.parent, path.parent)
+            self.assertEqual(target, path)
+            self.assertEqual(len(json.loads(source.read_text())["agents"]), 1)
+            raise OSError(MARKER)
+
+        with mock.patch.object(pathlib.Path, "replace", fail):
+            self.assert_error(self.main("scan", "--agent", "tree", "--out", str(path)), "--out")
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(list(self.folder.iterdir()), [path])
+
+
 class CommandCase(CliCase):
     def setUp(self):
         super().setUp()

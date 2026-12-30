@@ -24,7 +24,7 @@ The right model for the task, from the quota you have left.
 
 - Python 3.9 or newer.
 - No other package. Modelier uses only the Python standard library.
-- Orca is optional. A JSON usage file works too.
+- The scan requires Orca. For routing, a JSON usage file works too.
 
 ## Installation
 
@@ -63,6 +63,18 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 `--now` sets the clock, so this example gives the same output every time.
 
 To write your own policy, start from [one subscription](examples/one-subscription.json), [two subscriptions](examples/two-subscriptions.json) or [many subscriptions](examples/many-subscriptions.json). [The policy page](docs/POLICY.md) explains each field. If you get an error or no route, read [the troubleshooting page](docs/TROUBLESHOOTING.md).
+
+## Scan installed agents
+
+Run `modelier scan` to see how many models Orca lists for each installed agent.
+Use an agent ID from that list to see its models and effort options.
+This example uses a fictional agent and saves the result as JSON.
+
+```sh
+modelier scan --agent orchard-cli --out scan.json
+```
+
+A listed model is not always permitted or free. Check the provider's terms and prices before use.
 
 ## Use your own program without Orca
 
@@ -118,7 +130,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 | `--now <time>` | The clock for tests. Requires file or standard input sources only. |
 | `--json` | One JSON object. Without it, the output is text for a person. |
 
-## Exit codes
+## Route exit codes
 
 | Code | Meaning |
 |---|---|
@@ -136,7 +148,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 
 ## Status and roadmap
 
-The present version has one command, `route`. Later versions add `scan` and `plan`, then `handoff` and `failover`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
+The present commands are `route` and `scan`. Later versions add `plan`, then `handoff` and `failover`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
 
 ## License
 

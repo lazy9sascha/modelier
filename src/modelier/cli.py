@@ -7,10 +7,12 @@ import json
 import math
 import sys
 import time
+from collections import Counter
 from datetime import datetime
 
 from .policy import DOMAINS, TIERS, PolicyError, _time, load_policy
 from .route import _cell, select_route
+from .scan import ScanError, scan, write_scan
 from .usage_command import read_command
 from .usage_orca import _NAME, _permitted, read_usage
 
@@ -32,8 +34,10 @@ def main(argv=None) -> int:
     """Run the command and return its exit code."""
     try:
         args = _parse_args(argv)
+        if args.command == "scan":
+            return _scan(args)
         result = _route(args)
-    except (_InputError, PolicyError) as error:
+    except (_InputError, PolicyError, ScanError) as error:
         _print(f"modelier: error: {error}", sys.stderr)
         return 2
     if args.json:
@@ -82,7 +86,35 @@ def _parser():
     route.add_argument("--now", metavar="TIME",
                        help="the clock for tests, for example 2030-01-01T00:00:00Z")
     route.add_argument("--json", action="store_true", help="write one JSON object")
+    catalog = commands.add_parser("scan", allow_abbrev=False, exit_on_error=False,
+                                  help="list installed Orca agents and models")
+    catalog.add_argument("--agent", action="append", default=[], metavar="ID",
+                         help="show models and efforts for this agent (repeatable)")
+    catalog.add_argument("--out", metavar="FILE", help="save the scan as JSON")
+    catalog.add_argument("--json", action="store_true", help="write one JSON object")
     return parser
+
+
+def _scan(args):
+    result = scan(args.agent)
+    if args.out is not None:
+        write_scan(args.out, result)
+    if args.json:
+        print(json.dumps(result))
+    else:
+        for row in result["agents"]:
+            models = row["models"]
+            prefixes = Counter(m["id"].split("/", 1)[0] for m in models
+                               if "/" in m["id"] and not m["id"].startswith("/"))
+            counts = "".join(f", {key}={count}" for key, count in prefixes.items())
+            _print(f"{row['agent']}: {row['status']}, {len(models)} models, "
+                   f"{row['ignored']} ignored{counts}", sys.stdout)
+            if args.agent:
+                for model in models:
+                    values = model["efforts"]
+                    efforts = "unknown" if values is None else ", ".join(values) or "none"
+                    _print(f"  {model['id']}: {efforts}", sys.stdout)
+    return 0 if any(row["models"] for row in result["agents"]) else 3
 
 
 def _seconds(text):
