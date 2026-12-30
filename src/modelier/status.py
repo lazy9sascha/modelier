@@ -1,6 +1,5 @@
 """Read one Orca snapshot for a policy or a single route."""
 
-import re
 import time
 from datetime import datetime, timezone
 
@@ -11,26 +10,10 @@ from .usage_orca import read_usage
 
 
 _MAX_AGE = 1800
-# Policy labels can be arbitrary text. Keep provider/model IDs, but reject
-# apparent paths and email addresses before a label can enter a reason.
-_PRIVATE = re.compile(r"(?:^|[\s=:])(?:~|\.\.?)?[/\\]|(?<=[^\s/@])@[^\s/@]+\.[^\s/@]+")
 
 
 class InputError(Exception):
     """A fixed instruction that is safe to show to the caller."""
-
-
-def _labels(policy):
-    yield from policy["settings"]["pools"]
-    for name, route in policy["routes"].items():
-        yield name
-        yield route["agent"]
-        yield route["model"]
-        yield route["vendor"]
-    for domains in policy["cells"].values():
-        for slots in domains.values():
-            for slot in slots:
-                yield slot["effort"] or ""
 
 
 def read_policy(config=None, policy=None):
@@ -40,12 +23,9 @@ def read_policy(config=None, policy=None):
         except Exception:
             raise InputError("Check the hook configuration or give a valid --config file.") from None
     try:
-        result = load_policy(policy)
+        return load_policy(policy)
     except Exception:
         raise InputError("Check that the policy file exists and contains a valid Modelier policy.") from None
-    if any(_PRIVATE.search(label) for label in _labels(result)):
-        raise InputError("Remove paths and email addresses from policy labels.")
-    return result
 
 
 def _cell_pools(policy, tier, domain):
@@ -134,6 +114,12 @@ def status(policy):
     }
 
 
+def usage_problem_lines(problems):
+    for problem in problems:
+        name = problem.get("pool") or problem["source"]
+        yield f"usage problem: {name}: {problem['reason']}"
+
+
 def lines(result):
     for pool in result["pools"]:
         yield f"{pool['pool']}: {pool['grade']} ({pool['reason']})"
@@ -145,3 +131,4 @@ def lines(result):
             blind = ", blind" if primary["blind"] else ""
             choice = f"{primary['route']}: {primary['agent']} {primary['model']}{effort}{blind}"
         yield f"{cell['tier']}/{cell['domain']}: {choice}"
+    yield from usage_problem_lines(result["usage_problems"])

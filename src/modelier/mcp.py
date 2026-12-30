@@ -40,6 +40,8 @@ def _tool_error(text):
 
 
 def _call(config, name, args):
+    if args is None:
+        args = {}
     if not isinstance(args, dict):
         return _tool_error("Give tool arguments as a JSON object.")
     try:
@@ -87,11 +89,12 @@ class _Session:
         if "id" not in request:  # Notifications never run tools or initialize a session.
             return None
         request_id = request["id"]
-        if type(request_id) not in (str, int) or (
-                isinstance(request_id, str) and status._PRIVATE.search(request_id)):
+        if type(request_id) not in (str, int):
             return _error(-32600, "Invalid Request")
         method = request["method"]
-        params = request.get("params", {})
+        params = request.get("params")
+        if params is None:
+            params = {}
         if not isinstance(params, dict):
             return _error(-32602, "Invalid params", request_id)
         if method == "initialize":
@@ -110,19 +113,19 @@ class _Session:
                 "serverInfo": {"name": "modelier", "version": "0.0.0"},
                 "instructions": _INSTRUCTIONS,
             }
-        elif not self.initialized:
-            return _error(-32002, "Server not initialized", request_id)
         elif method == "ping":
             result = {}
+        elif not self.initialized:
+            return _error(-32002, "Server not initialized", request_id)
         elif method == "tools/list":
-            if "cursor" in params:
+            if params.get("cursor") is not None:
                 return _error(-32602, "Invalid cursor", request_id)
             result = {"tools": _TOOLS}
         elif method == "tools/call":
             name = params.get("name")
             if name not in ("route", "status"):
                 return _error(-32602, "Use route or status.", request_id)
-            result = _call(self.config, name, params.get("arguments", {}))
+            result = _call(self.config, name, params.get("arguments"))
         else:
             return _error(-32601, "Method not found", request_id)
         return {"jsonrpc": "2.0", "id": request_id, "result": result}

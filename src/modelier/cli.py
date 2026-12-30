@@ -359,9 +359,7 @@ def _lines(result):
         yield f"rejected: {route['route']}: {route['agent']} {route['model']} ({route['reason']})"
     for warning in result["warnings"]:
         yield f"warning: {warning}"
-    for problem in result["usage_problems"]:
-        name = problem.get("pool") or problem["source"]
-        yield f"usage problem: {name}: {problem['reason']}"
+    yield from status.usage_problem_lines(result["usage_problems"])
 
 
 def _print(text, stream):

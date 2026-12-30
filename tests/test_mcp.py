@@ -164,10 +164,47 @@ class McpCase(unittest.TestCase):
         self.assertEqual([r["id"] for r in replies], [0, None, 10])
         self.assertEqual(replies[1]["error"]["code"], -32700)
 
-    def test_private_request_id(self):
-        reply = self.session(initialize(), message("ping", str(self.config)))[1]
-        self.assertIsNone(reply["id"])
-        self.assertEqual(reply["error"]["code"], -32600)
+    def test_policy_labels_and_string_ids(self):
+        policy = json.loads(EXAMPLE.read_text())
+        policy["routes"]["gardener"].update(model="chef/pro@1.5", vendor="Chef / Cook")
+        (self.root / "menu.json").write_text(json.dumps(policy))
+        self.config.write_text('{"schema":1,"policy":"menu.json"}')
+        _, route, summary = self.session(initialize(), tool("route", ARGS, "client@1.0"),
+                                         tool("status", {}, "batch / item"))
+        self.assertEqual((route["id"], summary["id"]), ("client@1.0", "batch / item"))
+        primary = self.data(route)["primary"]
+        self.assertEqual((primary["model"], primary["vendor"]), ("chef/pro@1.5", "Chef / Cook"))
+        cell = next(c for c in self.data(summary)["cells"] if c["domain"] == "coding")
+        self.assertEqual(cell["primary"], primary)
+
+    def test_ping_before_initialize_does_not_enable_tools(self):
+        ping, blocked, start = self.session(message("ping", 1), message("tools/list", 2), initialize())
+        self.assertEqual(ping["result"], {})
+        self.assertEqual(blocked["error"]["code"], -32002)
+        self.assertIn("capabilities", start["result"])
+        self.read.assert_not_called()
+
+    def test_null_optional_fields_match_omission(self):
+        _, ping, listing, cursor, summary, omitted, route, missing = self.session(
+            initialize(), b'{"jsonrpc":"2.0","id":1,"method":"ping","params":null}\n',
+            b'{"jsonrpc":"2.0","id":2,"method":"tools/list","params":null}\n',
+            message("tools/list", 3, cursor=None), tool("status", None, 4),
+            message("tools/call", 5, name="status"), tool("route", None, 6),
+            message("tools/call", 7, name="route"))
+        self.assertEqual(ping["result"], {})
+        self.assertEqual(listing["result"]["tools"], cursor["result"]["tools"])
+        self.assertEqual(self.data(summary), self.data(omitted))
+        self.assertTrue(route["result"]["isError"])
+        self.assertEqual(route["result"], missing["result"])
+
+    def test_other_false_values_are_invalid(self):
+        _, params, cursor, args = self.session(
+            initialize(), b'{"jsonrpc":"2.0","id":1,"method":"ping","params":false}\n',
+            message("tools/list", 2, cursor=""), tool("status", [], 3))
+        self.assertEqual(params["error"]["code"], -32602)
+        self.assertEqual(cursor["error"]["code"], -32602)
+        self.assertTrue(args["result"]["isError"])
+        self.read.assert_not_called()
 
     def process(self):
         fake = self.root / "fake orca"

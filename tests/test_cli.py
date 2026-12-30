@@ -130,12 +130,32 @@ class StatusCliCase(CliCase):
         self.assert_error(self.main("mcp", "--json"), "unknown option")
         self.read.assert_not_called()
 
-    def test_private_policy_labels_and_reader_failure(self):
+    def test_reader_failure_is_private(self):
         self.read.side_effect = OSError(MARKER)
         self.assert_error(self.main("status", "--policy", self.policy_path), "Orca")
-        for label in (str(self.folder / MARKER), MARKER + "@" + "example.invalid"):
-            policy = self.policy(lambda data: data["routes"]["cook"].update(model=label))
-            self.assert_error(self.main("status", "--policy", policy, "--json"), "policy labels")
+
+    def test_policy_labels_match_route(self):
+        policy = self.policy(lambda data: data["routes"]["gardener"].update(
+            model="chef/pro@1.5", vendor="Chef / Cook"))
+        code, out, err = self.main("status", "--policy", policy, "--json")
+        self.assertEqual((code, err), (0, ""))
+        cell = next(c for c in json.loads(out)["cells"] if c["domain"] == "coding")
+        with mock.patch.object(cli, "read_usage", self.read):
+            route = self.route("--json", policy=policy)[1]
+        self.assertEqual(cell["primary"], json.loads(route)["primary"])
+        self.assertEqual(cell["primary"]["model"], "chef/pro@1.5")
+        self.assertEqual(cell["primary"]["vendor"], "Chef / Cook")
+
+    def test_usage_problem_lines_match_route(self):
+        for reason in ("too_old", "command_failed"):
+            rows = [reading("bistro", 8, observed=NOW - 7200)] if reason == "too_old" else []
+            self.read.return_value = {"readings": rows, "problems": [{"pool": "bistro", "reason": reason}]}
+            code, out, err = self.main("status", "--policy", self.policy_path)
+            self.assertEqual((code, err), (3, ""))
+            with mock.patch.object(cli, "read_usage", self.read):
+                route = self.route(policy=self.policy_path)[1]
+            self.assertEqual(out.splitlines()[-1], f"usage problem: bistro: {reason}")
+            self.assertEqual(out.splitlines()[-1], route.splitlines()[-1])
 
 
 class HookCliCase(CliCase):
