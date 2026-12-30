@@ -79,14 +79,18 @@ A listed model is not always permitted or free. Check the provider's terms and p
 ## Look up Arena scores
 
 Copy [the fictional models file](examples/models.json) to `models.json`. List only the agent
-and model pairs you approve. Then run this command.
+and model pairs you approve. If you have Orca, save a scan first.
 
 ```sh
-modelier score --models models.json --out scores.json
+modelier scan --out scan.json
+modelier score --models models.json --scan scan.json --out scores.json
 ```
 
 The command downloads public Arena scores and matches names locally. It keeps each effort
-separate. If a name is ambiguous, put one of the listed names in `names.arena`.
+separate. Use `--scan` because an ID can match an Arena name even when the label shows
+a different version. The command flags that match as ambiguous and leaves out its scores.
+Check the version before you select a name with `names.arena`. Without Orca, omit the
+scan step and `--scan` to match names without checking versions.
 Use `--refresh` to update the [cached scores](docs/CONTRACT.md#score) before 24 hours pass.
 
 ## Use your own program without Orca

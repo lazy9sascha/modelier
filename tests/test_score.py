@@ -68,6 +68,23 @@ class Names(unittest.TestCase):
             row = arena._score(item(name), "capability")
             self.assertEqual((row["name"], row["effort"]), (name, None))
 
+    def test_versions(self):
+        rows = [arena._score(item(), "capability")]
+        for label in (None, "Crown", "Crown 2.1", "Store 8 / Orchard 4 / Crown 2.1"):
+            self.assertEqual(score._match(ENTRY, rows, label)["scores"], rows)
+        for label in ("Crown 2.2", "Crown 2.1-20300101", "Crown 2-1", "Store 2.1 / Crown 3"):
+            result = score._match(ENTRY, rows, label)
+            self.assertEqual((result["status"], result["candidates"], result["scores"]),
+                             ("ambiguous", ["Crown 2.1"], []))
+        alias = dict(ENTRY, names={"arena": "Crown 2.1"})
+        self.assertEqual(score._match(alias, rows, "Crown 3")["scores"], rows)
+        for label in ("Crown 2.1", "Crown 2-1"):
+            dashed = [arena._score(item("Crown 2-1"), "capability")]
+            self.assertEqual(score._match(ENTRY, dashed, label)["scores"], dashed)
+        self.assertTrue(score._different_version("Pear 4.1", "Pear 4"))
+        self.assertTrue(score._different_version("Pear 4", "Pear"))
+        self.assertFalse(score._different_version("Pear 4.1.3", "Pear 4-1-3"))
+
     def test_builds_and_aliases(self):
         rows = [arena._score(item(name), "capability") for name in
                 ("Crown 2.1 (High)", "Crown_2.1 (low)", "Crown-2-1-20300101", "Crown 2.1-0101")]
@@ -122,9 +139,9 @@ class Network(unittest.TestCase):
 
     def test_huge_integer_only_discards_its_row(self):
         body = json.dumps(page(item(rank="huge"), item())).replace('"huge"', "9" * 5000)
-        self.open.side_effect = [io.BytesIO(b) for b in (body.encode(), b'{"rows":[],"num_rows_total":0}',
-                                                        b'{"rows":[],"num_rows_total":0}')]
-        self.assertEqual(len(arena.snapshot(False, self.warn)["rows"]), 1)
+        other = json.dumps(page(item(category="overall")))
+        self.open.side_effect = [io.BytesIO(b.encode()) for b in (body, other, other)]
+        self.assertEqual(len(arena.snapshot(False, self.warn)["rows"]), 3)
 
     def test_redirect(self):
         for target in ("http://datasets-server.huggingface.co/rows", "https://elsewhere.invalid/"):
@@ -135,9 +152,11 @@ class Network(unittest.TestCase):
                item(category="other"), item(leaderboard_publish_date="bad"), item(index_score=None),
                item(index_score_ci_lower=float("inf")), item(index_score_ci_upper=float("nan")),
                item(index_score=10**400), item(model_name=[])]
-        with patch.object(arena, "_page", side_effect=[page(*bad, item()), page(), page(item())]):
+        pages = [page(*bad, item()), page(item()), page(item(), item(category="overall"))]
+        with patch.object(arena, "_page", side_effect=pages):
             rows = arena.snapshot(False, self.warn)["rows"]
-        self.assertEqual(rows, [arena._score(item(), "capability")])
+        self.assertEqual(rows, [arena._score(item(), "capability"), arena._score(item(), "task_outcome"),
+                                arena._score(item(category="overall"), "steerability")])
         self.assertNotIn("model_name", self.cache.read_text())
 
     def test_invalid_response_and_limits(self):
@@ -151,6 +170,25 @@ class Network(unittest.TestCase):
             with self.assertRaises(arena.ScoreError):
                 arena.snapshot(False, self.warn)
             self.assertEqual(get.call_count, 20)
+
+    def test_each_config_needs_an_accepted_row(self):
+        with patch.object(arena, "_page", return_value=page(item(category="overall"))) as get:
+            old = arena.snapshot(False, self.warn)
+            saved = self.cache.read_bytes()
+            for index in range(3):
+                for invalid in (page(), page({"row": {"new_field": 42}})):
+                    with self.subTest(config=index, invalid=invalid):
+                        pages = [page(item("New", category="overall"))] * 3
+                        pages[index] = invalid
+                        get.side_effect = pages
+                        self.warn.reset_mock()
+                        self.assertEqual(arena.snapshot(True, self.warn), old)
+                        self.warn.assert_called_once()
+                        self.assertEqual(self.cache.read_bytes(), saved)
+            self.cache.write_text(json.dumps(dict(old, rows=old["rows"][:-1])))
+            get.side_effect = TimeoutError()
+            with self.assertRaises(arena.ScoreError):
+                arena.snapshot(False, self.warn)
 
     def test_refresh_age_and_complete_fallback(self):
         with patch.object(arena, "_page", return_value=page(item(category="overall"))) as get:
@@ -176,6 +214,6 @@ class Network(unittest.TestCase):
 
     def test_home_cache(self):
         with patch.dict(os.environ, XDG_CACHE_HOME="", HOME=str(self.root)), \
-                patch.object(arena, "_page", return_value=page(item())):
+                patch.object(arena, "_page", return_value=page(item(category="overall"))):
             arena.snapshot(False, self.warn)
             self.assertTrue((self.root / ".cache/modelier/arena.json").is_file())

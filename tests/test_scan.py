@@ -59,7 +59,7 @@ class ScanTests(unittest.TestCase):
         long = "木" * 200
         rows = [None, catalog("extra"), catalog([]), catalog("z"),
                 {"agent": "a", "description": "PRIVATE", "fetchedAt": 1893456000123,
-                 "models": [{"id": long, "isDefault": True, "label": "PRIVATE",
+                 "models": [{"id": long, "isDefault": True, "label": "Crown 2.1",
                              "efforts": [None, {}, *[{"value": v, "label": "PRIVATE"}
                                                      for v in ["low", *bad, "high"]]]},
                             {"id": long}, {"id": "b", "effortsKnown": False,
@@ -73,10 +73,18 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(result["agents"][0], {
             "agent": "a", "status": "ok", "ignored": len(bad) + 2,
             "fetched_at": "2030-01-01T00:00:00Z",
-            "models": [{"id": long, "default": True, "efforts": ["low", "high"]},
-                       {"id": "b", "default": False, "efforts": None},
-                       {"id": "c", "default": False, "efforts": []}]})
+            "models": [{"id": long, "label": "Crown 2.1", "default": True, "efforts": ["low", "high"]},
+                       {"id": "b", "label": None, "default": False, "efforts": None},
+                       {"id": "c", "label": None, "default": False, "efforts": []}]})
         self.assertIsNone(result["agents"][1]["fetched_at"])
+
+    def test_labels(self):
+        bad = ["", "   ", "A\nB", "x" * 201, 3, None, []]
+        labels = ["A 2", "木" * 200]
+        models = [dict(id=str(i), label=value) for i, value in enumerate(bad + labels)]
+        row = self.query(installed("tree"), answer([dict(agent="tree", models=models)]))["agents"][0]
+        self.assertEqual(row["ignored"], 0)
+        self.assertEqual([m["label"] for m in row["models"]], [None] * len(bad) + labels)
 
     def test_bad_time(self):
         for ms in [True, 0, -1, "PRIVATE", {}, 10**50, None]:

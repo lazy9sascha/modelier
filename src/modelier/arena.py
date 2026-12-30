@@ -94,6 +94,10 @@ def _score(item, metric):
     return score if valid_score(score) else None
 
 
+def _complete(rows):
+    return {row["metric"] for row in rows} == set(_METRICS)
+
+
 def _fetch():
     scores = []
     for metric in _METRICS:
@@ -119,6 +123,8 @@ def _fetch():
                 break
         else:
             raise ValueError
+    if not _complete(scores):
+        raise ValueError
     return scores
 
 
@@ -143,7 +149,8 @@ def _cached(path, now):
     try:
         data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
         if (isinstance(data, dict) and _timestamp(data.get("fetched_at"))
-                and isinstance(data.get("rows"), list) and all(map(valid_score, data["rows"]))):
+                and isinstance(data.get("rows"), list) and all(map(valid_score, data["rows"]))
+                and _complete(data["rows"])):
             fetched = datetime.fromisoformat(data["fetched_at"][:-1] + "+00:00")
             if fetched <= now:
                 return data, int((now - fetched).total_seconds())

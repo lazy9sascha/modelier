@@ -85,7 +85,7 @@ class ScanCase(CliCase):
     def setUp(self):
         super().setUp()
         self.rows = [{"agent": "tree", "models": [
-            {"id": "red/apple", "efforts": [{"value": "high"}]},
+            {"id": "red/apple", "label": "Apple 2", "efforts": [{"value": "high"}]},
             {"id": "red/pear/core", "effortsKnown": False}, {"id": "blue/plum"}, None]},
             {"agent": "vine", "models": []}]
         runner = mock.patch("modelier.scan.subprocess.run", side_effect=self.run_fake)
@@ -137,6 +137,7 @@ class ScanCase(CliCase):
                     dict(data, agents=[dict(row, ignored=False)]),
                     dict(data, agents=[dict(row, status="failed")]),
                     dict(data, agents=[dict(row, models=[dict(model, efforts=[None])])]),
+                    dict(data, agents=[dict(row, models=[dict(model, label="  ")])]),
                     json.dumps(data).replace('"schema": 1', '"schema": 2, "schema": 1')]:
             path = pathlib.Path(self.file(bad))
             original = path.read_bytes()
@@ -736,13 +737,16 @@ class ScoreTests(CliCase):
         self.addCleanup(network.stop)
         row = dict(model_name="Crown 2.1 (Low)", category="code", rank=4, index_score=73,
                    index_score_ci_lower=70, index_score_ci_upper=75, leaderboard_publish_date="2030-01-01")
-        self.page.return_value = {"rows": [{"row": row}, {"row": dict(row, category="work",
-                                  model_name="Crown 2.1 (High)", index_score=80)}], "num_rows_total": 2}
+        other = dict(row, model_name="Pear", category="overall", score=1, score_ci_lower=0,
+                     score_ci_upper=2)
+        self.other = {"rows": [{"row": other}], "num_rows_total": 1}
+        self.page.return_value = {"rows": [{"row": other}, {"row": row}, {"row": dict(row, category="work",
+                                  model_name="Crown 2.1 (High)", index_score=80)}], "num_rows_total": 3}
 
     def test_output_and_scan(self):
         scan = self.file(dict(schema=1, kind="scan", scanned_at=TIME, agents=[
             dict(agent="orchard-cli", status="ok", fetched_at=None, ignored=0,
-                 models=[dict(id="crown-2-1", default=True, efforts=None)])]))
+                 models=[dict(id="crown-2-1", label="Crown 2.1", default=True, efforts=None)])]))
         target = self.folder / "scores"
         args = (*self.args, "--out", str(target))
         code, out, err = self.main(*args, "--scan", scan)
@@ -754,11 +758,31 @@ class ScoreTests(CliCase):
         self.assertIn("CC BY 4.0", out.splitlines()[-1])
         result = json.loads(target.read_text())
         self.assertEqual(result["kind"], "scores")
+        self.assertIs(result["versions_checked"], True)
         self.assertEqual([e["status"] for e in result["models"]], ["rated", "unrated"])
         self.assertEqual(result["sources"]["arena"]["license"], "CC BY 4.0")
         code, out, err = self.main(*args, "--json", "--refresh")
         self.assertEqual((code, err, self.page.call_count), (0, "", 6))
         self.assertEqual(json.loads(out), json.loads(target.read_text()))
+        self.assertIs(json.loads(out)["versions_checked"], False)
+        self.assertEqual(self.main(*self.args)[1].splitlines()[-1], "versions not checked: use --scan")
+        for invalid in (1, None):
+            result["versions_checked"] = invalid
+            target.write_text(json.dumps(result))
+            self.assert_error(self.main(*args), "--out")
+        del result["versions_checked"]
+        target.write_text(json.dumps(result))
+        self.assert_error(self.main(*args), "--out")
+
+    def test_check_label_in_scan(self):
+        model = dict(id="crown-2-1", label="Crown 2.2", default=False, efforts=None)
+        scan = self.file(dict(schema=1, kind="scan", scanned_at=TIME, agents=[
+            dict(agent="orchard-cli", status="ok", fetched_at=None, ignored=0, models=[model])]))
+        code, out, _ = self.main(*self.args, "--scan", scan, "--json")
+        self.assertEqual(code, 3)
+        entry = json.loads(out)["models"][0]
+        self.assertEqual((entry["status"], entry["candidates"], entry["scores"]),
+                         ("ambiguous", ["Crown 2.1"], []))
 
     def test_protected_files(self):
         path = self.folder / "target"
@@ -782,6 +806,8 @@ class ScoreTests(CliCase):
         self.assert_error(self.main(*self.args), "Arena")
         self.page.side_effect = None
         self.page.return_value = {"rows": [], "num_rows_total": 0}
+        self.assert_error(self.main(*self.args), "Arena")
+        self.page.return_value = self.other
         self.assertEqual(self.main(*self.args)[0], 3)
 
 

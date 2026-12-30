@@ -50,7 +50,7 @@ def _catalog(path):
             and all(map(_valid_agent, data["agents"]))):
         names = [a["agent"] for a in data["agents"]]
         if names == sorted(set(names)):
-            return {(a["agent"], m["id"]) for a in data["agents"] for m in a["models"]}
+            return {(a["agent"], m["id"]): m["label"] for a in data["agents"] for m in a["models"]}
     raise ScoreError("--scan: expected a valid scan")
 
 
@@ -58,7 +58,18 @@ def _key(name):
     return re.sub(r"[ ._]", "-", name.lower())
 
 
-def _match(entry, rows):
+_NUMBERS = re.compile(r"\d+(?:\.\d+)*")
+
+
+def _different_version(label, name):
+    numbers = _NUMBERS.findall((label or "").rsplit(" / ", 1)[-1])
+    if not numbers or numbers == _NUMBERS.findall(name):
+        return False
+    dotted = re.sub(r"(?<=\d)-(?=\d)", ".", name)
+    return numbers != _NUMBERS.findall(dotted)
+
+
+def _match(entry, rows, label=None):
     alias = entry.get("names", {}).get("arena")
     key = _key(alias or entry["model"].rsplit("/", 1)[-1])
     exact = [row for row in rows if _key(row["name"]) == key]
@@ -66,7 +77,7 @@ def _match(entry, rows):
     if alias is None:
         dated = re.compile(re.escape(key) + r"-(?:[0-9]{4}|[0-9]{8})")
         candidates = {row["name"] for row in rows if dated.fullmatch(_key(row["name"]))}
-        if candidates:
+        if candidates or any(_different_version(label, row["name"]) for row in exact):
             candidates.update(row["name"] for row in exact)
             exact = []
     status = "ambiguous" if candidates else "rated" if exact else "unrated"
@@ -76,6 +87,7 @@ def _match(entry, rows):
 
 def score(models, scan, refresh, warn):
     entries = load_models(models)
+    catalog = {}
     if scan is not None:
         catalog = _catalog(scan)
         for entry in entries:
@@ -84,7 +96,9 @@ def score(models, scan, refresh, warn):
     data = arena.snapshot(refresh, warn)
     source = dict(arena.SOURCE, fetched_at=data["fetched_at"])
     return dict(schema=1, kind="scores", scored_at=_utc(datetime.now(timezone.utc)),
-                sources={"arena": source}, models=[_match(e, data["rows"]) for e in entries])
+                sources={"arena": source}, versions_checked=scan is not None,
+                models=[_match(e, data["rows"], catalog.get((e["agent"], e["model"])))
+                        for e in entries])
 
 
 def lines(result):
@@ -101,6 +115,8 @@ def lines(result):
                    f"work {values.get('work', '-')}")
     source = result["sources"]["arena"]
     yield f"{source['credit']} {source['url']} {source['fetched_at']} {source['license']}"
+    if not result["versions_checked"]:
+        yield "versions not checked: use --scan"
 
 
 def _valid_entry(entry):
@@ -124,7 +140,9 @@ def _check_target(path):
     if not stat.S_ISREG(mode):
         raise ScoreError("--out: expected a regular scores file")
     data = _read(path, "--out")
-    if (isinstance(data, dict) and data.keys() == {"schema", "kind", "scored_at", "sources", "models"}
+    if (isinstance(data, dict)
+            and data.keys() == {"schema", "kind", "scored_at", "sources", "models", "versions_checked"}
+            and type(data["versions_checked"]) is bool
             and type(data["schema"]) is int and data["schema"] == 1 and data["kind"] == "scores"
             and _timestamp(data["scored_at"]) and isinstance(data["sources"], dict)
             and data["sources"].keys() == {"arena"} and isinstance(data["models"], list)

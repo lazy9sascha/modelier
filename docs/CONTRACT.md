@@ -333,7 +333,8 @@ With `--json`, write one object to standard output.
   "schema": 1, "kind": "scan", "scanned_at": "2030-01-01T00:00:00Z",
   "agents": [
     {"agent": "orchard-cli", "status": "ok", "fetched_at": "2030-01-01T00:00:00Z",
-     "ignored": 0, "models": [{"id": "crown", "default": true, "efforts": ["low", "high"]}]}
+     "ignored": 0, "models": [{"id": "crown", "label": "Crown 2.1", "default": true,
+                              "efforts": ["low", "high"]}]}
   ]
 }
 ```
@@ -345,6 +346,8 @@ With `--json`, write one object to standard output.
   or invalid time.
 - IDs and effort names must have 1 to 200 printable characters without spaces. Count each model
   without a valid ID in `ignored`. Keep the first model for each valid ID in Orca order.
+  Keep the model's `label` if it is a printable string of 1 to 200 characters with at least
+  one non-space character. For an invalid or absent label, keep the model and set `label` to `null`.
   Set `default` from `isDefault`. Keep valid effort values in order. An empty list means no
   effort options. If `effortsKnown` is false, use `null` for unknown options.
 - Text output gives one line per agent with status, model count, ignored count and counts by
@@ -374,7 +377,8 @@ It sends no model IDs or user data. Each of the three tables has a limit of 20 p
 of up to 100 rows. Each request has a 30 second timeout and a 5 MiB response limit.
 The command ignores invalid rows. It saves the accepted rows together in
 `$XDG_CACHE_HOME/modelier/arena.json` or `~/.cache/modelier/arena.json`. Data less than
-24 hours old needs no request. Use `--refresh` to fetch it again. If any request fails,
+24 hours old needs no request. Use `--refresh` to fetch it again. If any request fails
+or any of the three tables has no accepted rows,
 the command uses the entire previous snapshot and reports its age on standard error.
 
 - A final effort in parentheses becomes `none`, `minimal`, `low`, `medium`, `high`, `xhigh`
@@ -385,9 +389,17 @@ the command uses the entire previous snapshot and reports its age on standard er
   or `-MMDD` after the requested name makes the result `ambiguous`, even with an exact match.
   List all possible names and give no scores. Otherwise an equal name is `rated` and a
   missing name is `unrated`.
+- Prefer `--scan` because an ID can match the wrong version. For an automatic match, compare
+  the numbers in the scan label after the last ` / ` with those in the Arena name.
+  Read each group of digits with its decimal parts as one number, such as `2.1`. Keep the
+  numbers in order, including build dates. If the lists differ, try again with hyphens
+  between digits in the Arena name read as periods. If they still differ, the entry is
+  `ambiguous`, with the Arena name in `candidates` and no scores. Skip this check when
+  the label is absent or has no numbers, or the user supplies `names.arena`.
 
-With `--json`, the result has `schema` 1, `kind` set to `scores`, `scored_at`, `sources`
-and `models` in input order. `sources.arena` gives `url`, `license`, `credit` and `fetched_at`.
+With `--json`, the result has `schema` 1, `kind` set to `scores`, `scored_at`, `sources`,
+`versions_checked` and `models` in input order. The required boolean `versions_checked` is
+`true` when a scan was supplied and `false` otherwise. `sources.arena` gives `url`, `license`, `credit` and `fetched_at`.
 Both timestamps use UTC to the second. Each entry has `agent`, `model`, `status`, `scores`
 and `candidates`. Each score gives `source` (`arena`), `name`, `effort`, `metric`, `category`,
 `value`, confidence limits `low` and `high`, `rank` and the publication date `published`.
@@ -396,8 +408,8 @@ and `candidates`. Each score gives `source` (`arena`), `name`, `effort`, `metric
   index scores for `code`, `work` and `overall`. `agent_steerability` gives the
   `steerability` score for `overall`. Each effort keeps its own scores. No scores are averaged.
 - Text shows the status and possible names, then one line per effort with code and work
-  capability scores and ranks. A dash means no score. The last line gives the source,
-  fetch time and license.
+  capability scores and ranks. A dash means no score. The next line gives the source,
+  fetch time and license. Without a scan, the final line is `versions not checked: use --scan`.
 - `--out` saves JSON through a temporary file in the same directory. The target must be
   absent or a valid regular scores file.
 - Exit 0 for at least one rated entry, 3 for none and 2 for errors, including a failed

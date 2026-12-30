@@ -20,6 +20,10 @@ def _name(value):
             and value.isprintable() and " " not in value)
 
 
+def _label(value):
+    return isinstance(value, str) and 0 < len(value) <= 200 and value.isprintable() and bool(value.strip())
+
+
 def _utc(value):
     return value.isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -65,7 +69,9 @@ def _catalog(row):
         values = []
         if isinstance(efforts, list):
             values = [e["value"] for e in efforts if isinstance(e, dict) and _name(e.get("value"))]
-        models.append({"id": item["id"], "default": item.get("isDefault") is True,
+        label = item.get("label")
+        models.append({"id": item["id"], "label": label if _label(label) else None,
+                       "default": item.get("isDefault") is True,
                        "efforts": None if item.get("effortsKnown") is False else values})
     return {"agent": row["agent"], "status": "ok", "fetched_at": _fetched(row.get("fetchedAt")),
             "models": models, "ignored": ignored}
@@ -131,7 +137,8 @@ def _valid_agent(row):
         return False
     seen = set()
     for model in row["models"]:
-        if (not isinstance(model, dict) or model.keys() != {"id", "default", "efforts"}
+        if (not isinstance(model, dict) or model.keys() != {"id", "label", "default", "efforts"}
+                or (model["label"] is not None and not _label(model["label"]))
                 or not _name(model["id"]) or model["id"] in seen or type(model["default"]) is not bool):
             return False
         seen.add(model["id"])
