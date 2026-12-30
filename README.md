@@ -17,7 +17,7 @@ The right model for the task, from the quota you have left.
 
 - It does not start agents or workers. You get an answer, not a running task.
 - It does not ask a provider for its quota directly.
-- It does not move a leader, sync a model catalog or run guard hooks.
+- It does not move a leader or sync a model catalog.
 - It does not check privacy, capabilities or catalog state. The program that calls it does that.
 
 ## Requirements
@@ -137,6 +137,34 @@ efforts that your agent lists. [The contract](docs/CONTRACT.md#plan) has all the
 The plan does not select `xhigh` or `max` by itself, because they cost much more. When the score
 comes from one of them, the plan shows this and uses `high` from your scan, or no effort. To use
 `xhigh` or `max`, set the `effort` of the model.
+
+## Check each worker start in Claude Code
+
+The plugin checks each `orca orchestration worker-start` before Claude Code runs it. It compares the start with your policy and the quota you have left. All other commands pass without a check.
+
+1. Install the `modelier` command, so that Claude Code can find it in `PATH`.
+2. Save the path of your policy in `~/.config/modelier/config.json`:
+
+   ```json
+   {"schema": 1, "policy": "policy.json", "mode": "warn"}
+   ```
+
+3. Run these commands from a local copy of this repository:
+
+   ```sh
+   claude plugin marketplace add .
+   claude plugin install modelier@modelier
+   ```
+
+With `warn`, the leader gets a warning and the command runs. With `block`, Claude Code refuses a start that does not agree with the policy, for example a model with a full quota. If the hook cannot read a command with certainty, it says `not checked` and never refuses it.
+
+The plugin also has a skill that tells the leader to run `modelier route` first and to name the task:
+
+```sh
+MODELIER_TASK=standard/coding orca orchestration worker-start --agent bistro-cli --model bistro-petit --effort high --spec-file task.md
+```
+
+The hook reads quota only from Orca. It is a help for a leader that follows the rules, not a security limit. [The contract](docs/CONTRACT.md#hook) has the details.
 
 ## Use your own program without Orca
 

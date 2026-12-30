@@ -24,9 +24,11 @@ Select the model with `modelier`. Do not select it from memory, because the quot
    MODELIER_TASK=standard/coding orca orchestration worker-start --agent <agent> --model <model> --effort <effort> ...
    ```
 
-   For a review, also add the author: `MODELIER_TASK=frontier/review MODELIER_AUTHOR=<route>`.
+   - If `primary` has no effort, omit `--effort`.
+   - For a review, also add the author: `MODELIER_TASK=frontier/review MODELIER_AUTHOR=<route>`. Write two or more authors in one value with a comma: `MODELIER_AUTHOR=<route>,<route>`.
+   - Write the agent, model and effort as text and not as a shell variable. The hook cannot read a variable.
 
 A hook then checks the start. If it gives a warning, tell the user, or correct the start. If it refuses the start, run `modelier route` again and use its answer. Do not go around the hook.
 
 - Exit 3 means that no route is available. Stop and tell the user.
-- Never add `--allow-overflow` unless the user asks for paid extra usage in this request.
+- Never add `--allow-overflow` unless the user asks for paid extra usage in this request. The hook does not permit paid extra usage. In the mode `block` it refuses this start. Then stop and tell the user.

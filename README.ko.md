@@ -17,7 +17,7 @@
 
 - 에이전트나 워커를 실행하지 않아요. 돌아오는 것은 실행 중인 작업이 아니라 답이에요.
 - 제공자에게 사용 한도를 직접 묻지 않아요.
-- 리더를 바꾸지 않고, 모델 카탈로그를 동기화하지 않으며, 가드 훅을 실행하지 않아요.
+- 리더를 바꾸거나 모델 카탈로그를 동기화하지 않아요.
 - 프라이버시, 기능, 카탈로그 상태를 확인하지 않아요. 이런 확인은 Modelier를 호출하는 프로그램이 해요.
 
 ## 필요한 것
@@ -118,6 +118,34 @@ modelier plan --models models.json --scores scores.json --out policy.json
 점수는 단계를 추천만 해요. 직접 정하려면 모델에 `"tier": "leader"`, `"middle"`, `"lower"` 중 하나를 적으세요. `effort`도 직접 적을 수 있어요. 리더는 하나 이상 있어야 하니, 점수로 뽑힌 리더가 없으면 한 모델을 `leader`로 정하세요. `--scan scan.json`을 함께 쓰면 에이전트 목록에 있는 effort만 골라요.
 
 `xhigh`와 `max`는 훨씬 비싸서 자동으로 고르지 않아요. 점수가 그 effort에서 나왔으면 그렇게 표시하고, 스캔 목록에 `high`가 있으면 `high`를 쓰고 없으면 비워 둬요. 자세한 규칙은 [계약 문서](docs/CONTRACT.md#plan)에 있어요.
+
+## Claude Code에서 작업자 시작을 검사하기
+
+이 플러그인은 Claude Code가 `orca orchestration worker-start`를 실행하기 전에 정책과 남은 사용량에 맞는지 검사해요. 다른 명령은 검사 없이 지나가요.
+
+1. Claude Code가 `PATH`에서 찾을 수 있게 `modelier` 명령을 설치하세요.
+2. `~/.config/modelier/config.json`에 정책 파일의 경로를 저장하세요.
+
+   ```json
+   {"schema": 1, "policy": "policy.json", "mode": "warn"}
+   ```
+
+3. 이 저장소의 로컬 사본에서 다음을 실행하세요.
+
+   ```sh
+   claude plugin marketplace add .
+   claude plugin install modelier@modelier
+   ```
+
+`warn`이면 리더에게 경고만 하고 명령은 실행돼요. `block`이면 한도가 찬 모델처럼 정책에 맞지 않는 시작을 막아요. 명령을 확실히 읽지 못하면 `not checked`라고 알리고 막지 않아요.
+
+플러그인에는 리더가 먼저 `modelier route`를 실행하고 작업의 종류를 적게 하는 스킬도 들어 있어요.
+
+```sh
+MODELIER_TASK=standard/coding orca orchestration worker-start --agent bistro-cli --model bistro-petit --effort high --spec-file task.md
+```
+
+이 훅은 사용량을 Orca에서만 읽어요. 규칙을 따르는 리더를 돕는 도구이고, 보안 장치는 아니에요. 자세한 내용은 [계약 문서](docs/CONTRACT.md#hook)에 있어요.
 
 ## Orca 없이 직접 만든 프로그램 쓰기
 
