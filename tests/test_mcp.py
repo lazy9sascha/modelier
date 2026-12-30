@@ -243,6 +243,10 @@ print(json.dumps({"result": {"rateLimits": limits}}))
             self.assertEqual(len(self.data(replies[3])["cells"]), 5)
 
     def test_interrupt_and_closed_output(self):
+        # A background shell job ignores SIGINT, and the server would inherit that.
+        # A child does not inherit a Python handler. It starts with the default action.
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
         for interrupt in (True, False):
             with self.process() as process:
                 self.handshake(process)
