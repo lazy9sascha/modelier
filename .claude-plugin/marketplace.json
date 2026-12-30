@@ -1,0 +1,12 @@
+{
+  "name": "modelier",
+  "description": "Modelier for coding agents",
+  "owner": {"name": "lazy9sascha"},
+  "plugins": [
+    {
+      "name": "modelier",
+      "source": "./plugins/claude-code",
+      "description": "Checks each Orca worker start against your policy and the quota you have left."
+    }
+  ]
+}
