@@ -101,8 +101,9 @@ A vendor is the company that made the model. A pool is one quota. The two are di
 - An optional hook in the agent can stop a worker start that does not agree with the policy. The default is a warning only.
 - The first target is Claude Code. Codex, Antigravity and OpenCode come after it, because each agent has its own hook format.
 - Orca 1.4.326 also has plugin hooks, for example `agent.launch.before` and `agent.prompt.before`. A hook can refuse the start of an agent and give the reason. One Orca plugin can then replace the hooks of the agents.
-- The Orca documentation names these hooks for agents in a terminal. Test first if they also see workers that start as a chat.
+- The Orca documentation names these hooks only for agents in a terminal, and the application code agrees. Nobody tested this with a worker that starts as a chat. Version 0.4 does not use these hooks.
 - The command continues to work without the plugin.
+- The plugin for Claude Code is complete. Plugins for the other agents come next.
 
 ## Version 0.5: handoff and failover
 

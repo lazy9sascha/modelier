@@ -289,13 +289,21 @@ class HookCase(unittest.TestCase):
 
     def test_redirection_targets(self):
         for op in ("<", ">", ">>", ">|", "<>", ">&", "<&", "&>", "&>>"):
-            for number in ("", "2"):
+            for number in ("",) if op.startswith("&") else ("", "2"):
                 for space in ("", " "):
                     redirect = number + op + space + '"--help"'
                     with self.subTest(redirect=redirect):
                         self.check(redirect + " " + BAD, deny=True)
                         self.assertIsNone(self.event(GOOD.replace("tool", "tool " + redirect)))
         self.check("cat >$(" + BAD + ")", deny=True)
+        # "&>" takes no number before it, so the digits stay a word.
+        for op in ("&>", "&>>"):
+            self.assertIsNone(self.event(GOOD.replace("--effort", "--timeout-ms 5000" + op + "out --effort")))
+
+    def test_escapes_in_backquotes(self):
+        for command in ("`" + GOOD.replace("tool", r"\$TOOL", 1) + "`", r"`echo \`" + BAD + r"\``"):
+            with self.subTest(command=command):
+                self.check(command, "cannot read shell command")
 
     def test_primary_without_effort(self):
         self.data["cells"]["standard"]["*"] = [

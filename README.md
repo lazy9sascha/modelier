@@ -239,7 +239,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 
 ## Status and roadmap
 
-The present commands are `route`, `scan`, `score` and `plan`. Later versions add `handoff` and `failover`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
+The present commands are `route`, `scan`, `score`, `plan` and `hook`. Later versions add `handoff` and `failover`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
 
 ## License
 

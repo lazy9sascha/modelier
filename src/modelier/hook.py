@@ -18,7 +18,7 @@ class _Word(NamedTuple):
     quoted: bool = False
 
 
-_REDIRECT = re.compile(r"[0-9]*(&>>?|<<<|<<-?|<>|<&|>>|>[&|]|[<>])")
+_REDIRECT = re.compile(r"(?=&>|[0-9]*[<>])[0-9]*(&>>?|<<<|<<-?|<>|<&|>>|>[&|]|[<>])")
 
 
 class _Reader:
@@ -115,7 +115,7 @@ class _Reader:
                     raise ValueError
                 nxt = text[self.pos]
                 self.pos += 1
-                if end == "`" and nxt in "\"'":
+                if end == "`" and nxt in "\"'$`":
                     raise ValueError
                 if nxt != "\n":
                     quoted = True

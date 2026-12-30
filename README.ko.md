@@ -220,7 +220,7 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
 
 ## 상태와 로드맵
 
-현재 버전에는 `route`, `scan`, `score`, `plan` 명령이 있어요. 이후 버전에서 `handoff`와 `failover`를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
+현재 버전에는 `route`, `scan`, `score`, `plan`, `hook` 명령이 있어요. 이후 버전에서 `handoff`와 `failover`를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
 
 ## 라이선스
 
