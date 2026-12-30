@@ -65,6 +65,14 @@ Each source is an official API or dataset. This information is from 2026-12-29.
 - Two leaders in the order must not use the same quota. If they do, one limit stops the two of them.
 - Quota has the same importance as score. A leader with a good score and little quota is not the first choice.
 
+### Conditions for order rules
+
+An `order` item can read only the grade of a pool. The first daily use showed that it also needs these conditions:
+
+- The pool is not over its daily pace.
+- The pool is expiring.
+- Of two routes, the route with more quota left goes first.
+
 ## Version 0.4: plugin
 
 - The plugin is thin. It calls the `modelier` command and contains no selection rules.
