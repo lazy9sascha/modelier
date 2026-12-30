@@ -19,7 +19,8 @@ SOURCE = {"url": "https://huggingface.co/datasets/" + DATASET,
 _HOST = "datasets-server.huggingface.co"
 _LIMIT = 5 * 1024 * 1024
 _METRICS = ("capability", "task_outcome", "steerability")
-_EFFORT = re.compile(r"\((none|minimal|low|medium|high|xhigh|max)\)$", re.I | re.ASCII)
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_EFFORT = re.compile(r"\((" + "|".join(EFFORTS) + r")\)$", re.I | re.ASCII)
 
 
 class ScoreError(Exception):
@@ -32,14 +33,19 @@ class _Redirect(HTTPRedirectHandler):
         return None
 
 
+def download(url, limit):
+    request = Request(url, headers={"User-Agent": "modelier"})
+    with build_opener(_Redirect()).open(request, timeout=30) as response:
+        body = response.read(limit + 1)
+    if len(body) > limit:
+        raise ValueError
+    return body
+
+
 def _page(metric, offset):
     query = urlencode(dict(dataset=DATASET, config="agent_" + metric, split="latest",
                            offset=offset, length=100))
-    request = Request(f"https://{_HOST}/rows?{query}", headers={"User-Agent": "modelier"})
-    with build_opener(_Redirect()).open(request, timeout=30) as response:
-        body = response.read(_LIMIT + 1)
-    if len(body) > _LIMIT:
-        raise ValueError
+    body = download(f"https://{_HOST}/rows?{query}", _LIMIT)
     # A huge integer in one row must not prevent decoding the other rows.
     return json.loads(body, parse_int=lambda text: int(text) if len(text) <= 310 else None)
 
@@ -55,23 +61,30 @@ def _number(value):
         return False
 
 
-def valid_score(row):
+def valid_common(row):
     if not isinstance(row, dict) or row.keys() != {
             "source", "name", "effort", "metric", "category", "value", "low", "high",
-            "rank", "published"}:
+            "rank", "published", "cost_usd"}:
+        return False
+    effort = row["effort"]
+    return (valid_name(row["name"])
+            and (effort is None or effort in EFFORTS)
+            and type(row["rank"]) is int and _number(row["rank"]) and row["rank"] > 0
+            and _number(row["value"]))
+
+
+def valid_score(row):
+    if not valid_common(row):
         return False
     try:
         if date.fromisoformat(row["published"]).isoformat() != row["published"]:
             return False
     except (ValueError, TypeError):
         return False
-    effort = row["effort"]
-    return (row["source"] == "arena" and valid_name(row["name"])
-            and (effort is None or effort in ("none", "minimal", "low", "medium", "high", "xhigh", "max"))
+    return (row["source"] == "arena" and row["cost_usd"] is None
             and row["metric"] in _METRICS and row["category"] in ("code", "work", "overall")
             and (row["metric"] != "steerability" or row["category"] == "overall")
-            and type(row["rank"]) is int and _number(row["rank"]) and row["rank"] > 0
-            and all(_number(row[key]) for key in ("value", "low", "high")))
+            and all(_number(row[key]) for key in ("low", "high")))
 
 
 def _score(item, metric):
@@ -90,7 +103,7 @@ def _score(item, metric):
     score = dict(source="arena", name=name, effort=effort, metric=metric,
                  category=row.get("category"), value=row.get(key), low=row.get(key + "_ci_lower"),
                  high=row.get(key + "_ci_upper"), rank=row.get("rank"),
-                 published=row.get("leaderboard_publish_date"))
+                 cost_usd=None, published=row.get("leaderboard_publish_date"))
     return score if valid_score(score) else None
 
 
@@ -145,12 +158,17 @@ def write_json(path, data, check=None):
             temporary.unlink(missing_ok=True)
 
 
-def _cached(path, now):
+def _cached(path, now, validate, complete):
     try:
         data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+        # Arena snapshots from before the cost field remain usable offline.
+        if isinstance(data, dict) and isinstance(data.get("rows"), list):
+            for row in data["rows"]:
+                if isinstance(row, dict) and row.get("source") == "arena":
+                    row.setdefault("cost_usd", None)
         if (isinstance(data, dict) and _timestamp(data.get("fetched_at"))
-                and isinstance(data.get("rows"), list) and all(map(valid_score, data["rows"]))
-                and _complete(data["rows"])):
+                and isinstance(data.get("rows"), list) and all(map(validate, data["rows"]))
+                and complete(data["rows"])):
             fetched = datetime.fromisoformat(data["fetched_at"][:-1] + "+00:00")
             if fetched <= now:
                 return data, int((now - fetched).total_seconds())
@@ -160,21 +178,25 @@ def _cached(path, now):
 
 
 def snapshot(refresh, warn):
-    path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "modelier/arena.json"
-    old, age = _cached(path, datetime.now(timezone.utc))
+    return cached_snapshot("Arena", _fetch, valid_score, _complete, refresh, warn)
+
+
+def cached_snapshot(name, fetch, validate, complete, refresh, warn):
+    path = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "modelier" / (name.lower() + ".json")
+    old, age = _cached(path, datetime.now(timezone.utc), validate, complete)
     if old and age < 86400 and not refresh:
         return old
     try:
-        rows = _fetch()
+        rows = fetch()
     except (OSError, HTTPException, ValueError, RecursionError, OverflowError):
         if old is None:
-            raise ScoreError("cannot read Arena and no cache is available") from None
-        warn(f"cannot refresh Arena, using cached data aged {age} seconds")
+            raise ScoreError(f"cannot read {name} and no cache is available") from None
+        warn(f"cannot refresh {name}, using cached data aged {age} seconds")
         return old
     data = {"fetched_at": _utc(datetime.now(timezone.utc)), "rows": rows}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json(path, data)
     except (OSError, ValueError):
-        warn("cannot save the Arena cache")
+        warn(f"cannot save the {name} cache")
     return data

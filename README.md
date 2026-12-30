@@ -76,7 +76,7 @@ modelier scan --agent orchard-cli --out scan.json
 
 A listed model is not always permitted or free. Check the provider's terms and prices before use.
 
-## Look up Arena scores
+## Look up Arena and Epoch AI scores
 
 Copy [the fictional models file](examples/models.json) to `models.json`. List only the agent
 and model pairs you approve. If you have Orca, save a scan first.
@@ -86,12 +86,22 @@ modelier scan --out scan.json
 modelier score --models models.json --scan scan.json --out scores.json
 ```
 
-The command downloads public Arena scores and matches names locally. It keeps each effort
-separate. Use `--scan` because an ID can match an Arena name even when the label shows
-a different version. The command flags that match as ambiguous and leaves out its scores.
-Check the version before you select a name with `names.arena`. Without Orca, omit the
-scan step and `--scan` to match names without checking versions.
-Use `--refresh` to update the [cached scores](docs/CONTRACT.md#score) before 24 hours pass.
+The command matches names on your machine. It shows Arena scores, the Epoch Capabilities
+Index and CursorBench results. Each effort stays separate. CursorBench also shows the
+cost per task in US dollars when available.
+
+Use `--scan` to check versions. A mismatch leaves out scores from that source only.
+After you check the build, you can give its exact names in `models.json`. For example,
+the second model in the sample file uses these names.
+
+```json
+{"agent": "orchard-cli", "model": "press/sprout-free",
+ "names": {"arena": "Sprout-20300101", "epoch": "Sprout 0101"}}
+```
+
+Without Orca, skip the scan and omit `--scan`. Use `--refresh` to update the
+[cached scores](docs/CONTRACT.md#score) before 24 hours pass. If a download fails,
+the command warns you and uses the last copy of that source when available.
 
 ## Use your own program without Orca
 

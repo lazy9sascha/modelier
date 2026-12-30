@@ -1,4 +1,4 @@
-"""Join approved model IDs to Arena names without guessing a build or effort."""
+"""Join approved model IDs to source names without guessing a build or effort."""
 
 import json
 import re
@@ -6,10 +6,13 @@ import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import arena
+from . import arena, epoch
 from .arena import ScoreError
 from .policy import _items, _object, _pairs, _parse_int
 from .scan import _name, _timestamp, _unique, _utc, _valid_agent
+
+
+_SOURCES = {"arena": arena, "epoch": epoch}
 
 
 def _read(path, option):
@@ -32,9 +35,10 @@ def load_models(path):
         for key in ("agent", "model"):
             if not _name(entry[key]):
                 raise ScoreError(f"{here}.{key}: expected a printable ID without spaces")
-        names = _object(entry.get("names", {}), here + ".names", (), ("arena",))
-        if "arena" in names and not arena.valid_name(names["arena"]):
-            raise ScoreError(f"{here}.names.arena: expected a printable name of 1 to 200 characters")
+        names = _object(entry.get("names", {}), here + ".names", (), tuple(_SOURCES))
+        for key, name in names.items():
+            if not arena.valid_name(name):
+                raise ScoreError(f"{here}.names.{key}: expected a printable name of 1 to 200 characters")
         pair = entry["agent"], entry["model"]
         if pair in seen:
             raise ScoreError(f"{here}: duplicate agent and model")
@@ -69,8 +73,8 @@ def _different_version(label, name):
     return numbers != _NUMBERS.findall(dotted)
 
 
-def _match(entry, rows, label=None):
-    alias = entry.get("names", {}).get("arena")
+def _match(entry, rows, label=None, source="arena"):
+    alias = entry.get("names", {}).get(source)
     key = _key(alias or entry["model"].rsplit("/", 1)[-1])
     exact = [row for row in rows if _key(row["name"]) == key]
     candidates = set()
@@ -81,8 +85,23 @@ def _match(entry, rows, label=None):
             candidates.update(row["name"] for row in exact)
             exact = []
     status = "ambiguous" if candidates else "rated" if exact else "unrated"
-    return dict(agent=entry["agent"], model=entry["model"], status=status,
-                scores=exact, candidates=sorted(candidates))
+    return dict(status=status, scores=exact, candidates=sorted(candidates))
+
+
+def _status(matches):
+    statuses = [match["status"] for match in matches.values()]
+    return "rated" if "rated" in statuses else "ambiguous" if "ambiguous" in statuses else "unrated"
+
+
+def _entry(entry, tables, label):
+    matches = {}
+    scores = []
+    for key in _SOURCES:
+        match = _match(entry, tables.get(key, []), label, key)
+        scores.extend(match.pop("scores"))
+        matches[key] = match
+    return dict(agent=entry["agent"], model=entry["model"], status=_status(matches),
+                scores=scores, matches=matches)
 
 
 def score(models, scan, refresh, warn):
@@ -93,43 +112,85 @@ def score(models, scan, refresh, warn):
         for entry in entries:
             if (entry["agent"], entry["model"]) not in catalog:
                 warn(f"{entry['agent']} {entry['model']} is missing from the scan")
-    data = arena.snapshot(refresh, warn)
-    source = dict(arena.SOURCE, fetched_at=data["fetched_at"])
+    sources, tables, errors = {}, {}, []
+    for key, module in _SOURCES.items():
+        try:
+            data = module.snapshot(refresh, warn)
+        except ScoreError as error:
+            errors.append(str(error))
+            continue
+        tables[key] = data["rows"]
+        sources[key] = dict(module.SOURCE, fetched_at=data["fetched_at"])
+    if not sources:
+        raise ScoreError(", ".join(errors))
+    for message in errors:
+        warn(message)
     return dict(schema=1, kind="scores", scored_at=_utc(datetime.now(timezone.utc)),
-                sources={"arena": source}, versions_checked=scan is not None,
-                models=[_match(e, data["rows"], catalog.get((e["agent"], e["model"])))
-                        for e in entries])
+                sources=sources, versions_checked=scan is not None,
+                models=[_entry(e, tables, catalog.get((e["agent"], e["model"]))) for e in entries])
 
 
 def lines(result):
     for entry in result["models"]:
-        possible = ", ".join(entry["candidates"])
-        yield f"{entry['agent']} {entry['model']}: {entry['status']}" + (f" ({possible})" if possible else "")
+        heading = f"{entry['agent']} {entry['model']}: {entry['status']}"
+        for key, match in entry["matches"].items():
+            if match["candidates"]:
+                heading += f" ({key}: {', '.join(match['candidates'])})"
+        yield heading
         efforts = {}
         for row in entry["scores"]:
+            if row["source"] != "arena":
+                continue
             values = efforts.setdefault(row["effort"], {})
             if row["metric"] == "capability":
                 values[row["category"]] = f"{row['value']:.2f} (rank {row['rank']})"
         for effort, values in efforts.items():
             yield (f"  {effort or 'unspecified'}: code {values.get('code', '-')}, "
                    f"work {values.get('work', '-')}")
-    source = result["sources"]["arena"]
-    yield f"{source['credit']} {source['url']} {source['fetched_at']} {source['license']}"
+        for row in entry["scores"]:
+            if row["metric"] == "capabilities_index":
+                yield (f"  Epoch Capabilities Index: {row['value']:.2f} "
+                       f"[{row['low']:.2f}, {row['high']:.2f}] (rank {row['rank']})")
+            elif row["metric"] == "cursorbench":
+                cost = "-" if row["cost_usd"] is None else f"${row['cost_usd']:.2f}"
+                yield (f"  CursorBench {row['effort'] or 'unspecified'}: {row['value']:.1%} "
+                       f"(rank {row['rank']}), cost {cost} per task")
+    for source in result["sources"].values():
+        yield f"{source['credit']} {source['url']} {source['fetched_at']} {source['license']}"
     if not result["versions_checked"]:
         yield "versions not checked: use --scan"
 
 
-def _valid_entry(entry):
+def _valid_entry(entry, sources):
     if (not isinstance(entry, dict)
-            or entry.keys() != {"agent", "model", "status", "scores", "candidates"}
+            or entry.keys() != {"agent", "model", "status", "scores", "matches"}
             or not _name(entry["agent"]) or not _name(entry["model"])
-            or not isinstance(entry["scores"], list) or not all(map(arena.valid_score, entry["scores"]))
-            or not isinstance(entry["candidates"], list)
-            or not all(map(arena.valid_name, entry["candidates"]))):
+            or not isinstance(entry["scores"], list) or not isinstance(entry["matches"], dict)
+            or entry["matches"].keys() != _SOURCES.keys()):
         return False
-    if entry["scores"]:
-        return entry["status"] == "rated" and not entry["candidates"]
-    return entry["status"] == ("ambiguous" if entry["candidates"] else "unrated")
+    rated = set()
+    for row in entry["scores"]:
+        if not arena.valid_score(row) and not epoch.valid_score(row):
+            return False
+        rated.add(row["source"])
+    for key, match in entry["matches"].items():
+        if (not isinstance(match, dict) or match.keys() != {"status", "candidates"}
+                or not isinstance(match["candidates"], list)
+                or not all(map(arena.valid_name, match["candidates"]))):
+            return False
+        candidates = match["candidates"]
+        if candidates and (key in rated or key not in sources):
+            return False
+        if match["status"] != ("rated" if key in rated else "ambiguous" if candidates else "unrated"):
+            return False
+    return rated.issubset(sources) and entry["status"] == _status(entry["matches"])
+
+
+def _valid_sources(sources):
+    return (isinstance(sources, dict) and bool(sources) and sources.keys() <= _SOURCES.keys()
+            and all(isinstance(meta, dict) and _timestamp(meta.get("fetched_at"))
+                    and meta == dict(_SOURCES[key].SOURCE, fetched_at=meta["fetched_at"])
+                    for key, meta in sources.items()))
 
 
 def _check_target(path):
@@ -144,14 +205,11 @@ def _check_target(path):
             and data.keys() == {"schema", "kind", "scored_at", "sources", "models", "versions_checked"}
             and type(data["versions_checked"]) is bool
             and type(data["schema"]) is int and data["schema"] == 1 and data["kind"] == "scores"
-            and _timestamp(data["scored_at"]) and isinstance(data["sources"], dict)
-            and data["sources"].keys() == {"arena"} and isinstance(data["models"], list)
-            and all(map(_valid_entry, data["models"]))):
-        source = data["sources"]["arena"]
+            and _timestamp(data["scored_at"]) and _valid_sources(data["sources"])
+            and isinstance(data["models"], list)
+            and all(_valid_entry(e, data["sources"]) for e in data["models"])):
         pairs = {(e["agent"], e["model"]) for e in data["models"]}
-        if (isinstance(source, dict) and _timestamp(source.get("fetched_at"))
-                and source == dict(arena.SOURCE, fetched_at=source["fetched_at"])
-                and len(pairs) == len(data["models"])):
+        if len(pairs) == len(data["models"]):
             return
     raise ScoreError("--out: existing file is not a valid scores file")
 

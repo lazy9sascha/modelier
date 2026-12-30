@@ -732,6 +732,10 @@ class ScoreTests(CliCase):
         env = mock.patch.dict(os.environ, XDG_CACHE_HOME=str(self.folder))
         env.start()
         self.addCleanup(env.stop)
+        from test_epoch import archive
+        download = mock.patch("modelier.arena.download", return_value=archive())
+        self.download = download.start()
+        self.addCleanup(download.stop)
         network = mock.patch("modelier.arena._page")
         self.page = network.start()
         self.addCleanup(network.stop)
@@ -755,7 +759,10 @@ class ScoreTests(CliCase):
         self.assertNotIn("crown-2-1", err)
         self.assertIn("low: code 73.00 (rank 4), work -", out)
         self.assertIn("high: code -, work 80.00 (rank 4)", out)
-        self.assertIn("CC BY 4.0", out.splitlines()[-1])
+        self.assertIn("Epoch Capabilities Index: 80.00 [75.00, 85.00] (rank 1)", out)
+        self.assertIn("CursorBench high: 68.0% (rank 1), cost $2.50 per task", out)
+        self.assertIn("Epoch AI, Capabilities & benchmarking", out.splitlines()[-1])
+        self.assertEqual(out.count("CC BY 4.0"), 2)
         result = json.loads(target.read_text())
         self.assertEqual(result["kind"], "scores")
         self.assertIs(result["versions_checked"], True)
@@ -781,7 +788,9 @@ class ScoreTests(CliCase):
         code, out, _ = self.main(*self.args, "--scan", scan, "--json")
         self.assertEqual(code, 3)
         entry = json.loads(out)["models"][0]
-        self.assertEqual((entry["status"], entry["candidates"], entry["scores"]),
+        self.assertEqual(entry["matches"]["epoch"], dict(status="ambiguous",
+                         candidates=["Crown 2.1", "crown-2-1"]))
+        self.assertEqual((entry["status"], entry["matches"]["arena"]["candidates"], entry["scores"]),
                          ("ambiguous", ["Crown 2.1"], []))
 
     def test_protected_files(self):
@@ -797,7 +806,23 @@ class ScoreTests(CliCase):
         self.assertTrue(path.is_symlink())
         self.assertEqual(set(self.folder.iterdir()), {path, self.folder / "modelier"})
 
+    def test_partial_failure(self):
+        self.page.side_effect = TimeoutError()
+        code, out, err = self.main(*self.args, "--json")
+        self.assertEqual(code, 0)
+        self.assertIn("warning: cannot read Arena", err)
+        self.assertEqual(list(json.loads(out)["sources"]), ["epoch"])
+        (self.folder / "modelier/epoch.json").unlink()
+        self.page.side_effect = None
+        self.download.side_effect = TimeoutError()
+        code, out, err = self.main(*self.args, "--json")
+        self.assertEqual(code, 0)
+        self.assertIn("warning: cannot read Epoch", err)
+        self.assertEqual(list(json.loads(out)["sources"]), ["arena"])
+        self.assertTrue(all(r["cost_usd"] is None for r in json.loads(out)["models"][0]["scores"]))
+
     def test_errors_and_no_scores(self):
+        self.download.side_effect = TimeoutError()
         self.assert_error(self.main("score"), "--models")
         self.assert_error(self.main(*self.args, "--scan", self.models), "--scan")
         self.assert_error(self.main(*self.args, "--ref"), "unknown")

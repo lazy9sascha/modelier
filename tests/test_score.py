@@ -1,4 +1,4 @@
-"""Score approved fictional models against a local imitation of Arena."""
+"""Score approved fictional models against a local imitation of the score sources."""
 
 import io
 import json
@@ -33,7 +33,7 @@ class Names(unittest.TestCase):
     def test_example(self):
         first, second = score.load_models(EXAMPLE)
         self.assertEqual(first, ENTRY)
-        self.assertEqual(second["names"], {"arena": "Sprout-20300101"})
+        self.assertEqual(second["names"], {"arena": "Sprout-20300101", "epoch": "Sprout 0101"})
 
     def test_strict(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -46,6 +46,7 @@ class Names(unittest.TestCase):
                 ([dict(ENTRY, extra=True)], "models[0].extra"),
                 ([dict(ENTRY, agent=1)], "models[0].agent"),
                 ([dict(ENTRY, model="bad id")], "models[0].model"),
+                ([dict(ENTRY, names={"epoch": " "})], "models[0].names.epoch"),
                 ([dict(ENTRY, names=None)], "models[0].names"),
                 ([dict(ENTRY, names={"x": "y"})], "models[0].names.x"),
                 ([dict(ENTRY, names={"arena": "a" * 201})], "models[0].names.arena"),
@@ -97,6 +98,21 @@ class Names(unittest.TestCase):
         self.assertEqual(score._match(dict(ENTRY, model="crown-2-1-free"), rows)["status"], "unrated")
         for alias, expected in (("missing", []), ("Crown-2-1", rows[:2]), ("Crown 2.1-0101", rows[-1:])):
             self.assertEqual(score._match(dict(ENTRY, names={"arena": alias}), rows)["scores"], expected)
+
+
+    def test_source_precedence_and_aliases(self):
+        tables = {"arena": [{"name": "Crown 2.1-0101"}],
+                  "epoch": [{"name": "Crown 2.1"}, {"name": "crown-2-1"}]}
+        result = score._entry(ENTRY, tables, "Crown 2.1")
+        self.assertEqual(result["status"], "rated")
+        self.assertEqual(result["matches"]["arena"]["status"], "ambiguous")
+        self.assertEqual(result["scores"], tables["epoch"])
+        result = score._entry(dict(ENTRY, names={"arena": "missing"}), tables, "Crown 3")
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertEqual(result["matches"]["arena"]["status"], "unrated")
+        result = score._entry(dict(ENTRY, names={"epoch": "Crown 2.1"}), tables, "Crown 3")
+        self.assertEqual(result["scores"], tables["epoch"])
+        self.assertEqual(result["matches"]["arena"]["candidates"], ["Crown 2.1-0101"])
 
 
 class Network(unittest.TestCase):

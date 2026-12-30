@@ -365,52 +365,86 @@ modelier score --models FILE [--scan FILE] [--out FILE] [--refresh] [--json]
 
 Each entry in [the models file](../examples/models.json) approves one agent and model pair.
 Use a JSON object with integer `schema` 1 and a `models` list. Each entry has an `agent` and
-a `model` with the same ID rules as a scan. The optional `names` object accepts only `arena`,
-a nonblank printable string of up to 200 characters. Unknown fields, repeated keys,
-repeated pairs and invalid types give a field path in the error. With `--scan`, a missing
-pair gives a warning on standard error. It stays in the result. No command starts a model.
+a `model` with the same ID rules as a scan. The optional `names` object accepts `arena`, `epoch` or both.
+Each name must be a nonblank printable string of up to 200 characters. Unknown fields,
+repeated keys, repeated pairs and invalid types give a field path in the error.
+With `--scan`, a missing pair gives a warning on standard error. It stays in the result.
+No command starts a model.
 
-The command reads the [Arena dataset](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset)
-by Arena (LMArena), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-It requests the latest public rows over HTTPS from `datasets-server.huggingface.co`.
-It sends no model IDs or user data. Each of the three tables has a limit of 20 pages
-of up to 100 rows. Each request has a 30 second timeout and a 5 MiB response limit.
-The command ignores invalid rows. It saves the accepted rows together in
-`$XDG_CACHE_HOME/modelier/arena.json` or `~/.cache/modelier/arena.json`. Data less than
-24 hours old needs no request. Use `--refresh` to fetch it again. If any request fails
-or any of the three tables has no accepted rows,
-the command uses the entire previous snapshot and reports its age on standard error.
+### Sources and cache
 
-- A final effort in parentheses becomes `none`, `minimal`, `low`, `medium`, `high`, `xhigh`
-  or `max`, regardless of case. Otherwise the name stays intact and effort is `null`.
+Both sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The command uses HTTPS, refuses redirects and sends no model IDs or user data.
+Each request has a 30 second timeout. The command skips invalid rows.
+
+- [Arena (LMArena)](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset)
+  supplies three tables from `datasets-server.huggingface.co`. Each table has a limit of
+  20 pages of up to 100 rows. Each response has a 5 MiB limit.
+- [Epoch AI, Capabilities & benchmarking](https://epoch.ai/benchmarks) supplies a
+  [ZIP file](https://epoch.ai/data/benchmark_data.zip) of up to 20 MiB. The command reads
+  `epoch_capabilities_index/eci_scores.csv` and `cursorbench_external.csv` in memory.
+  Each file has a 10 MiB limit after decompression.
+
+The command saves accepted rows in `arena.json` and `epoch.json` under
+`$XDG_CACHE_HOME/modelier/` or `~/.cache/modelier/`. Data less than 24 hours old
+needs no request. Use `--refresh` to fetch both sources again. A missing table or
+required column, or a table without a valid row, fails the whole source.
+If a request fails, the command warns on standard error. It uses that source's last
+complete snapshot and reports its age, or skips the source if no copy is available.
+
+### Matching
+
+Check each source separately. One `names.epoch` applies to both Epoch tables.
+
+- Known efforts are `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`,
+  regardless of case. Remove a final known effort in parentheses for Arena or after
+  an underscore for CursorBench. Remove CursorBench's `_unknown` and use `null` for
+  effort. Keep other suffixes. Without a known effort, use `null`.
 - Compare names in lower case. Replace each space, period and underscore with a hyphen.
-  For a model ID, keep only the part after the last slash. Keep suffixes such as `-free`.
-- With `names.arena`, look for that name only. Without it, a build ending in `-YYYYMMDD`
-  or `-MMDD` after the requested name makes the result `ambiguous`, even with an exact match.
-  List all possible names and give no scores. Otherwise an equal name is `rated` and a
-  missing name is `unrated`.
-- Prefer `--scan` because an ID can match the wrong version. For an automatic match, compare
-  the numbers in the scan label after the last ` / ` with those in the Arena name.
-  Read each group of digits with its decimal parts as one number, such as `2.1`. Keep the
-  numbers in order, including build dates. If the lists differ, try again with hyphens
-  between digits in the Arena name read as periods. If they still differ, the entry is
-  `ambiguous`, with the Arena name in `candidates` and no scores. Skip this check when
-  the label is absent or has no numbers, or the user supplies `names.arena`.
+  Thus `Crown 2.1` matches `crown-2-1`. For a model ID, keep only the part after the last
+  slash. Keep suffixes such as `-free`.
+- With a name for the source, look for that name only. Otherwise a build ending in
+  `-YYYYMMDD` or `-MMDD` after the requested name makes the match `ambiguous`, even with
+  an exact match. List all possible names and give no scores from that source.
+  Otherwise an equal name is `rated` and a missing name is `unrated`.
+- Prefer `--scan` because an ID can match the wrong version. For an automatic match,
+  compare the numbers in the scan label after the last ` / ` with those in each matching
+  name. Read each group of digits with its decimal parts as one number, such as `2.1`.
+  Keep the numbers in order, including build dates. If the lists differ, try again with
+  hyphens between digits in the source name read as periods. If they still differ, the
+  match is `ambiguous`. List the names in `candidates` and omit that source's scores.
+  Skip the check if the label is absent or has no numbers, or you gave the source name.
+
+### Result
 
 With `--json`, the result has `schema` 1, `kind` set to `scores`, `scored_at`, `sources`,
-`versions_checked` and `models` in input order. The required boolean `versions_checked` is
-`true` when a scan was supplied and `false` otherwise. `sources.arena` gives `url`, `license`, `credit` and `fetched_at`.
-Both timestamps use UTC to the second. Each entry has `agent`, `model`, `status`, `scores`
-and `candidates`. Each score gives `source` (`arena`), `name`, `effort`, `metric`, `category`,
-`value`, confidence limits `low` and `high`, `rank` and the publication date `published`.
+`versions_checked` and `models` in input order. The required boolean `versions_checked`
+is true when a scan was supplied. Only sources with data appear in `sources`. Each has
+`url`, `license`, `credit` and `fetched_at`. Both timestamps use UTC to the second.
 
-- `agent_capability` and `agent_task_outcome` give the `capability` and `task_outcome`
-  index scores for `code`, `work` and `overall`. `agent_steerability` gives the
-  `steerability` score for `overall`. Each effort keeps its own scores. No scores are averaged.
-- Text shows the status and possible names, then one line per effort with code and work
-  capability scores and ranks. A dash means no score. The next line gives the source,
-  fetch time and license. Without a scan, the final line is `versions not checked: use --scan`.
-- `--out` saves JSON through a temporary file in the same directory. The target must be
-  absent or a valid regular scores file.
-- Exit 0 for at least one rated entry, 3 for none and 2 for errors, including a failed
-  request without a usable cache.
+Each entry has `agent`, `model`, `status`, `scores` and `matches`. Both `matches.arena`
+and `matches.epoch` have `status` and a list of `candidates`. A skipped source is
+`unrated`. The entry is `rated` if either match is rated. Otherwise it is `ambiguous`
+if either match is ambiguous, and `unrated` in all other cases.
+
+Each score gives `source`, `name`, `effort`, `metric`, `category`, `value`, `low`, `high`,
+`rank`, `published` and `cost_usd`. Missing limits, score publication dates and costs
+are `null`. Both Epoch tables give model release dates, so `published` is `null`.
+The command never compares or averages scores across sources.
+
+- Arena gives `capability` and `task_outcome` for `code`, `work` and `overall`,
+  and `steerability` for `overall`.
+- The Epoch Capabilities Index gives `capabilities_index` for `overall`, with a range
+  and no effort. Rank is one plus the number of valid rows with a higher value.
+- CursorBench gives `cursorbench` for `code`, from 0 to 1, with no range. Rank is the
+  row position in the full table, starting at 1. Cost is in US dollars per task.
+
+Text shows status and possible names, then Arena code and work capability scores and
+ranks per effort. Next come the Epoch index with its range and rank, then CursorBench
+percentages, ranks and costs per effort. A dash means missing data. Each available
+source gets a line with credit, URL, fetch time and license. Without a scan, the final
+line is `versions not checked: use --scan`.
+
+`--out` saves JSON through a temporary file in the same directory. The target must be
+absent or a valid regular scores file. Exit 0 for at least one rated entry, 3 for none
+and 2 for errors, including no data from either source.
