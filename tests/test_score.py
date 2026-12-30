@@ -1,0 +1,181 @@
+"""Score approved fictional models against a local imitation of Arena."""
+
+import io
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
+
+from modelier import arena, score
+from modelier.policy import PolicyError
+
+EXAMPLE = Path(__file__).parents[1] / "examples" / "models.json"
+ENTRY = {"agent": "orchard-cli", "model": "crown-2-1"}
+
+
+def item(name="Crown 2.1 (High)", **fields):
+    row = dict(model_name=name, category="code", rank=2, leaderboard_publish_date="2030-01-01",
+               index_score=81, index_score_ci_lower=77, index_score_ci_upper=85,
+               score=0.5, score_ci_lower=0.3, score_ci_upper=0.7)
+    row.update(fields)
+    return {"row": row}
+
+
+def page(*rows):
+    return {"rows": list(rows), "num_rows_total": len(rows)}
+
+
+class Names(unittest.TestCase):
+    def test_example(self):
+        first, second = score.load_models(EXAMPLE)
+        self.assertEqual(first, ENTRY)
+        self.assertEqual(second["names"], {"arena": "Sprout-20300101"})
+
+    def test_strict(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "models"
+            for data, field in [
+                ({"schema": True, "models": []}, "schema"),
+                ({"schema": 1, "models": [], "extra": 3}, "extra"),
+                ({"schema": 1, "models": {}}, "models"),
+                ([ENTRY, ENTRY], "models[1]"),
+                ([dict(ENTRY, extra=True)], "models[0].extra"),
+                ([dict(ENTRY, agent=1)], "models[0].agent"),
+                ([dict(ENTRY, model="bad id")], "models[0].model"),
+                ([dict(ENTRY, names=None)], "models[0].names"),
+                ([dict(ENTRY, names={"x": "y"})], "models[0].names.x"),
+                ([dict(ENTRY, names={"arena": "a" * 201})], "models[0].names.arena"),
+                ('{"schema":1,"schema":1,"models":[]}', "schema"),
+                ('{"schema":1,"models":[{"agent":"a","model":"b","names":'
+                 '{"arena":"x","arena":"y"}}]}', "models[0].names.arena"),
+            ]:
+                if isinstance(data, list):
+                    data = {"schema": 1, "models": data}
+                path.write_text(data if isinstance(data, str) else json.dumps(data))
+                with self.subTest(data=data), self.assertRaises((PolicyError, arena.ScoreError)) as err:
+                    score.load_models(path)
+                self.assertIn(field, str(err.exception))
+
+    def test_effort_suffix(self):
+        for effort in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
+            row = arena._score(item(f"Pear (Pro) ({effort.upper()})"), "capability")
+            self.assertEqual((row["name"], row["effort"]), ("Pear (Pro)", effort))
+        for name in ("Pear (Pro)", "Pear (High) extra", "Pear"):
+            row = arena._score(item(name), "capability")
+            self.assertEqual((row["name"], row["effort"]), (name, None))
+
+    def test_builds_and_aliases(self):
+        rows = [arena._score(item(name), "capability") for name in
+                ("Crown 2.1 (High)", "Crown_2.1 (low)", "Crown-2-1-20300101", "Crown 2.1-0101")]
+        match = score._match(dict(ENTRY, model="a/b/CROWN_2.1"), rows[:2])
+        self.assertEqual([r["effort"] for r in match["scores"]], ["high", "low"])
+        for subset in (rows, rows[2:3]):
+            result = score._match(ENTRY, subset)
+            self.assertEqual((result["status"], result["scores"]), ("ambiguous", []))
+            self.assertEqual(result["candidates"], sorted(r["name"] for r in subset))
+        self.assertEqual(score._match(dict(ENTRY, model="crown-2-1-free"), rows)["status"], "unrated")
+        for alias, expected in (("missing", []), ("Crown-2-1", rows[:2]), ("Crown 2.1-0101", rows[-1:])):
+            self.assertEqual(score._match(dict(ENTRY, names={"arena": alias}), rows)["scores"], expected)
+
+
+class Network(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.cache = self.root / "modelier/arena.json"
+        env = patch.dict(os.environ, XDG_CACHE_HOME=folder.name)
+        env.start()
+        self.addCleanup(env.stop)
+        opener = patch.object(arena, "build_opener")
+        self.open = opener.start().return_value.open
+        self.addCleanup(opener.stop)
+        self.warn = Mock()
+
+    def test_pages_and_request(self):
+        first = dict(rows=[item()] * 100, num_rows_total=101)
+        last = dict(rows=[item(category="work")], num_rows_total=101)
+        self.open.side_effect = [io.BytesIO(json.dumps(p).encode()) for p in
+                                 [first, last, page(item()), page(item(category="overall"))]]
+        rows = arena.snapshot(False, self.warn)["rows"]
+        self.assertEqual(len(rows), 103)
+        self.assertEqual([r["metric"] for r in rows[-3:]], ["capability", "task_outcome", "steerability"])
+        self.assertEqual([(r["value"], r["low"], r["high"]) for r in rows[-2:]],
+                         [(81, 77, 85), (0.5, 0.3, 0.7)])
+        self.assertEqual(rows[-1]["published"], "2030-01-01")
+        for call, config, offset in zip(self.open.call_args_list,
+                                        ["capability", "capability", "task_outcome", "steerability"],
+                                        [0, 100, 0, 0]):
+            request, = call.args
+            url = urlsplit(request.full_url)
+            self.assertEqual(call.kwargs, {"timeout": 30})
+            self.assertEqual(request.header_items(), [("User-agent", "modelier")])
+            self.assertIsNone(request.data)
+            self.assertEqual((url.scheme, url.netloc, url.path),
+                             ("https", "datasets-server.huggingface.co", "/rows"))
+            self.assertEqual(parse_qs(url.query), dict(dataset=["lmarena-ai/leaderboard-dataset"],
+                             config=["agent_" + config], split=["latest"], offset=[str(offset)], length=["100"]))
+
+    def test_huge_integer_only_discards_its_row(self):
+        body = json.dumps(page(item(rank="huge"), item())).replace('"huge"', "9" * 5000)
+        self.open.side_effect = [io.BytesIO(b) for b in (body.encode(), b'{"rows":[],"num_rows_total":0}',
+                                                        b'{"rows":[],"num_rows_total":0}')]
+        self.assertEqual(len(arena.snapshot(False, self.warn)["rows"]), 1)
+
+    def test_redirect(self):
+        for target in ("http://datasets-server.huggingface.co/rows", "https://elsewhere.invalid/"):
+            self.assertIsNone(arena._Redirect().redirect_request(None, None, 302, "", {}, target))
+
+    def test_bad_rows(self):
+        bad = [None, {}, {"row": 1}, item("a\nb"), item("a" * 201), item(""), item(rank=True),
+               item(category="other"), item(leaderboard_publish_date="bad"), item(index_score=None),
+               item(index_score_ci_lower=float("inf")), item(index_score_ci_upper=float("nan")),
+               item(index_score=10**400), item(model_name=[])]
+        with patch.object(arena, "_page", side_effect=[page(*bad, item()), page(), page(item())]):
+            rows = arena.snapshot(False, self.warn)["rows"]
+        self.assertEqual(rows, [arena._score(item(), "capability")])
+        self.assertNotIn("model_name", self.cache.read_text())
+
+    def test_invalid_response_and_limits(self):
+        for body in (b"MARKER", b" " * (5 * 1024 * 1024) + b"{}", b"[]",
+                     b'{"rows":[],"num_rows_total":1}', b'{"rows":[],"num_rows_total":2001}'):
+            self.open.return_value = io.BytesIO(body)
+            with self.assertRaises(arena.ScoreError) as err:
+                arena.snapshot(False, self.warn)
+            self.assertNotIn("MARKER", str(err.exception))
+        with patch.object(arena, "_page", return_value=dict(rows=[item()], num_rows_total=21)) as get:
+            with self.assertRaises(arena.ScoreError):
+                arena.snapshot(False, self.warn)
+            self.assertEqual(get.call_count, 20)
+
+    def test_refresh_age_and_complete_fallback(self):
+        with patch.object(arena, "_page", return_value=page(item(category="overall"))) as get:
+            old = arena.snapshot(False, self.warn)
+            self.assertEqual(json.loads(self.cache.read_text()), old)
+            self.assertEqual(arena.snapshot(False, self.warn), old)
+            self.assertEqual(get.call_count, 3)
+            get.side_effect = [page(item("New")), OSError("MARKER")]
+            self.assertEqual(arena.snapshot(True, self.warn), old)
+            self.assertEqual(json.loads(self.cache.read_text()), old)
+            self.assertNotIn("MARKER", str(self.warn.call_args))
+            now = datetime(2030, 1, 2, tzinfo=timezone.utc)
+            old["fetched_at"] = arena._utc(now - timedelta(days=1))
+            self.cache.write_text(json.dumps(old))
+            get.side_effect = TimeoutError()
+            with patch.object(arena, "datetime", wraps=datetime) as clock:
+                clock.now.return_value = now
+                self.assertEqual(arena.snapshot(False, self.warn), old)
+            self.assertIn("86400 seconds", self.warn.call_args.args[0])
+            self.cache.write_text("broken")
+            with self.assertRaises(arena.ScoreError):
+                arena.snapshot(False, self.warn)
+
+    def test_home_cache(self):
+        with patch.dict(os.environ, XDG_CACHE_HOME="", HOME=str(self.root)), \
+                patch.object(arena, "_page", return_value=page(item())):
+            arena.snapshot(False, self.warn)
+            self.assertTrue((self.root / ".cache/modelier/arena.json").is_file())

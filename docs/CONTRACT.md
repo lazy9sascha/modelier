@@ -353,3 +353,52 @@ With `--json`, write one object to standard output.
   directory and replace the target only if it is absent or contains a valid scan.
 - Exit 0 if any agent has a model. Exit 3 if none has a model. Exit 2 for an invalid option,
   an uninstalled agent, a file error or a failure to read the installed agents.
+
+## Score
+
+```sh
+modelier score --models FILE [--scan FILE] [--out FILE] [--refresh] [--json]
+```
+
+Each entry in [the models file](../examples/models.json) approves one agent and model pair.
+Use a JSON object with integer `schema` 1 and a `models` list. Each entry has an `agent` and
+a `model` with the same ID rules as a scan. The optional `names` object accepts only `arena`,
+a nonblank printable string of up to 200 characters. Unknown fields, repeated keys,
+repeated pairs and invalid types give a field path in the error. With `--scan`, a missing
+pair gives a warning on standard error. It stays in the result. No command starts a model.
+
+The command reads the [Arena dataset](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset)
+by Arena (LMArena), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+It requests the latest public rows over HTTPS from `datasets-server.huggingface.co`.
+It sends no model IDs or user data. Each of the three tables has a limit of 20 pages
+of up to 100 rows. Each request has a 30 second timeout and a 5 MiB response limit.
+The command ignores invalid rows. It saves the accepted rows together in
+`$XDG_CACHE_HOME/modelier/arena.json` or `~/.cache/modelier/arena.json`. Data less than
+24 hours old needs no request. Use `--refresh` to fetch it again. If any request fails,
+the command uses the entire previous snapshot and reports its age on standard error.
+
+- A final effort in parentheses becomes `none`, `minimal`, `low`, `medium`, `high`, `xhigh`
+  or `max`, regardless of case. Otherwise the name stays intact and effort is `null`.
+- Compare names in lower case. Replace each space, period and underscore with a hyphen.
+  For a model ID, keep only the part after the last slash. Keep suffixes such as `-free`.
+- With `names.arena`, look for that name only. Without it, a build ending in `-YYYYMMDD`
+  or `-MMDD` after the requested name makes the result `ambiguous`, even with an exact match.
+  List all possible names and give no scores. Otherwise an equal name is `rated` and a
+  missing name is `unrated`.
+
+With `--json`, the result has `schema` 1, `kind` set to `scores`, `scored_at`, `sources`
+and `models` in input order. `sources.arena` gives `url`, `license`, `credit` and `fetched_at`.
+Both timestamps use UTC to the second. Each entry has `agent`, `model`, `status`, `scores`
+and `candidates`. Each score gives `source` (`arena`), `name`, `effort`, `metric`, `category`,
+`value`, confidence limits `low` and `high`, `rank` and the publication date `published`.
+
+- `agent_capability` and `agent_task_outcome` give the `capability` and `task_outcome`
+  index scores for `code`, `work` and `overall`. `agent_steerability` gives the
+  `steerability` score for `overall`. Each effort keeps its own scores. No scores are averaged.
+- Text shows the status and possible names, then one line per effort with code and work
+  capability scores and ranks. A dash means no score. The last line gives the source,
+  fetch time and license.
+- `--out` saves JSON through a temporary file in the same directory. The target must be
+  absent or a valid regular scores file.
+- Exit 0 for at least one rated entry, 3 for none and 2 for errors, including a failed
+  request without a usable cache.

@@ -8,7 +8,8 @@ from modelier.route import select_route
 
 
 NOW = 1893499200
-EXAMPLES = sorted((Path(__file__).parents[1] / "examples").glob("*.json"))
+EXAMPLES = sorted(path for path in (Path(__file__).parents[1] / "examples").glob("*.json")
+                  if path.name != "models.json")
 
 
 def primary(policy, tier, full=()):

@@ -723,5 +723,67 @@ class OutputTests(CommandCase):
         self.assertIn('[project.scripts]\nmodelier = "modelier.cli:main"\n', text)
 
 
+class ScoreTests(CliCase):
+    def setUp(self):
+        super().setUp()
+        self.models = str(ROOT / "examples/models.json")
+        self.args = ("score", "--models", self.models)
+        env = mock.patch.dict(os.environ, XDG_CACHE_HOME=str(self.folder))
+        env.start()
+        self.addCleanup(env.stop)
+        network = mock.patch("modelier.arena._page")
+        self.page = network.start()
+        self.addCleanup(network.stop)
+        row = dict(model_name="Crown 2.1 (Low)", category="code", rank=4, index_score=73,
+                   index_score_ci_lower=70, index_score_ci_upper=75, leaderboard_publish_date="2030-01-01")
+        self.page.return_value = {"rows": [{"row": row}, {"row": dict(row, category="work",
+                                  model_name="Crown 2.1 (High)", index_score=80)}], "num_rows_total": 2}
+
+    def test_output_and_scan(self):
+        scan = self.file(dict(schema=1, kind="scan", scanned_at=TIME, agents=[
+            dict(agent="orchard-cli", status="ok", fetched_at=None, ignored=0,
+                 models=[dict(id="crown-2-1", default=True, efforts=None)])]))
+        target = self.folder / "scores"
+        args = (*self.args, "--out", str(target))
+        code, out, err = self.main(*args, "--scan", scan)
+        self.assertEqual(code, 0)
+        self.assertIn("press/sprout-free", err)
+        self.assertNotIn("crown-2-1", err)
+        self.assertIn("low: code 73.00 (rank 4), work -", out)
+        self.assertIn("high: code -, work 80.00 (rank 4)", out)
+        self.assertIn("CC BY 4.0", out.splitlines()[-1])
+        result = json.loads(target.read_text())
+        self.assertEqual(result["kind"], "scores")
+        self.assertEqual([e["status"] for e in result["models"]], ["rated", "unrated"])
+        self.assertEqual(result["sources"]["arena"]["license"], "CC BY 4.0")
+        code, out, err = self.main(*args, "--json", "--refresh")
+        self.assertEqual((code, err, self.page.call_count), (0, "", 6))
+        self.assertEqual(json.loads(out), json.loads(target.read_text()))
+
+    def test_protected_files(self):
+        path = self.folder / "target"
+        args = (*self.args, "--out", str(path))
+        for content in ("other", '{"kind":"scores"}', '{"kind":"scan"}', '{"kind":"scores","kind":"scores"}'):
+            path.write_text(content)
+            self.assert_error(self.main(*args), "--out")
+            self.assertEqual(path.read_text(), content)
+        path.unlink()
+        path.symlink_to(self.folder / "absent")
+        self.assert_error(self.main(*args), "--out")
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(set(self.folder.iterdir()), {path, self.folder / "modelier"})
+
+    def test_errors_and_no_scores(self):
+        self.assert_error(self.main("score"), "--models")
+        self.assert_error(self.main(*self.args, "--scan", self.models), "--scan")
+        self.assert_error(self.main(*self.args, "--ref"), "unknown")
+        self.page.assert_not_called()
+        self.page.side_effect = OSError(MARKER)
+        self.assert_error(self.main(*self.args), "Arena")
+        self.page.side_effect = None
+        self.page.return_value = {"rows": [], "num_rows_total": 0}
+        self.assertEqual(self.main(*self.args)[0], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

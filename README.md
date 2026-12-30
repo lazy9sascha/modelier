@@ -76,6 +76,19 @@ modelier scan --agent orchard-cli --out scan.json
 
 A listed model is not always permitted or free. Check the provider's terms and prices before use.
 
+## Look up Arena scores
+
+Copy [the fictional models file](examples/models.json) to `models.json`. List only the agent
+and model pairs you approve. Then run this command.
+
+```sh
+modelier score --models models.json --out scores.json
+```
+
+The command downloads public Arena scores and matches names locally. It keeps each effort
+separate. If a name is ambiguous, put one of the listed names in `names.arena`.
+Use `--refresh` to update the [cached scores](docs/CONTRACT.md#score) before 24 hours pass.
+
 ## Use your own program without Orca
 
 Save this example as `usage.py`. Replace the fictional service URL and adapt the response fields to your service. Set `BISTRO_KEY` in your environment. Keep its value out of the policy and command line.
@@ -148,7 +161,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 
 ## Status and roadmap
 
-The present commands are `route` and `scan`. Later versions add `plan`, then `handoff` and `failover`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
+The present commands are `route`, `scan` and `score`. Later versions add `plan`, then `handoff` and `failover`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
 
 ## License
 

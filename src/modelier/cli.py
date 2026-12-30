@@ -13,6 +13,7 @@ from datetime import datetime
 from .policy import DOMAINS, TIERS, PolicyError, _time, load_policy
 from .route import _cell, select_route
 from .scan import ScanError, scan, write_scan
+from .score import ScoreError, lines as score_lines, score, write_scores
 from .usage_command import read_command
 from .usage_orca import _NAME, _permitted, read_usage
 
@@ -36,8 +37,10 @@ def main(argv=None) -> int:
         args = _parse_args(argv)
         if args.command == "scan":
             return _scan(args)
+        if args.command == "score":
+            return _score(args)
         result = _route(args)
-    except (_InputError, PolicyError, ScanError) as error:
+    except (_InputError, PolicyError, ScanError, ScoreError) as error:
         _print(f"modelier: error: {error}", sys.stderr)
         return 2
     if args.json:
@@ -55,7 +58,7 @@ def _parse_args(argv):
     except argparse.ArgumentError as error:
         # A misplaced option's value can become the command. Flags can also
         # echo an unexpected attached value, for example --json=TEXT.
-        if error.argument_name in ("command", "--json", "-h/--help"):
+        if error.argument_name in ("command", "--json", "--refresh", "-h/--help"):
             raise _InputError(_UNKNOWN_ARGUMENT) from None
         raise _InputError(str(error)) from None
     if extra:
@@ -92,7 +95,29 @@ def _parser():
                          help="show models and efforts for this agent (repeatable)")
     catalog.add_argument("--out", metavar="FILE", help="save the scan as JSON")
     catalog.add_argument("--json", action="store_true", help="write one JSON object")
+    scores = commands.add_parser("score", allow_abbrev=False, exit_on_error=False,
+                                 help="look up Arena scores for approved models")
+    scores.add_argument("--models", required=True, metavar="FILE", help="approved agent and model pairs")
+    scores.add_argument("--scan", metavar="FILE", help="warn about models missing from this scan")
+    scores.add_argument("--out", metavar="FILE", help="save the scores as JSON")
+    scores.add_argument("--refresh", action="store_true", help="request new Arena data")
+    scores.add_argument("--json", action="store_true", help="write one JSON object")
     return parser
+
+
+def _score(args):
+    def warn(message):
+        _print(f"modelier: warning: {message}", sys.stderr)
+
+    result = score(args.models, args.scan, args.refresh, warn)
+    if args.out is not None:
+        write_scores(args.out, result)
+    if args.json:
+        print(json.dumps(result))
+    else:
+        for line in score_lines(result):
+            _print(line, sys.stdout)
+    return 0 if any(entry["status"] == "rated" for entry in result["models"]) else 3
 
 
 def _scan(args):

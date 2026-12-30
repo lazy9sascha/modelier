@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "models": [
+    {"agent": "orchard-cli", "model": "crown-2-1"},
+    {"agent": "orchard-cli", "model": "press/sprout-free", "names": {"arena": "Sprout-20300101"}}
+  ]
+}
