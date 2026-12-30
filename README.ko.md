@@ -74,7 +74,7 @@ modelier scan --agent orchard-cli --out scan.json
 
 목록에 있다고 해서 무료이거나 써도 되는 모델은 아니에요. 쓰기 전에 제공 업체의 약관과 가격을 확인하세요.
 
-## Arena 점수 찾아보기
+## Arena와 Epoch AI 점수 찾아보기
 
 [가상의 모델 파일](examples/models.json)을 `models.json`으로 복사하고, 써도 된다고 정한 에이전트와 모델 조합만 적으세요. Orca가 있으면 먼저 스캔 결과를 저장하세요.
 
@@ -83,7 +83,16 @@ modelier scan --out scan.json
 modelier score --models models.json --scan scan.json --out scores.json
 ```
 
-공개된 Arena 점수를 내려받아 이름을 내 컴퓨터에서 맞춰요. 점수는 effort마다 따로 보여줘요. ID가 같아도 실제로는 버전이 다를 수 있어서 `--scan`을 함께 쓰는 게 좋아요. 표시 이름의 버전이 다르면 `ambiguous`로 표시하고 점수를 붙이지 않아요. 버전을 직접 확인한 뒤에 `names.arena`에 이름을 적으세요. Orca가 없으면 스캔 단계와 `--scan`을 빼면 되고, 이때는 버전을 확인하지 않아요. 받은 점수는 24시간 동안 다시 써요. 그 전에 새로 받으려면 `--refresh`를 쓰세요.
+이름은 내 컴퓨터에서 맞춰요. Arena 점수, Epoch 종합 지수(Epoch Capabilities Index), CursorBench 결과를 보여줘요. 점수는 effort마다 따로 나오고, CursorBench에는 작업당 비용(달러)도 있으면 함께 나와요.
+
+`--scan`을 함께 쓰면 버전도 확인해요. 버전이 다르면 그 출처의 점수만 빼요. 버전을 직접 확인한 뒤에는 `models.json`에 정확한 이름을 적을 수 있어요. 예시 파일의 두 번째 모델은 이렇게 적혀 있어요.
+
+```json
+{"agent": "orchard-cli", "model": "press/sprout-free",
+ "names": {"arena": "Sprout-20300101", "epoch": "Sprout 0101"}}
+```
+
+Orca가 없으면 스캔 단계와 `--scan`을 빼세요. 받은 점수는 24시간 동안 다시 써요. 그 전에 새로 받으려면 `--refresh`를 쓰세요. 내려받기에 실패하면 경고를 보여주고, 전에 받아 둔 점수가 있으면 그걸 써요.
 
 ## Orca 없이 직접 만든 프로그램 쓰기
 

@@ -47,6 +47,15 @@ def _table(archive, path, columns):
     return rows
 
 
+def _ranked(scores):
+    scores.sort(key=lambda score: score["value"], reverse=True)
+    for rank, score in enumerate(scores, 1):
+        if rank > 1:
+            previous = scores[rank - 2]
+            score["rank"] = previous["rank"] if score["value"] == previous["value"] else rank
+    return scores
+
+
 def _index(archive):
     scores = []
     for row in _table(archive, _INDEX, {"Display name", "eci", "eci_ci_low", "eci_ci_high", "date"}):
@@ -60,17 +69,12 @@ def _index(archive):
             continue
         if valid_score(score):
             scores.append(score)
-    scores.sort(key=lambda score: score["value"], reverse=True)
-    for rank, score in enumerate(scores, 1):
-        if rank > 1:
-            previous = scores[rank - 2]
-            score["rank"] = previous["rank"] if score["value"] == previous["value"] else rank
-    return scores
+    return _ranked(scores)
 
 
 def _cursor(archive):
-    rows = _table(archive, _CURSOR, {"Model version", "Score", "Cost per task"})
-    for rank, row in enumerate(rows, 1):
+    scores = []
+    for row in _table(archive, _CURSOR, {"Model version", "Score", "Cost per task"}):
         name = row["Model version"]
         if not arena.valid_name(name):
             continue
@@ -82,14 +86,15 @@ def _cursor(archive):
                 effort = suffix.lower()
         cost = row["Cost per task"]
         try:
-            score = dict(source="epoch", name=name, effort=effort, rank=rank,
+            score = dict(source="epoch", name=name, effort=effort, rank=1,
                          metric="cursorbench", category="code", value=float(row["Score"]),
                          cost_usd=None if cost == "" else float(cost), low=None, high=None,
                          published=None)
         except (TypeError, ValueError):
             continue
         if valid_score(score):
-            yield score
+            scores.append(score)
+    return _ranked(scores)
 
 
 def _complete(rows):

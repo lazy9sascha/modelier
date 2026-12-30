@@ -47,15 +47,15 @@ class Epoch(unittest.TestCase):
         data = self.read(archive(
             INDEX + "Pear,90,80,95,\nPlum,90,80,95,\nBad,nan,0,1,\n,100,99,101,\nBad,2,,3,\n",
             CURSOR + "Bad,1.1,2,\nBad,-0.1,2,\nBad,0.2,-1,\nBad,0.2,inf,\nBad,x,0,\n"
-            "Pear_unknown,0,,\nPear_other,1,0,\nPear_XHIGH,0.2,3,\n"))
+            "Pear_unknown,0,,\nPear_other,1,0,\nPear_XHIGH,0.2,3,\nPear_low,0.2,1,\n"))
         rows = data["rows"]
         self.assertEqual([(r["name"], r["rank"]) for r in rows],
-                         [("Pear", 1), ("Plum", 1), ("Crown 2.1", 3), ("crown-2-1", 1),
-                          ("Pear", 7), ("Pear_other", 8), ("Pear", 9)])
+                         [("Pear", 1), ("Plum", 1), ("Crown 2.1", 3), ("Pear_other", 1),
+                          ("crown-2-1", 2), ("Pear", 3), ("Pear", 3), ("Pear", 5)])
         self.assertTrue(all(r["published"] is None for r in rows))
-        self.assertEqual([r["effort"] for r in rows], [None] * 3 + ["high", None, None, "xhigh"])
-        self.assertEqual([r["cost_usd"] for r in rows], [None] * 3 + [2.5, None, 0, 3])
-        self.assertEqual([(r["low"], r["high"]) for r in rows[2:4]], [(75, 85), (None, None)])
+        self.assertEqual([r["effort"] for r in rows], [None] * 3 + [None, "high", "xhigh", "low", None])
+        self.assertEqual([r["cost_usd"] for r in rows], [None] * 3 + [0, 2.5, 3, 1, None])
+        self.assertEqual([(r["low"], r["high"]) for r in (rows[2], rows[4])], [(75, 85), (None, None)])
         request, = self.open.call_args.args
         self.assertEqual(request.full_url, "https://epoch.ai/data/benchmark_data.zip")
         self.assertEqual(request.header_items(), [("User-agent", "modelier")])

@@ -435,9 +435,11 @@ The command never compares or averages scores across sources.
 - Arena gives `capability` and `task_outcome` for `code`, `work` and `overall`,
   and `steerability` for `overall`.
 - The Epoch Capabilities Index gives `capabilities_index` for `overall`, with a range
-  and no effort. Rank is one plus the number of valid rows with a higher value.
-- CursorBench gives `cursorbench` for `code`, from 0 to 1, with no range. Rank is the
-  row position in the full table, starting at 1. Cost is in US dollars per task.
+  and no effort.
+- CursorBench gives `cursorbench` for `code`, from 0 to 1, with no range.
+  Cost is in US dollars per task.
+- In both Epoch tables, rank is one plus the number of valid rows with a higher value.
+  Rows with equal values share a rank.
 
 Text shows status and possible names, then Arena code and work capability scores and
 ranks per effort. Next come the Epoch index with its range and rank, then CursorBench
