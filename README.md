@@ -138,6 +138,21 @@ The plan does not select `xhigh` or `max` by itself, because they cost much more
 comes from one of them, the plan shows this and uses `high` from your scan, or no effort. To use
 `xhigh` or `max`, set the `effort` of the model.
 
+## See your quota and models in Orca
+
+The Orca plugin adds a side panel with your quota and the model that `modelier` selects for each task. The status bar shows the model for ordinary code. The plugin also gives the tools `route` and `status` to the agents that Orca starts, so a leader can ask for a model before it starts a worker. It never blocks a start.
+
+1. Install the `modelier` command, so that Orca and your agents can find it in `PATH`.
+2. Save the path of your policy in `~/.config/modelier/config.json`:
+
+   ```json
+   {"schema": 1, "policy": "policy.json"}
+   ```
+
+3. In a local copy of this repository, run `orca plugin install ./plugins/orca`. Orca shows the access that the plugin needs and the command that approves it.
+
+[The plugin guide](plugins/orca/README.md) has the details.
+
 ## Check each worker start in Claude Code
 
 The plugin checks each `orca orchestration worker-start` before Claude Code runs it. It compares the start with your policy and the quota you have left. All other commands pass without a check.

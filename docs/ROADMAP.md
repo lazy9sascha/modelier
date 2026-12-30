@@ -99,11 +99,11 @@ A vendor is the company that made the model. A pool is one quota. The two are di
 - The plugin is thin. It calls the `modelier` command and contains no selection rules.
 - It tells the leader to run `modelier route` before the leader starts a worker.
 - An optional hook in the agent can stop a worker start that does not agree with the policy. The default is a warning only.
-- The first target is Claude Code. Codex, Antigravity and OpenCode come after it, because each agent has its own hook format.
-- Orca 1.4.326 also has plugin hooks, for example `agent.launch.before` and `agent.prompt.before`. A hook can refuse the start of an agent and give the reason. One Orca plugin can then replace the hooks of the agents.
-- The Orca documentation names these hooks only for agents in a terminal, and the application code agrees. Nobody tested this with a worker that starts as a chat. Version 0.4 does not use these hooks.
+- The Orca plugin in `plugins/orca/` is the main plugin. It shows the quota and the selected models. It also gives the MCP tools `route` and `status` to the agents that Orca starts, so each agent does not need its own plugin.
+- The Orca plugin does not refuse a worker start. Orca has the hook `agent.launch.before`, but its documentation names it only for agents in a terminal. Nobody tested it with a worker that starts as a chat.
+- The plugin for Claude Code is optional. It can refuse a worker start in Claude Code.
 - The command continues to work without the plugin.
-- The plugin for Claude Code is complete. Plugins for the other agents come next.
+- The two plugins are complete. A test of the MCP tools in a live leader chat comes next.
 
 ## Version 0.5: handoff and failover
 

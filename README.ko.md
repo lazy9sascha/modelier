@@ -119,6 +119,21 @@ modelier plan --models models.json --scores scores.json --out policy.json
 
 `xhigh`와 `max`는 훨씬 비싸서 자동으로 고르지 않아요. 점수가 그 effort에서 나왔으면 그렇게 표시하고, 스캔 목록에 `high`가 있으면 `high`를 쓰고 없으면 비워 둬요. 자세한 규칙은 [계약 문서](docs/CONTRACT.md#plan)에 있어요.
 
+## Orca에서 사용량과 모델 보기
+
+Orca 플러그인을 켜면 사이드 패널에 남은 사용량과 작업별로 고른 모델이 보여요. 하단 상태 표시줄에는 일반 코딩에 쓸 모델이 나와요. Orca가 띄운 에이전트에는 `route`와 `status` 도구도 붙어서, 리더가 작업자를 시작하기 전에 어떤 모델을 쓸지 물어볼 수 있어요. 시작을 막지는 않아요.
+
+1. Orca와 에이전트가 `PATH`에서 찾을 수 있게 `modelier` 명령을 설치하세요.
+2. `~/.config/modelier/config.json`에 정책 파일의 경로를 저장하세요.
+
+   ```json
+   {"schema": 1, "policy": "policy.json"}
+   ```
+
+3. 이 저장소의 로컬 사본에서 `orca plugin install ./plugins/orca`를 실행하세요. 플러그인에 필요한 권한과 승인 명령을 Orca가 보여줘요.
+
+자세한 내용은 [플러그인 안내](plugins/orca/README.md)에 있어요.
+
 ## Claude Code에서 작업자 시작을 검사하기
 
 이 플러그인은 Claude Code가 `orca orchestration worker-start`를 실행하기 전에 정책과 남은 사용량에 맞는지 검사해요. 다른 명령은 검사 없이 지나가요.
