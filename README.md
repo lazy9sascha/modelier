@@ -103,6 +103,32 @@ Without Orca, skip the scan and omit `--scan`. Use `--refresh` to update the
 [cached scores](docs/CONTRACT.md#score) before 24 hours pass. If a download fails,
 the command warns you and uses the last copy of that source when available.
 
+## Plan your tiers
+
+`modelier plan` puts each approved model in a tier and writes a policy file for `route`.
+
+| Tier | Work |
+|---|---|
+| Leader | Plans, high-risk code and reviews |
+| Middle | Ordinary code |
+| Lower | Small edits, sorting and short text |
+
+First give each model in `models.json` a `vendor` (the company that made it) and a `pool`
+(the quota that it uses). Then run these commands.
+
+```sh
+modelier plan --models models.json --scores scores.json
+modelier plan --models models.json --scores scores.json --out policy.json
+```
+
+The first command only shows the result. Read it, then save the policy under a new name with
+`--out`. The command never replaces a file. It does not use the network or read your quota.
+
+The scores only suggest a tier. To decide yourself, add `"tier": "leader"`, `"middle"` or
+`"lower"` to a model. You can also set its `effort`. The plan needs at least one leader. If the
+scores give none, give one model the tier `leader`. Add `--scan scan.json` to use only the
+efforts that your agent lists. [The contract](docs/CONTRACT.md#plan) has all the rules.
+
 ## Use your own program without Orca
 
 Save this example as `usage.py`. Replace the fictional service URL and adapt the response fields to your service. Set `BISTRO_KEY` in your environment. Keep its value out of the policy and command line.
@@ -175,7 +201,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 
 ## Status and roadmap
 
-The present commands are `route`, `scan` and `score`. Later versions add `plan`, then `handoff` and `failover`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
+The present commands are `route`, `scan`, `score` and `plan`. Later versions add `handoff` and `failover`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
 
 ## License
 

@@ -1,9 +1,12 @@
 """Each example policy must be valid and must select a route."""
 
+import json
+import tempfile
 import unittest
 from pathlib import Path
 
-from modelier.policy import TIERS, load_policy
+from modelier.plan import plan
+from modelier.policy import TIERS, load_policy, parse_policy
 from modelier.route import select_route
 
 
@@ -22,6 +25,21 @@ def primary(policy, tier, full=()):
 
 
 class ExampleTests(unittest.TestCase):
+    def test_the_models_example_gives_a_plan_without_scores(self):
+        scores = {"schema": 1, "kind": "scores", "scored_at": "2030-01-01T00:00:00Z", "models": [],
+                  "sources": {"epoch": {"url": "https://epoch.ai/data/benchmark_data.zip",
+                                        "license": "CC BY 4.0", "credit": "Epoch AI, Capabilities & benchmarking",
+                                        "fetched_at": "2030-01-01T00:00:00Z"}},
+                  "versions_checked": False}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "scores.json"
+            path.write_text(json.dumps(scores))
+            result = plan(Path(__file__).parents[1] / "examples" / "models.json", path)
+        policy = parse_policy(result["policy"])
+        for tier in TIERS:
+            with self.subTest(tier):
+                self.assertIsNotNone(primary(policy, tier))
+
     def test_each_example_selects_a_route_for_each_tier(self):
         self.assertGreaterEqual(len(EXAMPLES), 4)
         for path in EXAMPLES:

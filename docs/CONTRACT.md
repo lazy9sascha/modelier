@@ -371,6 +371,13 @@ repeated keys, repeated pairs and invalid types give a field path in the error.
 With `--scan`, a missing pair gives a warning on standard error. It stays in the result.
 No command starts a model.
 
+The file has optional fields for [`plan`](#plan). `score` checks them and does not use them.
+
+- Each entry can have `vendor`, `pool`, `tier` and `effort`. `tier` is `leader`, `middle` or
+  `lower`. The others are nonblank printable strings of up to 200 characters.
+- The file can have `settings`, with the same form and checks as `settings` in a policy.
+  A pool of an entry that is not in `settings.pools` gets the default settings.
+
 ### Sources and cache
 
 Both sources use [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
@@ -450,3 +457,108 @@ line is `versions not checked: use --scan`.
 `--out` saves JSON through a temporary file in the same directory. The target must be
 absent or a valid regular scores file. Exit 0 for at least one rated entry, 3 for none
 and 2 for errors, including no data from either source.
+
+## Plan
+
+```sh
+modelier plan --models FILE --scores FILE [--scan FILE] [--out FILE] [--json]
+```
+
+`plan` puts each entry of the models file in one of three tiers and makes a
+[policy](POLICY.md). It makes no network request, starts no program and reads no quota.
+Each entry needs `vendor` and `pool`. `--scores` is a file from `score --out`, with the same
+full check that `score` applies before it replaces such a file. An entry that is not in this
+file gets a warning and has no scores.
+
+### Tier
+
+`plan` reads the Arena metric `capability` only. It does not calculate a mean and does not
+mix efforts.
+
+| Tier | Rule of the score |
+|---|---|
+| `leader` | One effort has a rank of 10 or better in `code` and also in `work`. |
+| `middle` | Not a leader, and one effort has a `code` value of 1100 or more. |
+| `lower` | All other models. |
+
+A model without an Arena `code` score is `lower` and has the mark `unrated`. This includes a
+model with an ambiguous Arena name. The `tier` of the models file always wins. The result also
+gives the tier that the score suggests.
+
+The order in one tier is first the models with a `tier` in the file, in the order of the file.
+The other leaders follow by the worse of their two ranks, lower first. The other middle and
+lower models follow by their `code` value, higher first. Unrated models come last. The order of
+the file decides a tie. Each comparison uses the best effort that is available.
+
+Two leaders must not use the same pool. In the order above, a leader from the score whose pool
+has an earlier leader goes to `middle`, with a reason. A leader from the models file stays, and
+the result has a warning. A plan without a leader is an error, because `route` would use the
+`*` cell for a review and a middle model could then approve.
+
+### Effort
+
+- The `effort` of the models file always wins.
+- In `frontier` and `review` cells, a leader gets the lowest effort that obeys the leader rule.
+- In the other cells, a model gets the lowest effort with a `code` value of 1100 or more.
+- The order is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, then no effort.
+  If no effort obeys the rule, the cell has no effort.
+
+With `--scan`, a known list of efforts limits the efforts. `plan` ignores an Arena row with an
+effort that is not in the list. A row without an effort stays. If the list is empty, `plan` uses
+all rows and writes no effort. An effort of the models file that is not in the list gives a
+warning. A model that is not in the scan gets a warning and stays in the plan.
+
+### Policy
+
+A route has the name `agent/model`. Two entries with the same name are an error.
+
+| Cell | Models |
+|---|---|
+| `trivial` and `fast`, domain `*` | `lower`, then the next tier above that has models |
+| `standard`, domain `*` | `middle`, then `leader` |
+| `frontier`, domain `*` | `leader` |
+| Each tier, domain `review` | `leader` |
+
+The first group has the ranks 10, 20, 30 and so on. The second group starts 60 after the last
+rank of the first group, or at 10 if the first group is empty. The maximum is 1000. No cell is
+empty. The policy passes `parse_policy` before the command writes or shows it. It has the
+`settings` of the models file, with `{}` for each other pool of an entry. It has no quota
+reading and no score.
+
+### Reviewers, pools and warnings
+
+A reviewer is a leader with a different vendor than the author. Vendors compare without case,
+as in `route`. The agent and the pool make no difference. A pool with models in two or more
+tiers is shared, because their use counts against one quota.
+
+`plan` warns about:
+
+- a model without a reviewer, or with reviewers from fewer than two vendors
+- a tier with two or more models that all have one vendor
+- a leader from the score with an Epoch Capabilities Index rank worse than 20
+- a model that is not a leader with an Epoch rank of 10 or better
+- scores with `versions_checked` set to `false`
+
+The Epoch warnings never change a tier.
+
+### Result
+
+With `--json`, the result has `schema` 1, `kind` set to `plan`, `planned_at`, `models`, `pools`,
+`warnings`, `sources` from the scores file and `policy`.
+
+- `models` is in the order of the tiers. Each has `route`, `agent`, `model`, `vendor`, `pool`,
+  `tier`, `decided_by` (`user` or `score`), `suggested`, `reason`, `unrated`, `effort`,
+  `other_effort`, `arena`, `epoch` and `reviewers`. For a leader, `effort` is for leader work
+  and `other_effort` is for other work. For other models they are equal.
+- `arena` is `null` without a `code` score. Otherwise it has `effort`, `code_rank`, `work_rank`
+  and `code` of the effort that the order compares. `epoch` is `null`, or has `value` and `rank`.
+- `pools` has one object for each pool ID, with `shared` and the `route` and `tier` of each model.
+
+The text shows the tiers, the reviewers, the shared pools, the warnings and one credit line for
+each source. It does not show the policy.
+
+`--out` saves the policy only, as a new file. It never replaces a file or a symbolic link, also
+when two commands run at the same time, and a failure leaves no partial file. It needs a file
+system with hard links. Exit 0: the policy is ready. Exit 2: an option or a file is not valid,
+the target exists, the models file has no model, or no model is a leader. An error or a warning
+can contain an ID or a field path of the models file, but no other text of a file.

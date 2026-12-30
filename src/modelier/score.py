@@ -8,11 +8,12 @@ from pathlib import Path
 
 from . import arena, epoch
 from .arena import ScoreError
-from .policy import _items, _object, _pairs, _parse_int
+from .policy import _items, _object, _pairs, _parse_int, _settings
 from .scan import _name, _timestamp, _unique, _utc, _valid_agent
 
 
 _SOURCES = {"arena": arena, "epoch": epoch}
+TIERS = ("leader", "middle", "lower")
 
 
 def _read(path, option):
@@ -25,16 +26,31 @@ def _read(path, option):
         raise ScoreError(f"{option}: cannot read valid JSON from {path}") from None
 
 
-def load_models(path):
-    data = _object(_read(path, "--models"), "--models", ("schema", "models"))
+def _complete(settings, entries):
+    """Add default settings for each pool of an entry, then check the settings as a policy does."""
+    if isinstance(settings, dict) and isinstance(settings.get("pools", {}), dict):
+        pools = {entry["pool"]: {} for entry in entries if "pool" in entry}
+        settings = dict(settings, pools={**pools, **settings.get("pools", {})})
+    _settings(settings)
+    return settings
+
+
+def read_models(path):
+    """Return the checked models file. Its settings have each pool of the entries."""
+    data = _object(_read(path, "--models"), "--models", ("schema", "models"), ("settings",))
     if type(data["schema"]) is not int or data["schema"] != 1:
         raise ScoreError("schema: must be 1")
     seen = set()
     for entry, here in _items(data["models"], "models", empty=True):
-        _object(entry, here, ("agent", "model"), ("names",))
+        _object(entry, here, ("agent", "model"), ("names", "vendor", "pool", "tier", "effort"))
         for key in ("agent", "model"):
             if not _name(entry[key]):
                 raise ScoreError(f"{here}.{key}: expected a printable ID without spaces")
+        for key in ("vendor", "pool", "effort"):
+            if key in entry and not arena.valid_name(entry[key]):
+                raise ScoreError(f"{here}.{key}: expected a printable name of 1 to 200 characters")
+        if "tier" in entry and entry["tier"] not in TIERS:
+            raise ScoreError(f"{here}.tier: expected leader, middle or lower")
         names = _object(entry.get("names", {}), here + ".names", (), tuple(_SOURCES))
         for key, name in names.items():
             if not arena.valid_name(name):
@@ -43,7 +59,11 @@ def load_models(path):
         if pair in seen:
             raise ScoreError(f"{here}: duplicate agent and model")
         seen.add(pair)
-    return data["models"]
+    return dict(data, settings=_complete(data.get("settings", {}), data["models"]))
+
+
+def load_models(path):
+    return read_models(path)["models"]
 
 
 def _catalog(path):
@@ -54,7 +74,7 @@ def _catalog(path):
             and all(map(_valid_agent, data["agents"]))):
         names = [a["agent"] for a in data["agents"]]
         if names == sorted(set(names)):
-            return {(a["agent"], m["id"]): m["label"] for a in data["agents"] for m in a["models"]}
+            return {(a["agent"], m["id"]): m for a in data["agents"] for m in a["models"]}
     raise ScoreError("--scan: expected a valid scan")
 
 
@@ -127,7 +147,8 @@ def score(models, scan, refresh, warn):
         warn(message)
     return dict(schema=1, kind="scores", scored_at=_utc(datetime.now(timezone.utc)),
                 sources=sources, versions_checked=scan is not None,
-                models=[_entry(e, tables, catalog.get((e["agent"], e["model"]))) for e in entries])
+                models=[_entry(e, tables, catalog.get((e["agent"], e["model"]), {}).get("label"))
+                        for e in entries])
 
 
 def lines(result):
@@ -155,10 +176,14 @@ def lines(result):
                 cost = "-" if row["cost_usd"] is None else f"${row['cost_usd']:.2f}"
                 yield (f"  CursorBench {row['effort'] or 'unspecified'}: {row['value']:.1%} "
                        f"(rank {row['rank']}), cost {cost} per task")
-    for source in result["sources"].values():
-        yield f"{source['credit']} {source['url']} {source['fetched_at']} {source['license']}"
+    yield from credits(result["sources"])
     if not result["versions_checked"]:
         yield "versions not checked: use --scan"
+
+
+def credits(sources):
+    for source in sources.values():
+        yield f"{source['credit']} {source['url']} {source['fetched_at']} {source['license']}"
 
 
 def _valid_entry(entry, sources):
@@ -200,7 +225,12 @@ def _check_target(path):
         return
     if not stat.S_ISREG(mode):
         raise ScoreError("--out: expected a regular scores file")
-    data = _read(path, "--out")
+    load_scores(path, "--out", "existing file is not a valid scores file")
+
+
+def load_scores(path, option="--scores", message="expected a valid scores file"):
+    """Return a file from score --out after a full check."""
+    data = _read(path, option)
     if (isinstance(data, dict)
             and data.keys() == {"schema", "kind", "scored_at", "sources", "models", "versions_checked"}
             and type(data["versions_checked"]) is bool
@@ -210,8 +240,8 @@ def _check_target(path):
             and all(_valid_entry(e, data["sources"]) for e in data["models"])):
         pairs = {(e["agent"], e["model"]) for e in data["models"]}
         if len(pairs) == len(data["models"]):
-            return
-    raise ScoreError("--out: existing file is not a valid scores file")
+            return data
+    raise ScoreError(f"{option}: {message}")
 
 
 def write_scores(filename, result):

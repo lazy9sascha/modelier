@@ -1,7 +1,11 @@
 {
   "schema": 1,
+  "settings": {
+    "quiet_hours": [0, 8],
+    "pools": {"press": {"never_expiring": true}}
+  },
   "models": [
-    {"agent": "orchard-cli", "model": "crown-2-1"},
-    {"agent": "orchard-cli", "model": "press/sprout-free", "names": {"arena": "Sprout-20300101", "epoch": "Sprout 0101"}}
+    {"agent": "orchard-cli", "model": "crown-2-1", "vendor": "orchard", "pool": "orchard", "tier": "leader", "effort": "high"},
+    {"agent": "orchard-cli", "model": "press/sprout-free", "vendor": "press", "pool": "press", "names": {"arena": "Sprout-20300101", "epoch": "Sprout 0101"}}
   ]
 }

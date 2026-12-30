@@ -10,6 +10,7 @@ import time
 from collections import Counter
 from datetime import datetime
 
+from .plan import lines as plan_lines, plan, write_policy
 from .policy import DOMAINS, TIERS, PolicyError, _time, load_policy
 from .route import _cell, select_route
 from .scan import ScanError, scan, write_scan
@@ -39,6 +40,8 @@ def main(argv=None) -> int:
             return _scan(args)
         if args.command == "score":
             return _score(args)
+        if args.command == "plan":
+            return _plan(args)
         result = _route(args)
     except (_InputError, PolicyError, ScanError, ScoreError) as error:
         _print(f"modelier: error: {error}", sys.stderr)
@@ -102,6 +105,13 @@ def _parser():
     scores.add_argument("--out", metavar="FILE", help="save the scores as JSON")
     scores.add_argument("--refresh", action="store_true", help="request new Arena and Epoch AI data")
     scores.add_argument("--json", action="store_true", help="write one JSON object")
+    planner = commands.add_parser("plan", allow_abbrev=False, exit_on_error=False,
+                                  help="put approved models in tiers and write a policy")
+    planner.add_argument("--models", required=True, metavar="FILE", help="approved agent and model pairs")
+    planner.add_argument("--scores", required=True, metavar="FILE", help="a file from score --out")
+    planner.add_argument("--scan", metavar="FILE", help="limit the efforts and warn about missing models")
+    planner.add_argument("--out", metavar="FILE", help="save the policy as a new file")
+    planner.add_argument("--json", action="store_true", help="write one JSON object")
     return parser
 
 
@@ -118,6 +128,20 @@ def _score(args):
         for line in score_lines(result):
             _print(line, sys.stdout)
     return 0 if any(entry["status"] == "rated" for entry in result["models"]) else 3
+
+
+def _plan(args):
+    result = plan(args.models, args.scores, args.scan)
+    if args.out is not None:
+        write_policy(args.out, result["policy"])
+    if args.json:
+        print(json.dumps(result))
+    else:
+        for line in plan_lines(result):
+            _print(line, sys.stdout)
+        if args.out is None:
+            _print("add --out FILE to save the policy", sys.stdout)
+    return 0
 
 
 def _scan(args):

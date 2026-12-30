@@ -32,8 +32,31 @@ def page(*rows):
 class Names(unittest.TestCase):
     def test_example(self):
         first, second = score.load_models(EXAMPLE)
-        self.assertEqual(first, ENTRY)
+        self.assertEqual(first, dict(ENTRY, vendor="orchard", pool="orchard", tier="leader", effort="high"))
+        self.assertEqual((second["vendor"], second["pool"]), ("press", "press"))
         self.assertEqual(second["names"], {"arena": "Sprout-20300101", "epoch": "Sprout 0101"})
+        settings = score.read_models(EXAMPLE)["settings"]
+        self.assertEqual(settings["pools"], {"orchard": {}, "press": {"never_expiring": True}})
+
+    def test_plan_fields_are_checked_and_not_used(self):
+        fields = dict(vendor="a b", pool="one", tier="lower", effort="any")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "models"
+
+            def load(entry, **top):
+                path.write_text(json.dumps(dict(schema=1, models=[entry], **top)))
+                return score.load_models(path)
+
+            entry = dict(ENTRY, **fields)
+            self.assertEqual(load(entry, settings={"pools": {"one": {"vetoed_by": "two"}, "two": {}}}), [entry])
+            self.assertEqual(score._entry(entry, {}, None), score._entry(ENTRY, {}, None))
+            for key, value in [("vendor", " "), ("vendor", 1), ("pool", ""), ("pool", []),
+                               ("tier", "top"), ("tier", None), ("effort", 2), ("effort", None)]:
+                with self.subTest(key=key, value=value), self.assertRaises(arena.ScoreError) as err:
+                    load(dict(ENTRY, **{key: value}))
+                self.assertIn(f"models[0].{key}", str(err.exception))
+            with self.assertRaisesRegex(PolicyError, "settings.thresholds.amber"):
+                load(ENTRY, settings={"thresholds": {"amber": 90}})
 
     def test_strict(self):
         with tempfile.TemporaryDirectory() as folder:

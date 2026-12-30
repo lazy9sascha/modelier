@@ -14,7 +14,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from modelier import cli, usage_command
+from modelier import arena, cli, usage_command
 from modelier.policy import load_policy
 from modelier.route import select_route
 from modelier.usage_orca import read_usage
@@ -834,6 +834,85 @@ class ScoreTests(CliCase):
         self.assert_error(self.main(*self.args), "Arena")
         self.page.return_value = self.other
         self.assertEqual(self.main(*self.args)[0], 3)
+
+
+class PlanTests(CliCase):
+    def setUp(self):
+        super().setUp()
+        from test_plan import index, model, pair, scored, scores_file
+        lead, low = model("lead"), model("low")
+        self.models = self.file({"schema": 1, "models": [lead, low]}, "models.json")
+        data = scores_file([scored(lead, pair(2, 3, 1203) + [index(4)]), scored(low, [])])
+        self.scores = self.file(data, "scores.json")
+        self.args = ("plan", "--models", self.models, "--scores", self.scores)
+
+    def test_text(self):
+        code, out, err = self.main(*self.args)
+        self.assertEqual((code, err), (0, ""))
+        lines = out.splitlines()
+        self.assertEqual(lines[:11], [
+            "leader:",
+            "  orchard-cli/lead: effort high; Arena high: code rank 2, work rank 3, code 1203.00; "
+            "Epoch 80.00 (rank 4); by score (score suggests leader): rank 10 or better in code and work",
+            "middle:",
+            "lower:",
+            "  orchard-cli/low: effort -; Arena -; Epoch -; by score (score suggests lower), unrated: "
+            "no Arena code score",
+            "reviewers:",
+            "  orchard-cli/lead: -",
+            "  orchard-cli/low: orchard-cli/lead",
+            "shared pools:",
+            "warning: orchard-cli/lead: has no reviewer from a different vendor, so high-risk changes "
+            "do not have two reviewers",
+            "warning: orchard-cli/low: high-risk changes do not have two reviewers from two vendors"])
+        self.assertEqual(lines[11], f"Arena (LMArena) {arena.SOURCE['url']} {TIME} CC BY 4.0")
+        self.assertIn("Epoch AI, Capabilities & benchmarking", lines[12])
+        self.assertEqual(lines[13:], ["add --out FILE to save the policy"])
+        self.assertNotIn("cells", out)
+
+    def test_json_and_out(self):
+        target = self.folder / "policy.json"
+        code, out, err = self.main(*self.args, "--out", str(target), "--json")
+        self.assertEqual((code, err), (0, ""))
+        result = json.loads(out)
+        self.assertEqual(set(result), {"schema", "kind", "planned_at", "models", "pools", "warnings",
+                                       "sources", "policy"})
+        self.assertEqual((result["schema"], result["kind"]), (1, "plan"))
+        self.assertEqual(result["sources"], json.loads(pathlib.Path(self.scores).read_text())["sources"])
+        self.assertEqual(json.loads(target.read_text()), result["policy"])
+        load_policy(target)
+        saved = target.read_bytes()
+        self.assert_error(self.main(*self.args, "--out", str(target)), "new name")
+        self.assertEqual(target.read_bytes(), saved)
+        target.unlink()
+        code, out, _ = self.main(*self.args, "--out", str(target))
+        self.assertEqual(code, 0)
+        self.assertNotIn("--out", out)
+
+    def test_no_network_program_or_quota(self):
+        blocked = AssertionError("plan must read files only")
+        with mock.patch("socket.socket", side_effect=blocked), \
+                mock.patch("subprocess.Popen", side_effect=blocked), \
+                mock.patch.object(cli, "read_usage", side_effect=blocked):
+            self.assertEqual(self.main(*self.args)[0], 0)
+
+    def test_errors_hide_the_text_of_the_files(self):
+        empty = self.file({"schema": 1, "models": []}, "empty.json")
+        bad = self.file('{"kind": "' + MARKER + '"}', "bad.json")
+        broken = self.file(MARKER, "broken.json")
+        for arguments, text in [
+            (("plan",), "--models"),
+            (("plan", "--models", self.models), "--scores"),
+            (("plan", "--models", empty, "--scores", self.scores), "needs a model"),
+            (("plan", "--models", self.models, "--scores", bad), "--scores"),
+            (("plan", "--models", self.models, "--scores", broken), "--scores"),
+            ((*self.args, "--scan", bad), "--scan"),
+            ((*self.args, "--ref"), "unknown"),
+        ]:
+            with self.subTest(arguments):
+                answer = self.main(*arguments)
+                self.assert_error(answer, text)
+                self.assertNotIn(MARKER, answer[2])
 
 
 if __name__ == "__main__":
