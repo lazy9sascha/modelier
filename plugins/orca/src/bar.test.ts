@@ -71,12 +71,25 @@ test('uses standard/* only when the policy has no standard/coding cell', () => {
 })
 
 test('gives the reason for a warning in the tooltip, after the text about old data', () => {
-  assert.match(barItem(state({})).tooltip, /^cafe\/grand: The pool is RED\./)
-  assert.match(barItem(state({ primary: null })).tooltip, /^No route is available\. cafe\/grand/)
-  assert.match(barItem(state({ domain: 'review' })).tooltip, /^The policy has no cell/)
+  const cell = 'modelier standard/coding\\. '
+  const starts = (change: Partial<Cell>, text: string) =>
+    assert.match(barItem(state(change)).tooltip, new RegExp(`^${cell}${text}`))
+  starts({}, 'cafe/grand: The pool is RED\\.')
+  starts({ primary: null }, 'No route is available\\. cafe/grand')
+  starts({ domain: 'review' }, 'The policy has no cell')
 
   const failed = { ...state({}), error: { kind: 'failed' as const, message: 'x' } }
-  assert.match(barItem(failed).tooltip, /^Old data: the last read failed\. cafe\/grand: /)
+  assert.match(barItem(failed).tooltip, /^Old data: the last read failed\. modelier .* cafe\/grand: /)
   const long = { ...data.cells[0].primary!, model: 'm'.repeat(300) }
   assert.match(barItem(state({ primary: long })).tooltip, /The pool is RED/)
+})
+
+test('names the cell that the data has, before the names of routes and models', () => {
+  const fallback = barItem(state({ domain: '*', rejected: [] })).tooltip
+  assert.match(fallback, /^modelier standard\/\*\. Model: bistro-petit, effort high\./)
+  assert.ok(!fallback.includes('standard/coding'))
+
+  const route = 'r'.repeat(256)
+  const long = barItem(state({ domain: '*', rejected: [{ ...rejected('pool_RED')[0], route }] }))
+  assert.match(long.tooltip, /^modelier standard\/\*\. rrr/)
 })

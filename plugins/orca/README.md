@@ -8,6 +8,8 @@ This plugin shows your quota and the model that modelier selects for each task.
 
 The plugin runs `modelier status --json`. It has no selection rule or quota rule of its own, and it saves no data.
 
+Orca can draw only a limited panel. The plugin refuses more than 100 pools, 100 windows in all pools, 48 cells, 100 usage problems, 50 routes in one list of a cell, 20 warnings in a cell or 256 characters in a text. A quote or a backslash counts as two characters.
+
 ## Setup
 
 1. In a copy of this repository, run `pip install .`. The version must have the `status` and `mcp` commands.

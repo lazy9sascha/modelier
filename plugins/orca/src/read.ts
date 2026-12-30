@@ -4,7 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ReadError, Status } from './protocol.ts'
-import { parseStatus, UnknownSchema } from './status.ts'
+import { parseStatus, TooMuch, UnknownSchema } from './status.ts'
 
 export type ReadResult = { data: Status } | { error: ReadError }
 
@@ -17,6 +17,8 @@ const GROUP = process.platform !== 'win32'
 function fail(kind: ReadError['kind'], message: string): ReadResult {
   return { error: { kind, message } }
 }
+
+const TOO_MUCH = fail('bad_data', 'modelier returned too much data.')
 
 /** `spawn` does not expand `~`, and people type it in a path. */
 function expandHome(command: string): string {
@@ -52,12 +54,14 @@ async function groupStopped(pid: number): Promise<void> {
   }
 }
 
-function outcome(code: number | null, stdout: string): ReadResult {
+function outcome(code: number | null, stdout: Buffer): ReadResult {
   // Exit 3 means that no cell has a route. Its object is still good data.
-  if (code === 0 || (code === 3 && stdout.trim())) {
+  if (code === 0 || (code === 3 && stdout.length > 0)) {
     try {
-      return { data: parseStatus(stdout) }
+      // A wrong byte must not become a replacement character in a name.
+      return { data: parseStatus(new TextDecoder('utf-8', { fatal: true }).decode(stdout)) }
     } catch (problem) {
+      if (problem instanceof TooMuch) return TOO_MUCH
       return fail(
         'bad_data',
         problem instanceof UnknownSchema
@@ -116,7 +120,7 @@ export function readStatus(
 
     child.stdout?.on('data', (chunk: Buffer) => {
       bytes += chunk.length
-      if (bytes > MAX_BYTES) stop(fail('bad_data', 'modelier returned too much data.'))
+      if (bytes > MAX_BYTES) stop(TOO_MUCH)
       else chunks.push(chunk)
     })
     // A process that the command leaves behind stops with it, so it cannot overlap the next read.
@@ -128,7 +132,7 @@ export function readStatus(
       const { pid } = child
       if (pid === undefined) return
       void groupStopped(pid).then(() =>
-        finish(stopped ?? outcome(code, Buffer.concat(chunks).toString('utf8')))
+        finish(stopped ?? outcome(code, Buffer.concat(chunks)))
       )
     })
   })

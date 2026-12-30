@@ -161,3 +161,33 @@ shellTest('stops a command that writes too much', async () => {
   const result = await readStatus(fake('head -c 1100000 /dev/zero\nsleep 5'))
   assert.match(errorOf(result)?.message ?? '', /too much data/)
 })
+
+/** A command that writes exactly these bytes. */
+function bytes(content: Buffer): string {
+  const command = fake('cat "$(dirname "$0")/bytes"')
+  writeFileSync(join(folders[folders.length - 1], 'bytes'), content)
+  return command
+}
+
+shellTest('refuses a byte that is not UTF-8, and takes text of more than one byte', async () => {
+  const value = structuredClone(output)
+  value.cells[0].primary.model = 'bistro-작은-é'
+  const good = await readStatus(bytes(Buffer.from(JSON.stringify(value))))
+  assert.ok('data' in good)
+  assert.equal(good.data.cells[0].primary?.model, 'bistro-작은-é')
+
+  const wrong = Buffer.from(JSON.stringify(output))
+  wrong[wrong.indexOf('bistro-petit') + 1] = 0xff
+  assert.deepEqual(errorOf(await readStatus(bytes(wrong))), {
+    kind: 'bad_data',
+    message: 'modelier did not return valid data.'
+  })
+})
+
+shellTest('says that there is too much data above a limit', async () => {
+  const value = { ...output, cells: Array(49).fill(output.cells[0]) }
+  assert.deepEqual(errorOf(await readStatus(fake(print(value)))), {
+    kind: 'bad_data',
+    message: 'modelier returned too much data.'
+  })
+})

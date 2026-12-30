@@ -39,7 +39,6 @@ function cut(value: string, max: number): string {
 
 export function barItem(state: State): { text: string; tone: 'neutral' | 'warning'; tooltip: string } {
   const { data, error } = state
-  const name = `${TIER}/${DOMAIN}`
   if (!data) {
     return {
       text: error ? 'modelier: error' : 'modelier',
@@ -48,16 +47,19 @@ export function barItem(state: State): { text: string; tone: 'neutral' | 'warnin
     }
   }
   const cell = codingCell(data)
+  // The cell that the data has, so the fallback shows as `standard/*`.
+  const name = `${TIER}/${cell?.domain ?? DOMAIN}`
   const primary = cell?.primary ?? null
   const effort = primary?.effort ? `, effort ${primary.effort}` : ''
   const selected = primary ? `${primary.model}${effort}` : 'no route'
   // First what a person must know, so a long model name cannot cut it off.
   const stale = error ? 'Old data: the last read failed. ' : ''
   const reason = warning(cell, data)
-  const said = reason ? `${reason} ` : ''
+  const said = reason ? ` ${reason}` : ''
   return {
     text: cut(primary?.model ?? 'No route', 64),
     tone: reason ? 'warning' : 'neutral',
-    tooltip: cut(`${stale}${said}modelier ${name}: ${selected}. Press to read again.`, 256)
+    // The cell comes before each name, which can be long.
+    tooltip: cut(`${stale}modelier ${name}.${said} Model: ${selected}. Press to read again.`, 256)
   }
 }

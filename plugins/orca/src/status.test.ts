@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
 import { output } from './fixture.ts'
-import { parseStatus } from './status.ts'
+import { LIMITS, parseStatus, TooMuch } from './status.ts'
 
 type Loose = any
 
@@ -64,4 +64,58 @@ test('takes each grade, and null where the contract permits it', () => {
   )
   assert.equal(data.cells[0].primary?.effort, null)
   assert.equal(data.pools[0].windows[0].usedPct, null)
+})
+
+test('refuses a date that does not exist', () => {
+  const dates = ['2030-02-31', '2030-02-29', '2030-04-31', '2030-13-01', '2030-00-10']
+  for (const date of dates) {
+    const at = `${date}T00:00:00Z`
+    assert.throws(() => parseStatus(changed((v) => (window(v).resets_at = at))))
+    assert.throws(() => parseStatus(changed((v) => (v.time = at))))
+  }
+  assert.throws(() => parseStatus(changed((v) => (v.time = '2030-01-01T24:00:00Z'))))
+  const leap = parseStatus(changed((v) => (window(v).resets_at = '2028-02-29T23:59:59+09:00')))
+  assert.equal(leap.pools[0].windows[0].resetsAt, Date.parse('2028-02-29T14:59:59Z'))
+})
+
+const times = (count: number, value: Loose): Loose[] => Array(count).fill(value)
+
+function isTooMuch(output: string): boolean {
+  try {
+    parseStatus(output)
+    return false
+  } catch (error) {
+    return error instanceof TooMuch
+  }
+}
+
+test('takes data at each limit and refuses one more', () => {
+  const rejectedRoute = output.cells[0].rejected[0]
+  const lists: Record<string, [number, (v: Loose, count: number) => void]> = {
+    pools: [LIMITS.pools, (v, n) => (v.pools = times(n, { ...pool(v), windows: [] }))],
+    'windows in total': [
+      LIMITS.windows,
+      (v, n) => {
+        const half = Math.floor(n / 2)
+        const part = (count: number) => ({ ...pool(v), windows: times(count, window(v)) })
+        v.pools = [part(half), part(n - half)]
+      }
+    ],
+    cells: [LIMITS.cells, (v, n) => (v.cells = times(n, v.cells[0]))],
+    alternatives: [LIMITS.routes, (v, n) => (v.cells[0].alternatives = times(n, primary(v)))],
+    rejected: [LIMITS.routes, (v, n) => (v.cells[0].rejected = times(n, rejectedRoute))],
+    warnings: [LIMITS.warnings, (v, n) => (v.cells[0].warnings = times(n, 'w'))],
+    problems: [
+      LIMITS.problems,
+      (v, n) => (v.usage_problems = times(n, { pool: 'bistro', reason: 'too_old' }))
+    ],
+    text: [LIMITS.text, (v, n) => (primary(v).model = 'm'.repeat(n))],
+    'text that no one shows': [LIMITS.text, (v, n) => (primary(v).vendor = 'v'.repeat(n))]
+  }
+  for (const [name, [limit, change]] of Object.entries(lists)) {
+    parseStatus(changed((v) => change(v, limit)))
+    assert.ok(isTooMuch(changed((v) => change(v, limit + 1))), name)
+  }
+  // A quote is two characters in what Orca draws.
+  assert.ok(isTooMuch(changed((v) => (primary(v).model = '"'.repeat(129)))))
 })

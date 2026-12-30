@@ -2,7 +2,7 @@ import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } f
 import { output } from './fixture.ts'
 import * as module from './panel.tsx'
 import type { State } from './protocol.ts'
-import { parseStatus } from './status.ts'
+import { LIMITS, parseStatus } from './status.ts'
 
 const data = parseStatus(JSON.stringify(output))
 const good: State = { data, readAt: Date.now(), error: null, loading: false }
@@ -121,69 +121,70 @@ test('frees the button and keeps the old data after the worker fails to answer',
   assert.deepEqual(view.errors, [])
 })
 
-const numbered = <T,>(count: number, make: (name: string) => T): T[] =>
-  Array.from({ length: count }, (_, index) => make(`n${index + 1}`))
+const numbered = <T,>(count: number, make: (number: number) => T): T[] =>
+  Array.from({ length: count }, (_, index) => make(index + 1))
 
-test('shows 50 rows of each table and 50 more on request', async () => {
-  const many = {
-    ...data,
-    pools: numbered(120, (name) => ({ ...data.pools[0], pool: name })),
-    cells: numbered(120, (name) => ({ ...data.cells[0], domain: name }))
-  }
-  const view = await open({ 'status.get': { ...good, data: many } })
-  assert.equal(view.rowsOf({ label: 'Pools' }).length, 50)
-  assert.equal(view.rowsOf({ label: 'Tasks' }).length, 50)
+/** A text of the largest permitted length that starts with its number. */
+const longest = (number: number) => `${number}-`.padEnd(LIMITS.text, 'a')
 
-  await view.press({ text: /Show 50 more\W+pool rows/ })
-  assert.equal(view.rowsOf({ label: 'Pools' }).length, 100)
-  assert.equal(view.rowsOf({ label: 'Tasks' }).length, 50)
-
-  await view.press({ text: /Show 50 more\W+tasks/ })
-  await view.press({ text: /Show 50 more\W+tasks/ })
-  assert.equal(view.rowsOf({ label: 'Tasks' }).length, 120)
-  assert.equal(view.find({ text: /Show 50 more\W+tasks/ }), null)
-  assertClean(view)
-})
-
-test('reaches each of 5000 rejected routes without a drawing that Orca refuses', async () => {
-  const rejected = numbered(5000, (name) => ({
-    route: `cafe/${name}`,
-    agent: 'cafe-cli',
-    model: name,
-    reason: 'pool_RED'
+/** The object of `modelier status` with each list and each text at its limit. */
+function atLimits() {
+  const [cell] = output.cells
+  const route = (i: number) => ({
+    ...cell.primary,
+    route: longest(i),
+    agent: longest(i),
+    model: longest(i),
+    effort: longest(i),
+    vendor: longest(i),
+    pool: longest(i),
+    grade: 'UNKNOWN',
+    reason: longest(i)
+  })
+  // One pool has all windows, so that the others each add one more table row.
+  const pools = numbered(LIMITS.pools, (i) => ({
+    ...output.pools[0],
+    pool: longest(i),
+    grade: 'UNKNOWN',
+    expiring: true,
+    windows: numbered(i === 1 ? LIMITS.windows : 0, (j) => ({
+      window: longest(j),
+      used_pct: 100,
+      resets_at: '2030-01-06T00:00:00Z'
+    }))
   }))
-  const cells = [{ ...data.cells[0], rejected }]
-  const view = await open({ 'status.get': { ...good, data: { ...data, cells } } })
-  await view.selectRows({ label: 'Tasks' }, ['standard/coding'])
-  assert.match(text(view), /cafe\/n50 /)
-  assert.ok(!text(view).includes('cafe/n51 '))
+  // Only the first cell has full lists: all cells with them are above the 1 MiB of the reader.
+  const cells = numbered(LIMITS.cells, (i) => ({
+    tier: longest(i),
+    domain: longest(i),
+    warnings: numbered(i === 1 ? LIMITS.warnings : 0, longest),
+    primary: route(i),
+    alternatives: numbered(i === 1 ? LIMITS.routes : 0, route),
+    rejected: numbered(i === 1 ? LIMITS.routes : 0, (j) => ({
+      route: longest(j),
+      agent: longest(j),
+      model: longest(j),
+      reason: `vetoed_by_${longest(j)}`.slice(0, LIMITS.text)
+    }))
+  }))
+  const problems = numbered(LIMITS.problems, (i) => ({ pool: longest(i), reason: longest(i) }))
+  return { ...output, pools, cells, usage_problems: problems }
+}
+
+test('draws data at all limits, with a selected cell', async () => {
+  const raw = JSON.stringify(atLimits())
+  assert.ok(Buffer.byteLength(raw) < 1024 * 1024, 'the reader takes this output')
+  const full = parseStatus(raw)
+  const error = { kind: 'failed' as const, message: 'modelier stopped with exit code 2.' }
+  const view = await open({ 'status.get': { ...good, data: full, error } })
   assertClean(view)
+  assert.equal(view.rowsOf({ label: 'Pools' }).length, LIMITS.windows + LIMITS.pools - 1)
+  assert.equal(view.rowsOf({ label: 'Tasks' }).length, LIMITS.cells)
 
-  for (let page = 1; page < 100; page += 1) {
-    await view.press({ text: /Show 50 more\W+rejected routes/ })
-  }
-  assert.match(text(view), /cafe\/n5000 /)
-  assert.equal(view.find({ text: /Show 50 more\W+rejected routes/ }), null)
-
-  await view.press({ text: /Show earlier\W+rejected routes/ })
-  assert.match(text(view), /cafe\/n4451 /)
+  await view.selectRows({ label: 'Tasks' }, view.rowsOf({ label: 'Tasks' }).slice(0, 1))
   assertClean(view)
-})
-
-test('shows the last rows when a list becomes shorter than the page', async () => {
-  const pools = (count: number) =>
-    numbered(count, (name) => ({ ...data.pools[0], pool: name }))
-  let state: State = { ...good, data: { ...data, pools: pools(600) } }
-  const view = await open({ 'status.get': () => state })
-  for (let page = 1; page < 12; page += 1) {
-    await view.press({ text: /Show 50 more\W+pool rows/ })
-  }
-  assert.equal(view.rowsOf({ label: 'Pools' }).length, 500)
-
-  state = { ...good, data: { ...data, pools: pools(60) } }
-  await view.post('status.changed', {})
-  assert.equal(view.rowsOf({ label: 'Pools' }).length, 60)
-  assertClean(view)
+  assert.ok(view.find({ label: 'Alternatives' }))
+  assert.ok(view.find({ label: 'Rejected' }))
 })
 
 test('says that a pool is expiring, and writes usage problems in plain English', async () => {
