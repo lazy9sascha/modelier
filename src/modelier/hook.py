@@ -18,6 +18,9 @@ class _Word(NamedTuple):
     quoted: bool = False
 
 
+_REDIRECT = re.compile(r"[0-9]*(&>>?|<<<|<<-?|<>|<&|>>|>[&|]|[<>])")
+
+
 class _Reader:
     """Read simple commands. Each substitution has its own quotes and pending documents."""
 
@@ -26,7 +29,12 @@ class _Reader:
         self.pos = 0
         self.starts = []
 
-    def read(self, end=""):
+    def _finish(self, words):
+        start = _start(words)
+        if start is not None:
+            self.starts.append(start)
+
+    def read(self, end="", arithmetic=False):
         text = self.text
         words, documents = [], []
         while self.pos < len(text):
@@ -37,10 +45,19 @@ class _Reader:
                 self.pos += 2
             elif c == "#":
                 self.pos = self._line_end()
+            elif redirect := _REDIRECT.match(text, self.pos):
+                op = redirect.group(1)
+                self.pos = redirect.end()
+                while self.pos < len(text) and text[self.pos] in " \t":
+                    self.pos += 1
+                document = op in ("<<", "<<-")
+                if document and arithmetic:
+                    raise ValueError
+                target = self._word(end, delimiter=document)
+                if document:
+                    documents.append((target.text, op == "<<-"))
             elif c == end or c in ";&|\n()":
-                start = _start(words)
-                if start is not None:
-                    self.starts.append(start)
+                self._finish(words)
                 words = []
                 self.pos += 1
                 if c == end:
@@ -48,27 +65,16 @@ class _Reader:
                         raise ValueError
                     return
                 if c == "(":
-                    self.read(")")
+                    self.read(")", arithmetic or text.startswith("(", self.pos))
                 if c == "\n":
                     for delimiter, strip in documents:
                         self._skip_document(delimiter, strip)
                     documents.clear()
-            elif text.startswith("<<<", self.pos):
-                self.pos += 3
-            elif text.startswith("<<", self.pos):
-                self.pos += 2
-                strip = text.startswith("-", self.pos)
-                self.pos += int(strip)
-                while self.pos < len(text) and text[self.pos] in " \t":
-                    self.pos += 1
-                documents.append((self._word(end, delimiter=True).text, strip))
             else:
                 words.append(self._word(end))
         if end or documents:
             raise ValueError
-        start = _start(words)
-        if start is not None:
-            self.starts.append(start)
+        self._finish(words)
         return self.starts
 
     def _line_end(self):
@@ -88,11 +94,16 @@ class _Reader:
         text, start = self.text, self.pos
         parts, quote = [], ""
         dynamic = quoted = False
+        parameters = 0
         while self.pos < len(text):
             c = text[self.pos]
-            if not quote and (c in " \t\n;&|()" or c == end or text.startswith("<<", self.pos)):
+            if not quote and (c in " \t\n;&|()<>" or c == end):
                 break
             self.pos += 1
+            if parameters and c == '"':
+                raise ValueError
+            if parameters and c == "}":
+                parameters -= 1
             if c == quote:
                 quote = ""
             elif not quote and c in "'\"":
@@ -104,6 +115,8 @@ class _Reader:
                     raise ValueError
                 nxt = text[self.pos]
                 self.pos += 1
+                if end == "`" and nxt in "\"'":
+                    raise ValueError
                 if nxt != "\n":
                     quoted = True
                     if quote and nxt not in '\\"$`':
@@ -112,14 +125,18 @@ class _Reader:
             elif not delimiter and c in "$`":
                 dynamic = True
                 parts.append(c)
+                if c == "$" and not quote and text.startswith("'", self.pos):
+                    raise ValueError
+                if c == "$" and text.startswith("{", self.pos):
+                    parameters += 1
                 if c == "`":
                     self.read("`")
                 elif text.startswith("(", self.pos):
                     self.pos += 1
-                    self.read(")")
+                    self.read(")", text.startswith("(", self.pos))
             else:
                 parts.append(c)
-        if quote or self.pos == start:
+        if quote or parameters or self.pos == start:
             raise ValueError
         return _Word("".join(parts), dynamic, quoted)
 
@@ -127,6 +144,15 @@ class _Reader:
 _ASSIGNMENT = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*=")
 _KEYWORDS = {"do", "then", "if", "elif", "else", "while", "until", "!", "{"}
 _WRAPPERS = {"env", "command", "exec", "time", "nohup"}
+_UNCERTAIN = object()
+_MENTIONS = {"echo", "printf", "grep", "rg", "git"}
+# Options with an argument in orca orchestration worker-start --help.
+_VALUE_OPTIONS = {
+    "--pairing-code", "--environment", "--task", "--spec", "--spec-file", "--task-title",
+    "--deps", "--parent", "--on", "--worktree", "--name", "--repo", "--base-branch",
+    "--display-name", "--comment", "--setup", "--agent", "--model", "--effort", "--terminal",
+    "--retry-of", "--timeout-ms", "--run", "--from", "--retry-request", "--item", "--for",
+}
 _OPTIONS = {"--agent", "--model", "--effort"}
 
 
@@ -139,6 +165,10 @@ def _start(words):
             name, _, value = word.text.partition("=")
             if name in ("MODELIER_TASK", "MODELIER_AUTHOR"):
                 values[name] = _Word(value, word.dynamic)
+        elif word == _Word("case"):
+            raise ValueError
+        elif word.text.rsplit("/", 1)[-1] in _MENTIONS:
+            return None
         elif (i + 2 < len(words) and words[i + 1].text == "orchestration"
               and words[i + 2].text == "worker-start"):
             break
@@ -156,6 +186,9 @@ def _start(words):
                     i += 1
             continue
         elif word.quoted or word.text not in _KEYWORDS:
+            literal = (w.text for w in words[i:] if not w.quoted)
+            if "orchestration" in literal and "worker-start" in literal:
+                return _UNCERTAIN
             return None
         i += 1
     else:
@@ -169,14 +202,15 @@ def _start(words):
             break
         if name in ("--terminal", "--help"):
             return None
+        if not name.startswith("--"):
+            continue
+        argument = _Word(value, word.dynamic)
+        if (not equal and i < len(words)
+                and (name in _VALUE_OPTIONS or not words[i].text.startswith("--"))):
+            argument = words[i]
+            i += 1
         if name in _OPTIONS:
-            if equal:
-                values[name] = _Word(value, word.dynamic)
-            elif i < len(words) and not words[i].text.startswith("--"):
-                values[name] = words[i]
-                i += 1
-            else:
-                values[name] = _Word("")
+            values[name] = argument
     return values
 
 
@@ -219,10 +253,11 @@ def _prepare(values, policy, warnings, violations):
         violations.append("invalid MODELIER_AUTHOR")
         return
     if "MODELIER_TASK" not in values:
-        warnings.append("set MODELIER_TASK=standard/coding before the program, checking quota only")
+        scope = "quota and author exclusions" if authors else "quota only"
+        warnings.append(f"set MODELIER_TASK=standard/coding before the program, checking {scope}")
         slot = dict(route=name, rank=0, emergency=False, rank_when_expiring=None, effort=None)
         single = dict(policy, cells={"standard": {"coding": [slot]}})
-        return _Check(single, "standard", "coding", [], slot)
+        return _Check(single, "standard", "coding", authors, slot)
 
     tier, _, domain = values["MODELIER_TASK"].text.partition("/")
     if tier not in TIERS or domain not in DOMAINS:
@@ -257,8 +292,8 @@ def _check(check, usage, now, warnings, violations):
         return
     primary = result["primary"]
     if primary["route"] != slot["route"]:
-        effort = primary["effort"] or "none"
-        warnings.append(f"primary agent {primary['agent']}, model {primary['model']}, effort {effort}")
+        effort = f"effort {primary['effort']}" if primary["effort"] else "no effort"
+        warnings.append(f"primary agent {primary['agent']}, model {primary['model']}, {effort}")
 
 
 def _output(messages, deny=False):
@@ -288,17 +323,19 @@ def run(stream, config, metered_pools):
         try:
             starts = _Reader(command).read()
         except (ValueError, RecursionError):
-            if "orchestration" in command and "worker-start" in command:
+            if "worker-start" in command.partition("orchestration")[2]:
                 return _output(["not checked: cannot read shell command"])
             return None
+        warnings = ["not checked: unrecognized worker start"] if _UNCERTAIN in starts else []
+        starts = [start for start in starts if start is not _UNCERTAIN]
         if not starts:
-            return None
+            return _output(warnings)
         stage = "configuration"
         path, mode = _config(config)
         stage = "policy"
         policy = load_policy(path)
         stage = "worker start"
-        warnings, violations, checks, pools = [], [], [], set()
+        violations, checks, pools = [], [], set()
         for values in starts:
             check = _prepare(values, policy, warnings, violations)
             if check:

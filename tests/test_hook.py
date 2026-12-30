@@ -222,3 +222,83 @@ class HookCase(unittest.TestCase):
         self.save()
         self.check(GOOD.replace("pear", "lime"), "orch\\nard")
         self.check(["PRIVATE"], "not checked")
+
+    def test_review_commands(self):
+        start = START.replace("tool", "orca")
+        good = TASK + start
+        bad = good.replace("pear", "BADMODEL")
+        invalid = "orca orchestration worker-start --agent zz --model bad"
+        args = " --agent orchard --model BADMODEL"
+        valid = TASK + "orca orchestration worker-start --effort high --agent orchard --model pear"
+        cases = {
+            "deny": [
+                invalid, "</dev/null " + bad, "2>/dev/null " + bad, "2>/dev/null " + invalid,
+                "orca 2>/dev/null orchestration worker-start" + args,
+                TASK + "orca orchestration worker-start>/tmp/out" + args,
+                "cd x && " + bad, "for i in a b; do " + bad + "; done", "echo $(" + bad + ")",
+                bad + " 2>&1 | tail", bad + " > out.json", "cat <<EOF\ntext\nEOF\n" + bad,
+                bad + ' --spec "--help"', bad + ' --spec "--terminal"',
+                TASK + PROGRAM + ' --spec "--"' + args, bad + " --unknown text",
+                "MODELIER_AUTHOR=fig " + start,
+                "MODELIER_AUTHOR=fig,lime " + good.replace("coding", "review"),
+            ],
+            "silent": [
+                valid + ">/dev/null", valid + ">&2", valid + ">out.json", good + ">out.json",
+                good + " --json>out.json", good.replace("--effort", "2>&1 --effort"),
+                good + ' --spec "--effort"', good + ' --comment "--model"',
+                "MODELIER_AUTHOR=fig MODELIER_AUTHOR=lime " + good.replace("coding", "review"),
+                "bash -c '" + invalid + "'", "eval '" + invalid + "'", "trap '" + invalid + "' EXIT",
+                "bash <<'EOF'\n" + invalid + "\nEOF", "grep -n worker-start README.md", "ls",
+                "timeout 60 orca 'orchestration' worker-start", "echo $'it\\'s ok'",
+                "case x in a) date;; esac", "echo worker-start $((1<<2)) orchestration",
+            ] + [program + " orchestration worker-start" + args
+                 for program in ("echo", "printf", "grep", "rg", "git")],
+            "not checked": [
+                "timeout 60 " + invalid, "nice " + invalid, "xargs " + invalid,
+                "orca --json orchestration worker-start" + args,
+                "orca orchestration --json worker-start" + args,
+                "orca --environment local orchestration worker-start" + args,
+                "function f { " + invalid + "; }; f", "function run_w { " + bad + "; }",
+            ],
+            "cannot read shell command": [
+                "printf $'Don\\'t\\n'\n" + invalid + " # it's",
+                invalid + " --spec $'Don\\'t edit'",
+                r'x="`orca orchestration worker-start --agent \"a\" --model main`"',
+                r'echo "`MODELIER_TASK=standard/coding orca orchestration worker-start '
+                r'--agent \"orchard\" --model \"pear\" --effort high`"',
+                'echo "${foo:-"; ' + invalid + '"}"',
+                'echo "${foo:-"it\'s"}" # orchestration worker-start',
+                "echo $'it\\'s' && echo '; " + invalid + "' # '",
+                "echo $'it\\'s' && " + bad + " # don't", "echo $'it\\'s ok' # orchestration worker-start",
+                'echo "$(case "$x" in\n a) ' + bad + ' ;;\nesac)"',
+                'n=$((1 << 4)); echo "see orchestration worker-start"',
+                "n=$((1 << 4)); " + bad, "((1<<2)); " + bad, "echo $((1<<2)); " + invalid,
+            ],
+        }
+        for expected, commands in cases.items():
+            for command in commands:
+                with self.subTest(command=command):
+                    if expected == "deny":
+                        self.check(command, deny=True)
+                    elif expected == "silent":
+                        self.assertIsNone(self.event(command))
+                    elif expected == "not checked":
+                        self.check(command, expected)
+                    else:
+                        self.assertEqual(self.event(command), (False, "modelier: not checked: " + expected))
+
+    def test_redirection_targets(self):
+        for op in ("<", ">", ">>", ">|", "<>", ">&", "<&", "&>", "&>>"):
+            for number in ("", "2"):
+                for space in ("", " "):
+                    redirect = number + op + space + '"--help"'
+                    with self.subTest(redirect=redirect):
+                        self.check(redirect + " " + BAD, deny=True)
+                        self.assertIsNone(self.event(GOOD.replace("tool", "tool " + redirect)))
+        self.check("cat >$(" + BAD + ")", deny=True)
+
+    def test_primary_without_effort(self):
+        self.data["cells"]["standard"]["*"] = [
+            dict(route="apple", rank=0), dict(route="pear", rank=1, effort="high")]
+        self.save()
+        self.check(GOOD, "model apple, no effort")
