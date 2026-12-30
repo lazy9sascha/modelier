@@ -495,8 +495,9 @@ The other leaders follow by the worse of their two ranks, lower first. The other
 lower models follow by their `code` value, higher first. Unrated models come last. The order of
 the file decides a tie. Each comparison uses the best effort that is available.
 
-Two leaders must not use the same pool. In the order above, a leader from the score whose pool
-has an earlier leader goes to `middle`, with a reason. A leader from the models file stays, and
+Each vendor has one leader, also when its models are in different agents or pools. Two leaders
+must not use the same pool. In the order above, a leader from the score whose vendor or pool has
+an earlier leader goes to `middle`, with a reason. The suggested tier is then also `middle`. A leader from the models file stays, and
 the result has a warning. A plan without a leader is an error, because `route` would use the
 `*` cell for a review and a middle model could then approve.
 
@@ -546,7 +547,7 @@ tiers is shared, because their use counts against one quota.
 - a model without a reviewer, or with reviewers from fewer than two vendors
 - a tier with two or more models that all have one vendor
 - a leader from the score with an Epoch Capabilities Index rank worse than 20
-- a model that is not a leader with an Epoch rank of 10 or better
+- a model with an Epoch rank of 10 or better whose vendor has no leader
 - scores with `versions_checked` set to `false`
 
 The Epoch warnings never change a tier.

@@ -122,19 +122,31 @@ def _model(entry, scored, listed, warnings):
                 epoch=index and {"value": index["value"], "rank": index["rank"]})
 
 
-def _share_leader_pools(models, warnings):
-    """Keep one leader from the score in each pool. Leaders from the user all stay."""
-    owners = {}
+def _single_leaders(models, warnings):
+    """Keep one leader from the score for each vendor and each pool. Leaders from the user all stay."""
+    vendors, pools = {}, {}
+
+    def conflict(model):
+        for kind, owners, key in (("vendor", vendors, model["vendor"].casefold()),
+                                  ("pool", pools, model["pool"])):
+            if owners.get(key, model["route"]) != model["route"]:
+                return kind, owners[key]
+        return None
+
     for model in sorted((m for m in models if m["tier"] == "leader"), key=_order):
-        owner = owners.setdefault(model["pool"], model["route"])
-        if owner == model["route"]:
-            continue
-        if model["decided_by"] == "user":
-            warnings.append(f"{model['route']}: uses the same pool as the leader {owner}")
-        else:
-            model.update(tier="middle", reason=f"its pool already has the leader {owner}",
+        found = conflict(model)
+        if found and model["decided_by"] == "score":
+            model.update(tier="middle", reason="its {} already has the leader {}".format(*found),
                          effort=model["other_effort"], score_effort=model["other_score_effort"],
                          arena=_best(model["efforts"], "middle"))
+            continue
+        if found:
+            warnings.append("{}: uses the same {} as the leader {}".format(model["route"], *found))
+        vendors.setdefault(model["vendor"].casefold(), model["route"])
+        pools.setdefault(model["pool"], model["route"])
+    for model in models:
+        if model["tier"] != "leader" and model["suggested"] == "leader" and conflict(model):
+            model["suggested"] = "middle"
 
 
 def _cell(groups, effort):
@@ -211,7 +223,7 @@ def plan(models_file, scores_file, scan_file=None):
         if pair not in scored:
             warnings.append(f"{route}: is missing from the scores file")
         models.append(_model(entry, scored.get(pair), listed, warnings))
-    _share_leader_pools(models, warnings)
+    _single_leaders(models, warnings)
     tiers = {name: sorted((m for m in models if m["tier"] == name), key=_order) for name in TIERS}
     if not tiers["leader"]:
         cause = f"{_NO_ARENA}; " if no_arena else ""
@@ -228,13 +240,14 @@ def plan(models_file, scores_file, scan_file=None):
         if len(group) > 1 and len({m["vendor"].casefold() for m in group}) == 1:
             warnings.append(f"all models of the {name} tier have one vendor")
     _review(models, tiers["leader"], warnings)
+    led = {m["vendor"].casefold() for m in tiers["leader"]}
     for model in models:
         rank = model["epoch"] and model["epoch"]["rank"]
         if rank is None:
             continue
         if model["tier"] == "leader" and model["decided_by"] == "score" and rank > _EPOCH_LOW:
             warnings.append(f"{model['route']}: is a leader from Arena, but its Epoch rank is {rank}")
-        elif model["tier"] != "leader" and rank <= _LEADER_RANK:
+        elif model["vendor"].casefold() not in led and rank <= _LEADER_RANK:
             warnings.append(f"{model['route']}: is not a leader, but its Epoch rank is {rank}")
     policy = _policy(data["settings"], models, tiers)
     parse_policy(policy)

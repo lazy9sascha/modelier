@@ -76,7 +76,7 @@ A vendor is the company that made the model. A pool is one quota. The two are di
 - The reviewer never has the same vendor as the author. The agent or the pool makes no difference. Claude in a different agent is still the same vendor.
 - For each author in the plan, a reviewer from a different vendor must be available. If there is none, `plan` shows an error for that author.
 - A high-risk change needs two reviewers from two vendors. The vendor of the author is not one of them.
-- The leaders in the order use different pools. When possible, they also have different vendors.
+- Each vendor has one leader, its best model. The other models of this vendor go to the middle tier or lower. The leaders also use different pools. The user can make an exception in the models file.
 - When possible, each tier has models from two or more vendors. If one vendor has a failure, the work continues.
 - One pool is one budget. If a model has more than one role, such as leader, worker and reviewer, `plan` counts the sum against its pool.
 - `plan` shows the pools that many roles use. The user can then move a role to a different pool.

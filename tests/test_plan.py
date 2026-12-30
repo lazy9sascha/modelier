@@ -166,8 +166,25 @@ class TierTests(PlanCase):
                            (model("mid"), code(1150)))
         self.assertEqual(tiers(result), {"leader": ["better"], "middle": ["worse", "mid"], "lower": []})
         worse = by_name(result)["worse"]
-        self.assertEqual((worse["suggested"], worse["decided_by"]), ("leader", "score"))
+        self.assertEqual((worse["suggested"], worse["decided_by"]), ("middle", "score"))
         self.assertEqual(worse["reason"], "its pool already has the leader orchard-cli/better")
+
+    def test_one_vendor_for_two_leaders(self):
+        # A second model of a vendor is not a leader, also in a different agent or pool.
+        petit = model("petit", "Orchard"), pair(2, 2) + [index(3)]
+        for entry, by in ((petit[0], "score"), (dict(petit[0], tier="middle"), "user")):
+            result = self.plan((entry, petit[1]), (model("grand", "orchard"), pair(1, 1)),
+                               (model("birch"), pair(3, 3)))
+            self.assertEqual(tiers(result), {"leader": ["grand", "birch"], "middle": ["petit"], "lower": []})
+            found = by_name(result)["petit"]
+            self.assertEqual((found["suggested"], found["decided_by"]), ("middle", by))
+            self.assertEqual(found["reviewers"], ["orchard-cli/birch"])
+            self.assertNotIn("Epoch", str(result["warnings"]))
+        self.assertEqual(by_name(self.plan(petit, (model("grand", "orchard"), pair(1, 1))))["petit"]["reason"],
+                         "its vendor already has the leader orchard-cli/grand")
+        result = self.plan((model("a", "orchard", tier="leader"), []), (model("b", "orchard", tier="leader"), []))
+        self.assertEqual(tiers(result)["leader"], ["a", "b"])
+        self.assertIn("orchard-cli/b: uses the same vendor as the leader orchard-cli/a", result["warnings"])
 
     def test_user_leaders_stay_in_one_pool(self):
         result = self.plan((model("score", pool="one"), pair(1, 1)),
