@@ -28,7 +28,7 @@ The repository becomes public after version 0.2.
 
 Rules for `plan`:
 
-- A model in the catalog is not always permitted. The user approves each provider, because a catalog can contain paid models and models that train on user data.
+- A model in the catalog is not always permitted. The user approves each pair of an agent and a model in a file. The same model can be free with a subscription in one agent and paid with an API key in a different agent. A catalog can also contain models that train on user data.
 - A model without a score goes to `unrated`. `plan` never makes a score.
 - A score belongs to a model, an effort and a harness. A different harness can give a different result.
 - The score suggests a tier. The user makes the decision.
@@ -50,7 +50,7 @@ Each source is an official API or dataset. This information is from 2026-12-29.
 - `plan` shows the source, the date, the effort and the necessary credit.
 - The package and the repository contain no score data. Each user gets the scores on their machine. Read all terms again before the release.
 - The OpenRouter score is the best of all agents and efforts. It is not the score of one effort.
-- Orca and the sources use different model names. A reviewed table joins them. A name without a sure match, or a name that does not show the model build, goes to `unrated`.
+- Orca and the sources use different model names. Only equal names join automatically, after the same change of case and punctuation. The user can give the name of a source in the file. If a source has more than one build of a model, the model stays `unrated` until the user selects a build.
 - If a source is not available, `plan` uses the last saved scores and shows their age.
 
 ### Scores for each tier
