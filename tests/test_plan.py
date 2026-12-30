@@ -199,8 +199,8 @@ class EffortTests(PlanCase):
 
     def test_null_comes_last_and_is_not_written(self):
         result = self.plan((model("null"), pair(1, 1, effort=None)),
-                           (model("both"), pair(2, 2, effort=None) + pair(2, 2, effort="max")))
-        self.assertEqual(cell(result, "frontier"), [("null", 10, None), ("both", 20, "max")])
+                           (model("both"), pair(2, 2, effort=None) + pair(2, 2, effort="medium")))
+        self.assertEqual(cell(result, "frontier"), [("null", 10, None), ("both", 20, "medium")])
         self.assertNotIn("effort", result["policy"]["cells"]["frontier"]["*"][0])
 
     def test_no_effort_obeys_and_user_effort_wins(self):
@@ -236,6 +236,98 @@ class EffortTests(PlanCase):
         self.assertIn("orchard-cli/gone: is missing from the scan", result["warnings"])
         self.assertEqual(tiers(result)["middle"], ["gone"])
         self.assertNotIn(MARKER, str(result["warnings"]))
+
+
+    def test_costly_efforts_are_not_selected(self):
+        for costly in ("xhigh", "max"):
+            entries = ((model("lead"), pair(1, 1, effort=costly)),
+                       (model("mid"), code(1200, effort=costly)))
+            for efforts, written in ((None, None), (["low", "high", costly], "high"),
+                                     (["low", costly], None), ([], None)):
+                scan = None if efforts is None else {"lead": efforts, "mid": efforts}
+                with self.subTest(costly, efforts=efforts):
+                    result = self.plan(*entries, efforts=scan)
+                    self.assertEqual(tiers(result), {"leader": ["lead"], "middle": ["mid"], "lower": []})
+                    self.assertEqual(cell(result, "frontier"), [("lead", 10, written)])
+                    self.assertEqual(cell(result, "standard"), [("mid", 10, written), ("lead", 70, written)])
+                    for one in result["models"]:
+                        self.assertEqual(
+                            (one["effort"], one["score_effort"], one["other_effort"], one["other_score_effort"]),
+                            (written, costly, written, costly))
+                    text = [line for line in plan.lines(result) if "orchard-cli/lead: effort" in line]
+                    self.assertIn(f"effort {written or '-'} (score from {costly});", text[0])
+
+    def test_costly_effort_for_leader_work_only(self):
+        rows = code(1200, effort="low") + pair(1, 1, effort="max")
+        result = self.plan((model("lead"), rows), efforts={"lead": ["low", "high", "max"]})
+        lead = by_name(result)["lead"]
+        self.assertEqual((lead["effort"], lead["score_effort"]), ("high", "max"))
+        self.assertEqual((lead["other_effort"], lead["other_score_effort"]), ("low", None))
+        self.assertIn("effort high (score from max) (other work low);", "\n".join(plan.lines(result)))
+
+    def test_costly_effort_of_a_demoted_leader(self):
+        rows = code(1200, effort="low") + pair(2, 2, effort="max")
+        result = self.plan((model("first", pool="one"), pair(1, 1)), (model("next", pool="one"), rows))
+        demoted = by_name(result)["next"]
+        self.assertEqual((demoted["tier"], demoted["effort"], demoted["score_effort"]), ("middle", "low", None))
+
+    def test_user_can_give_a_costly_effort(self):
+        for costly in ("xhigh", "max"):
+            result = self.plan((model("lead", effort=costly), pair(1, 1, effort="max")))
+            lead = by_name(result)["lead"]
+            self.assertEqual(cell(result, "frontier"), [("lead", 10, costly)])
+            self.assertEqual((lead["score_effort"], lead["other_score_effort"]), (None, None))
+
+
+class TiedRowTests(PlanCase):
+    def both_orders(self, rows, **options):
+        first, second = (self.plan((model("top", tier="leader"), pair(1, 1)), (model("crown"), order),
+                                   **options) for order in (rows, rows[::-1]))
+        for result in (first, second):
+            del result["planned_at"]
+        self.assertEqual(first, second)
+        return by_name(first)["crown"]
+
+    def test_equal_ranks_keep_the_higher_value(self):
+        older, newer = code(1099, rank=20, effort="low")[0], code(1100, rank=20, effort="low")[0]
+        crown = self.both_orders([older, dict(newer, published="2030-01-02")])
+        self.assertEqual((crown["tier"], crown["effort"], crown["arena"]["code"]), ("middle", "low", 1100))
+
+    def test_best_rank_and_best_value_of_different_rows(self):
+        rows = code(1000, rank=5) + code(1200, rank=30) + [row("work", 40), row("work", 5)]
+        crown = self.both_orders(rows)
+        self.assertEqual(crown["suggested"], "leader")
+        self.assertEqual(crown["arena"], {"effort": "high", "code_rank": 5, "work_rank": 5, "code": 1200})
+
+    def test_equal_epoch_ranks(self):
+        crown = self.both_orders([index(3), dict(index(3), value=90, high=95)])
+        self.assertEqual(crown["epoch"], {"value": 90, "rank": 3})
+
+
+class NoArenaTests(PlanCase):
+    WARNING = "the scores file has no Arena data: run score again later"
+
+    def epoch_only(self, *models):
+        files = self.files(models)
+        data = json.loads(Path(files[1]).read_text())
+        del data["sources"]["arena"]
+        self.file(data, "scores")
+        return plan.plan(*files)
+
+    def test_one_warning_and_the_reason_of_unrated(self):
+        result = self.epoch_only((model("top", tier="leader"), [index(1)]), (model("plain"), [index(2)]))
+        self.assertEqual(result["warnings"].count(self.WARNING), 1)
+        models = by_name(result)
+        self.assertEqual(models["top"]["reason"], "the models file gives this tier; no Arena code score")
+        self.assertEqual(models["plain"]["reason"], "no Arena code score")
+        self.assertNotIn(self.WARNING, self.plan((model("lead"), pair(1, 1)))["warnings"])
+
+    def test_the_error_gives_the_missing_data_first(self):
+        with self.assertRaises(arena.ScoreError) as error:
+            self.epoch_only((model("plain"), [index(2)]))
+        self.assertTrue(str(error.exception).startswith(self.WARNING + "; no model is in the leader tier"))
+        with self.assertRaisesRegex(arena.ScoreError, "^no model is in the leader tier"):
+            self.plan((model("mid"), code(1200)))
 
 
 class PolicyTests(PlanCase):

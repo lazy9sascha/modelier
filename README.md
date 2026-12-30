@@ -129,6 +129,10 @@ The scores only suggest a tier. To decide yourself, add `"tier": "leader"`, `"mi
 scores give none, give one model the tier `leader`. Add `--scan scan.json` to use only the
 efforts that your agent lists. [The contract](docs/CONTRACT.md#plan) has all the rules.
 
+The plan does not select `xhigh` or `max` by itself, because they cost much more. When the score
+comes from one of them, the plan shows this and uses `high` from your scan, or no effort. To use
+`xhigh` or `max`, set the `effort` of the model.
+
 ## Use your own program without Orca
 
 Save this example as `usage.py`. Replace the fictional service URL and adapt the response fields to your service. Set `BISTRO_KEY` in your environment. Keep its value out of the policy and command line.

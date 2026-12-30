@@ -374,7 +374,8 @@ No command starts a model.
 The file has optional fields for [`plan`](#plan). `score` checks them and does not use them.
 
 - Each entry can have `vendor`, `pool`, `tier` and `effort`. `tier` is `leader`, `middle` or
-  `lower`. The others are nonblank printable strings of up to 200 characters.
+  `lower`. The others are nonblank printable strings of up to 200 characters, without white
+  space at the start or end. A name can have spaces inside it.
 - The file can have `settings`, with the same form and checks as `settings` in a policy.
   A pool of an entry that is not in `settings.pools` gets the default settings.
 
@@ -483,7 +484,11 @@ mix efforts.
 
 A model without an Arena `code` score is `lower` and has the mark `unrated`. This includes a
 model with an ambiguous Arena name. The `tier` of the models file always wins. The result also
-gives the tier that the score suggests.
+gives the tier that the score suggests. The reason of an unrated model says why it is unrated,
+also when the models file gives its tier.
+
+Two Arena rows can have the same effort and category. The best rank of these rows decides the
+leader rule, and the best value decides the middle rule. Their order has no effect.
 
 The order in one tier is first the models with a `tier` in the file, in the order of the file.
 The other leaders follow by the worse of their two ranks, lower first. The other middle and
@@ -502,6 +507,10 @@ the result has a warning. A plan without a leader is an error, because `route` w
 - In the other cells, a model gets the lowest effort with a `code` value of 1100 or more.
 - The order is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, then no effort.
   If no effort obeys the rule, the cell has no effort.
+- `plan` never selects `xhigh` or `max`, because they cost much more. If the lowest effort that
+  obeys a rule is one of them, the cell gets `high` when the list of the scan contains it, and
+  no effort in all other cases. The score still gives the tier. The result shows that the score
+  is from a different effort.
 
 With `--scan`, a known list of efforts limits the efforts. `plan` ignores an Arena row with an
 effort that is not in the list. A row without an effort stays. If the list is empty, `plan` uses
@@ -533,6 +542,7 @@ tiers is shared, because their use counts against one quota.
 
 `plan` warns about:
 
+- scores without Arena data, which `score` must get again later
 - a model without a reviewer, or with reviewers from fewer than two vendors
 - a tier with two or more models that all have one vendor
 - a leader from the score with an Epoch Capabilities Index rank worse than 20
@@ -548,14 +558,21 @@ With `--json`, the result has `schema` 1, `kind` set to `plan`, `planned_at`, `m
 
 - `models` is in the order of the tiers. Each has `route`, `agent`, `model`, `vendor`, `pool`,
   `tier`, `decided_by` (`user` or `score`), `suggested`, `reason`, `unrated`, `effort`,
-  `other_effort`, `arena`, `epoch` and `reviewers`. For a leader, `effort` is for leader work
-  and `other_effort` is for other work. For other models they are equal.
+  `score_effort`, `other_effort`, `other_score_effort`, `arena`, `epoch` and `reviewers`. For a
+  leader, `effort` is for leader work and `other_effort` is for other work. For other models they
+  are equal.
+- `score_effort` and `other_score_effort` are `null`, or `xhigh` or `max`. A value says that the
+  score is from this effort and that `effort` or `other_effort` is different.
 - `arena` is `null` without a `code` score. Otherwise it has `effort`, `code_rank`, `work_rank`
-  and `code` of the effort that the order compares. `epoch` is `null`, or has `value` and `rank`.
+  and `code` of the effort that the order compares. These numbers are the best of its rows.
+  `epoch` is `null`, or has `value` and `rank`.
 - `pools` has one object for each pool ID, with `shared` and the `route` and `tier` of each model.
 
 The text shows the tiers, the reviewers, the shared pools, the warnings and one credit line for
 each source. It does not show the policy.
+
+If the scores file has no Arena data and no model is a leader, the error gives the missing data
+first.
 
 `--out` saves the policy only, as a new file. It never replaces a file or a symbolic link, also
 when two commands run at the same time, and a failure leaves no partial file. It needs a file

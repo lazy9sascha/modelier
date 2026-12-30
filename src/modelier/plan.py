@@ -19,10 +19,15 @@ _EPOCH_LOW = 20
 _STEP = 10
 _GAP = 60
 _MAX_RANK = 1000
+_COSTLY = ("xhigh", "max")  # the plan never selects these efforts
+_NO_ARENA = "the scores file has no Arena data: run score again later"
 
 
 def _capability(scores, allowed):
-    """Return {effort: {category: row}} of the Arena capability rows, lowest effort first."""
+    """Return {effort: {category: {rank, value}}} of the Arena capability rows, lowest effort first.
+
+    Rows with one effort and category give their best rank and best value, in any order.
+    """
     table = {}
     for row in scores:
         effort = row["effort"]
@@ -30,9 +35,9 @@ def _capability(scores, allowed):
                 or allowed and effort is not None and effort not in allowed):
             continue
         rows = table.setdefault(effort, {})
-        old = rows.get(row["category"])
-        if old is None or row["rank"] < old["rank"]:
-            rows[row["category"]] = row
+        old = rows.get(row["category"], row)
+        rows[row["category"]] = {"rank": min(old["rank"], row["rank"]),
+                                 "value": max(old["value"], row["value"])}
     return {effort: table[effort] for effort in (*EFFORTS, None) if effort in table}
 
 
@@ -93,20 +98,27 @@ def _model(entry, scored, listed, warnings):
     tier = entry.get("tier", suggested)
     decided_by = "user" if "tier" in entry else "score"
     if decided_by == "user":
-        reason = "the models file gives this tier"
+        note = "the models file gives this tier"
+        reason = note if coded else f"{note}; {reason}"
 
     def effort(rule):
-        if user is not None or allowed == []:
-            return user
-        return next((name for name, rows in efforts.items() if rule(rows)), None)
+        """Return the effort to write, and the costly effort of the score that it replaces."""
+        if user is not None:
+            return user, None
+        name = next((name for name, rows in efforts.items() if rule(rows)), None)
+        if name in _COSTLY:
+            return "high" if allowed and "high" in allowed else None, name
+        return None if allowed == [] else name, None
 
     other = effort(_works)
+    own = effort(_leads) if tier == "leader" else other
     index = [row for row in scores if row["metric"] == "capabilities_index"]
-    index = min(index, key=lambda row: row["rank"], default=None)
+    index = min(index, key=lambda row: (row["rank"], -row["value"]), default=None)
     return dict(route=route, agent=entry["agent"], model=entry["model"], vendor=entry["vendor"],
                 pool=entry["pool"], tier=tier, decided_by=decided_by, suggested=suggested,
-                reason=reason, unrated=not coded, effort=effort(_leads) if tier == "leader" else other,
-                other_effort=other, arena=_best(efforts, tier), efforts=efforts,
+                reason=reason, unrated=not coded, effort=own[0], score_effort=own[1],
+                other_effort=other[0], other_score_effort=other[1],
+                arena=_best(efforts, tier), efforts=efforts,
                 epoch=index and {"value": index["value"], "rank": index["rank"]})
 
 
@@ -121,7 +133,8 @@ def _share_leader_pools(models, warnings):
             warnings.append(f"{model['route']}: uses the same pool as the leader {owner}")
         else:
             model.update(tier="middle", reason=f"its pool already has the leader {owner}",
-                         effort=model["other_effort"], arena=_best(model["efforts"], "middle"))
+                         effort=model["other_effort"], score_effort=model["other_score_effort"],
+                         arena=_best(model["efforts"], "middle"))
 
 
 def _cell(groups, effort):
@@ -183,6 +196,9 @@ def plan(models_file, scores_file, scan_file=None):
     scored = {(m["agent"], m["model"]): m for m in scores["models"]}
     catalog = None if scan_file is None else _catalog(scan_file)
     warnings = []
+    no_arena = "arena" not in scores["sources"]
+    if no_arena:
+        warnings.append(_NO_ARENA)
     if not scores["versions_checked"]:
         warnings.append("versions not checked: make the scores again with score --scan")
     models = []
@@ -198,7 +214,8 @@ def plan(models_file, scores_file, scan_file=None):
     _share_leader_pools(models, warnings)
     tiers = {name: sorted((m for m in models if m["tier"] == name), key=_order) for name in TIERS}
     if not tiers["leader"]:
-        raise ScoreError("no model is in the leader tier: give one entry the tier leader")
+        cause = f"{_NO_ARENA}; " if no_arena else ""
+        raise ScoreError(f"{cause}no model is in the leader tier: give one entry the tier leader")
     models = [model for name in TIERS for model in tiers[name]]
     pools = {}
     for model in models:
@@ -225,10 +242,15 @@ def plan(models_file, scores_file, scan_file=None):
                 pools=pools, warnings=warnings, sources=scores["sources"], policy=policy)
 
 
+def _effort(effort, score_effort):
+    return (effort or "-") + (f" (score from {score_effort})" if score_effort else "")
+
+
 def _line(model):
-    effort = model["effort"] or "-"
-    if model["other_effort"] != model["effort"]:
-        effort += f" (other work {model['other_effort'] or '-'})"
+    effort = _effort(model["effort"], model["score_effort"])
+    other = _effort(model["other_effort"], model["other_score_effort"])
+    if other != effort:
+        effort += f" (other work {other})"
     best = model["arena"]
     numbers = "Arena -"
     if best:

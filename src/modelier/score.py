@@ -47,8 +47,10 @@ def read_models(path):
             if not _name(entry[key]):
                 raise ScoreError(f"{here}.{key}: expected a printable ID without spaces")
         for key in ("vendor", "pool", "effort"):
-            if key in entry and not arena.valid_name(entry[key]):
-                raise ScoreError(f"{here}.{key}: expected a printable name of 1 to 200 characters")
+            # " birch" and "birch" would be two vendors, so one company could review its own work.
+            if key in entry and (not arena.valid_name(entry[key]) or entry[key] != entry[key].strip()):
+                raise ScoreError(f"{here}.{key}: expected a printable name of 1 to 200 characters "
+                                 "without white space at the start or end")
         if "tier" in entry and entry["tier"] not in TIERS:
             raise ScoreError(f"{here}.tier: expected leader, middle or lower")
         names = _object(entry.get("names", {}), here + ".names", (), tuple(_SOURCES))

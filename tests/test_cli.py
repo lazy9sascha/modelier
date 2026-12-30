@@ -889,6 +889,34 @@ class PlanTests(CliCase):
         self.assertEqual(code, 0)
         self.assertNotIn("--out", out)
 
+    def test_white_space_cannot_make_a_second_vendor(self):
+        from test_plan import code, model, pair, scored, scores_file
+        top, junior = model("top", "Birch"), model("junior", "birch ")
+        pools = {name: {"unmetered": True} for name in ("top", "junior")}
+        scores = self.file(scores_file([scored(top, pair(1, 1)), scored(junior, code(1200))]), "two.json")
+
+        def answer():
+            models = self.file({"schema": 1, "settings": {"pools": pools}, "models": [top, junior]},
+                               "two-models.json")
+            return self.main("plan", "--models", models, "--scores", scores, "--json")
+
+        self.assert_error(answer(), "models[1].vendor")
+        for key, value in [("vendor", " birch"), ("pool", "junior "), ("effort", " low")]:
+            junior = dict(model("junior", "birch"), **{key: value})
+            self.assert_error(answer(), f"models[1].{key}")
+
+        junior = model("junior", "birch")
+        code_, out, err = answer()
+        self.assertEqual((code_, err), (0, ""))
+        result = json.loads(out)
+        self.assertEqual(result["models"][1]["reviewers"], [])
+        selected = select_route(load_policy(self.file(result["policy"], "policy.json")), "fast", "review",
+                                [], NOW, exclude_vendors=["birch"])
+        self.assertIsNone(selected["primary"])
+
+        top, junior = model("top", "Birch Labs"), model("junior", "Cedar Works")
+        self.assertEqual(json.loads(answer()[1])["models"][1]["reviewers"], ["orchard-cli/top"])
+
     def test_no_network_program_or_quota(self):
         blocked = AssertionError("plan must read files only")
         with mock.patch("socket.socket", side_effect=blocked), \
