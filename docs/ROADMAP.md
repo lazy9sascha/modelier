@@ -31,7 +31,8 @@ Rules for `plan`:
 - A model in the catalog is not always permitted. The user approves each pair of an agent and a model in a file. The same model can be free with a subscription in one agent and paid with an API key in a different agent. A catalog can also contain models that train on user data.
 - A model without a score goes to the lower tier with the mark `unrated`. `plan` never makes a score.
 - `plan` never selects the efforts `xhigh` and `max` automatically. The user can select them.
-- `plan` uses only Arena for the tier. [The contract](CONTRACT.md#plan) has the limits. Epoch AI gives only warnings.
+- `plan` uses only Arena for the tier. [The contract](CONTRACT.md#plan) has the limits. Epoch AI and the coding agent index give only warnings.
+- Before the release, read the terms of OpenRouter and Artificial Analysis again.
 - A score belongs to a model, an effort and a harness. A different harness can give a different result.
 - The score suggests a tier. The user makes the decision.
 - An agent that cannot start with a selected model gets a mark. In Orca 1.4.326, Devin is one of these agents.
