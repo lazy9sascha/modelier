@@ -50,7 +50,8 @@ function poolRows(data: Status): TableRow[] {
     const base = { pool: pool.pool, grade }
     if (pool.windows.length === 0) {
       const use = pool.unmetered ? 'unmetered' : '—'
-      return [{ key: pool.pool, cells: { ...base, use, reset: '—' } }]
+      // A pool can have the name `bistro/weekly`. A window never has an empty name or a slash.
+      return [{ key: `${pool.pool}/`, cells: { ...base, use, reset: '—' } }]
     }
     return pool.windows.map((window) => ({
       key: `${pool.pool}/${window.window}`,

@@ -51,6 +51,16 @@ test('shows a cell without a route and a pool without windows', async () => {
   assertClean(view)
 })
 
+test('shows a pool whose name looks like the window of a different pool', async () => {
+  const pools = [
+    ...data.pools,
+    { pool: 'bistro/weekly', grade: 'GREEN', expiring: false, unmetered: true, windows: [] }
+  ]
+  const view = await open({ 'status.get': { ...good, data: { ...data, pools } } })
+  assert.deepEqual(view.rowsOf({ label: 'Pools' }), ['bistro/weekly', 'bistro/weekly/'])
+  assertClean(view)
+})
+
 test('reads again on the button and when the worker says that the data changed', async () => {
   let state: State = good
   let reads = 0
