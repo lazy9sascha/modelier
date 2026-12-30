@@ -79,7 +79,8 @@ An `order` item can read only the grade of a pool. The first daily use showed th
 - It tells the leader to run `modelier route` before the leader starts a worker.
 - An optional hook in the agent can stop a worker start that does not agree with the policy. The default is a warning only.
 - The first target is Claude Code. Codex, Antigravity and OpenCode come after it, because each agent has its own hook format.
-- If Orca adds a policy hook for worker starts, the plugin uses that hook. One hook can then replace the hooks of the agents.
+- Orca 1.4.326 also has plugin hooks, for example `agent.launch.before` and `agent.prompt.before`. A hook can refuse the start of an agent and give the reason. One Orca plugin can then replace the hooks of the agents.
+- The Orca documentation names these hooks for agents in a terminal. Test first if they also see workers that start as a chat.
 - The command continues to work without the plugin.
 
 ## Version 0.5: handoff and failover
