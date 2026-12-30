@@ -81,6 +81,39 @@ class CliCase(unittest.TestCase):
         self.assertNotIn(MARKER, err)
 
 
+class HookCliCase(CliCase):
+    def invoke(self, text, *args):
+        with mock.patch("sys.stdin", io.StringIO(text)):
+            code, out, err = self.main("hook", "claude-code", *args)
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn(MARKER, out)
+        return json.loads(out)["hookSpecificOutput"] if out else None
+
+    def test_input_and_options(self):
+        self.assertIsNone(self.invoke('{"tool_name":"Write"}'))
+        for text in (MARKER, "[]", '{"tool_name":"Bash"}', "null"):
+            self.assertIn("not checked", self.invoke(text)["additionalContext"])
+        for args in (("--config",), ("--unknown", MARKER)):
+            self.assertIn("not checked", self.invoke("{}", *args)["additionalContext"])
+
+    def test_fake_orca(self):
+        config = self.file(dict(schema=1, policy=str(EXAMPLE), mode="block"), "config.json")
+        command = ("MODELIER_TASK=standard/coding tool orchestration worker-start "
+                   "--agent bistro-cli --model bistro-petit --effort high --spec " + MARKER)
+        event = json.dumps(dict(tool_name="Bash", tool_input=dict(command=command)))
+        limits = {name: dict(provider=name, status="ok", updatedAt=int(time.time() * 1000),
+                             weekly=dict(usedPercent=used), description=MARKER)
+                  for name, used in (("bistro", 99), ("cellar", 5))}
+        with mock.patch("modelier.usage_orca._run",
+                        return_value=json.dumps({"result": {"rateLimits": limits}})) as run:
+            result = self.invoke(event, "--config", config)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][1:], ["account", "list", "--json"])
+        self.assertEqual(result["hookEventName"], "PreToolUse")
+        self.assertEqual(result["permissionDecision"], "deny")
+        self.assertIn("overflow_not_permitted", result["permissionDecisionReason"])
+
+
 class ScanCase(CliCase):
     def setUp(self):
         super().setUp()

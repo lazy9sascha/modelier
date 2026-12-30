@@ -1,0 +1,224 @@
+"""Hook events with fictional routes and one fake quota source."""
+
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from modelier import cli, hook
+
+
+TASK = "MODELIER_TASK=standard/coding "
+PROGRAM = "tool orchestration worker-start"
+START = PROGRAM + " --agent orchard --model pear --effort high"
+GOOD = TASK + START
+BAD = GOOD.replace("pear", "PRIVATE")
+NOW = 1893456000
+
+
+def reading(pool, used=10):
+    return dict(pool=pool, window="weekly", used_pct=used, observed_ts=NOW - 20)
+
+
+class HookCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.config = self.root / "config.json"
+        self.policy = self.root / "policy.json"
+        self.settings = dict(schema=1, policy="policy.json", mode="block")
+        self.config.write_text(json.dumps(self.settings))
+        routes = {fruit: dict(agent="orchard", model=fruit, vendor=fruit, pool="trees")
+                  for fruit in ("pear", "lime", "plum", "apple", "fig")}
+        routes["fig"]["vendor"] = "pear"
+        slots = [dict(route=name, rank=i, effort="high")
+                 for i, name in enumerate(routes) if name != "fig"]
+        self.data = dict(schema=1, settings={"pools": {"trees": {"overflow": True}}},
+                         routes=routes, cells={"standard": {"*": slots}})
+        self.save()
+        self.usage = dict(readings=[reading("trees")], problems=[], withheld=[])
+        for patch in (mock.patch("modelier.hook.time.time", return_value=NOW),
+                      mock.patch("modelier.hook.read_usage", return_value=self.usage)):
+            self.orca = patch.start()
+            self.addCleanup(patch.stop)
+
+    def save(self):
+        self.policy.write_text(json.dumps(self.data))
+
+    def event(self, command, *, default=False, tool="Bash"):
+        event = {"tool_name": tool, "tool_input": {"command": command}, "other": "PRIVATE"}
+        result = hook.run(io.StringIO(json.dumps(event)), None if default else self.config,
+                          cli._metered_pools)
+        if result is None:
+            return None
+        self.assertNotIn("PRIVATE", str(result))
+        self.assertNotIn(str(self.root), str(result))
+        self.assertEqual(set(result), {"hookSpecificOutput"})
+        output = result["hookSpecificOutput"]
+        self.assertEqual(output.pop("hookEventName"), "PreToolUse")
+        deny = "permissionDecision" in output
+        if deny:
+            self.assertEqual(output.pop("permissionDecision"), "deny")
+        text = output.pop("permissionDecisionReason" if deny else "additionalContext")
+        self.assertEqual(output, {})
+        self.assertTrue(text.startswith("modelier: ") and text.isprintable())
+        self.assertLessEqual(len(text), 2000)
+        return deny, text
+
+    def check(self, command, *parts, deny=False, **options):
+        result = self.event(command, **options)
+        self.assertIsNotNone(result, command[:120])
+        decision, text = result
+        self.assertEqual(decision, deny, text)
+        for part in parts:
+            self.assertIn(part, text)
+
+    def test_skip_before_config(self):
+        self.config.unlink()
+        self.assertIsNone(self.event(BAD, tool="Edit"))
+        for command in ("", "date", "echo " + BAD, "grep " + BAD, "git commit -m '" + BAD + "'",
+                        "echo \"" + BAD + "\"", "# " + BAD, "date # " + BAD,
+                        "echo '$(" + BAD + ")'", "echo \\ \\; " + BAD,
+                        "cat <<'END'\n" + BAD + "\nEND", "cat <<-EOF\n\t" + BAD + "\n\tEOF",
+                        "cat <<A <<B\n" + BAD + "\nA\n" + BAD + "\nB\n",
+                        BAD + " --help", BAD + " --terminal=local", BAD + " --terminal",
+                        BAD + " --help=true", "echo '"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.event(command))
+        self.orca.assert_not_called()
+
+    def test_shell(self):
+        for command in (["cd other " + sep + " " + BAD for sep in (";", "&", "&&", "|", "||", "\n")]
+                        + ["for i in a b; do " + BAD + "; done", "if true; then " + BAD + "; fi",
+                           "(" + BAD + ")", "echo $(" + BAD + ")", 'echo "$(' + BAD + ')"',
+                           "echo `" + BAD + "`", 'echo "`' + BAD + '`"', "echo $(echo $(" + BAD + "))",
+                           "cat <<END\n" + GOOD + "\nEND\n" + BAD, "echo x # text\n" + BAD,
+                           BAD.replace("tool", '"$program"'), BAD.replace("tool", "/dir/a\\ b"),
+                           BAD.replace("worker-", "wor\\\nker-"), BAD.replace("tool", "t'oo'l"),
+                           "env -i " + BAD, "X=a " + BAD]
+                        + [BAD.replace("tool", prefix + " tool")
+                           for prefix in ("env", "command --", "time -p", "exec", "nohup")]):
+            with self.subTest(command=command):
+                self.check(command, "no policy route", deny=True)
+
+    def test_unknown_values(self):
+        for command, name in ((GOOD.replace("orchard", "$x"), "--agent"),
+                              (GOOD.replace("pear", '"$value"'), "--model"),
+                              (GOOD.replace("high", "`date`"), "--effort"),
+                              (GOOD.replace("high", "$(date)"), "--effort"),
+                              (GOOD.replace("standard", "$tier"), "MODELIER_TASK"),
+                              ("MODELIER_AUTHOR=$x " + GOOD, "MODELIER_AUTHOR"),
+                              (TASK + PROGRAM, "--agent"), (TASK + PROGRAM + " --agent a", "--model")):
+            self.check(command, "not checked", name)
+        self.check(BAD + " 'PRIVATE", "not checked")
+        self.check(BAD + " $(echo", "not checked")
+        self.check(GOOD.replace("pear", "'$value'"), "no policy route", deny=True)
+        self.orca.assert_not_called()
+
+    def test_primary_and_effort(self):
+        self.assertIsNone(self.event(GOOD))
+        self.assertIsNone(self.event(GOOD.replace("--agent ", "--agent=").replace(
+            "--model ", "--model=").replace("--effort ", "--effort=")))
+        self.assertIsNone(self.event(GOOD + " --spec '" + BAD + "'"))
+        self.check(GOOD.replace("pear", "apple"), "primary", "orchard", "pear", "high")
+        self.check(GOOD.replace(" high", " low"), "--effort high")
+        self.check(GOOD.split(" --effort")[0], "--effort high")
+        del self.data["cells"]["standard"]["*"][0]["effort"]
+        self.save()
+        self.check(GOOD, "omit --effort")
+
+    def test_task_and_authors(self):
+        self.check(GOOD.replace("pear", "fig"), "outside", deny=True)
+        self.check(GOOD.replace("standard", "fast"), "outside", deny=True)
+        for value in ("fast", "slow/coding", "fast/unknown", "fast/coding/x", ""):
+            self.check("MODELIER_TASK=" + value + " " + START, "invalid MODELIER_TASK", deny=True)
+        self.check("MODELIER_AUTHOR=lime,PRIVATE " + GOOD, "invalid MODELIER_AUTHOR", deny=True)
+        review = GOOD.replace("coding", "review")
+        self.check(review, "missing MODELIER_AUTHOR")
+        self.assertIsNone(self.event("MODELIER_AUTHOR=lime " + review))
+        self.check("MODELIER_AUTHOR=lime,fig " + review, "excluded_vendor", deny=True)
+
+    def test_pool_only(self):
+        self.check("export " + TASK + "; " + START, "MODELIER_TASK=standard/coding")
+        self.check(START.replace("pear", "fig"), "quota only")
+        self.usage["readings"] = [reading("trees", 95)]
+        self.check(START, "MODELIER_TASK", "overflow_not_permitted", "weekly 95%", deny=True)
+
+    def test_quota(self):
+        self.usage["readings"] = []
+        self.check(GOOD, "pool_UNKNOWN", "no reading", deny=True)
+        self.usage["readings"] = [dict(reading("trees"), observed_ts=NOW - 1801)]
+        self.check(GOOD, "pool_UNKNOWN", deny=True)
+        self.data["settings"]["pools"]["trees"] = {"blind": True}
+        self.save()
+        self.usage["readings"] = []
+        self.assertIsNone(self.event(GOOD))
+        self.usage["withheld"] = ["trees"]
+        self.check(GOOD, "pool_UNKNOWN", "no reading", deny=True)
+
+    def test_batch(self):
+        self.data["settings"]["pools"].update(other={}, veto={}, fruit={}, free={"unmetered": True})
+        self.data["settings"]["pools"]["trees"]["vetoed_by"] = "veto"
+        self.data["routes"]["lime"]["extra_pools"] = ["other"]
+        self.data["routes"]["apple"]["pool"] = "free"
+        self.data["routes"]["fig"]["pool"] = "fruit"
+        self.save()
+        self.usage["readings"].extend([reading("veto"), reading("other", 91), reading("fruit")])
+        self.check(GOOD.replace("pear", "lime") + " && " + START.replace("pear", "fig"),
+                   "limited_by_other", "weekly 91%", "quota only", deny=True)
+        self.orca.assert_called_once_with(["fruit", "other", "trees", "veto"], max_age=1800)
+        self.usage["readings"].append(reading("veto", 92))
+        self.check(GOOD, "vetoed_by_veto", "weekly 92%", deny=True)
+
+    def test_failed_check_warns_even_in_block_mode(self):
+        self.orca.side_effect = RuntimeError("PRIVATE")
+        self.check(GOOD, "not checked")
+
+    def test_unmetered_and_mixed(self):
+        self.data["settings"]["pools"]["trees"] = {"unmetered": True}
+        self.save()
+        self.assertIsNone(self.event(GOOD))
+        self.check(GOOD + " && " + BAD, "no policy route", deny=True)
+        self.check('echo "$(' + BAD + ')" && ' + GOOD + " --help", "no policy route", deny=True)
+        self.orca.assert_not_called()
+
+    def test_config(self):
+        self.config.unlink()
+        self.check(GOOD, "configuration")
+        for data in ([], {}, dict(self.settings, schema=True), dict(self.settings, schema=2),
+                     dict(self.settings, mode="deny"), dict(self.settings, extra=1),
+                     dict(self.settings, policy=None)):
+            self.config.write_text(json.dumps(data))
+            self.check(BAD, "configuration")
+        for raw in ("PRIVATE", '{"schema":1,"policy":"policy.json","mode":"warn","mode":"block"}'):
+            self.config.write_text(raw)
+            self.check(BAD, "configuration")
+        self.config.write_text(json.dumps(self.settings))
+        self.policy.unlink()
+        self.check(BAD, "policy")
+        self.policy.write_text("PRIVATE")
+        self.check(BAD, "policy")
+        self.orca.assert_not_called()
+
+    def test_default_path_and_mode(self):
+        with mock.patch.dict(os.environ, {"HOME": str(self.root)}):
+            for xdg in ("", str(self.root / "xdg")):
+                directory = (Path(xdg) if xdg else self.root / ".config") / "modelier"
+                directory.mkdir(parents=True)
+                path = directory / "config.json"
+                with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": xdg}):
+                    for mode in ({}, {"mode": "warn"}):
+                        path.write_text(json.dumps(dict(schema=1, policy="~/policy.json", **mode)))
+                        self.check(BAD, "no policy route", default=True)
+
+    def test_long_and_private(self):
+        self.check("echo " + "x" * 250000 + "; " + BAD, "no policy route", deny=True)
+        self.check((GOOD.replace("high", "low") + ";") * 150 + BAD, "no policy route", deny=True)
+        self.data["routes"]["pear"]["agent"] = "orch\nard"
+        self.save()
+        self.check(GOOD.replace("pear", "lime"), "orch\\nard")
+        self.check(["PRIVATE"], "not checked")

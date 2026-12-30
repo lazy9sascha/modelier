@@ -636,3 +636,44 @@ when two commands run at the same time, and a failure leaves no partial file. It
 system with hard links. Exit 0: the policy is ready. Exit 2: an option or a file is not valid,
 the target exists, the models file has no model, or no model is a leader. An error or a warning
 can contain an ID or a field path of the models file, but no other text of a file.
+
+## Hook
+
+`modelier hook claude-code [--config FILE]` reads one Claude Code event as JSON on standard input. It always exits 0. Only `tool_name` and `tool_input.command` are used. For a tool other than `Bash` or a command without a worker start to check, it writes nothing and reads neither configuration nor quota.
+
+The default file is `$XDG_CONFIG_HOME/modelier/config.json`. If the variable is empty or absent, use `~/.config/modelier/config.json`. The file is a UTF-8 JSON object.
+
+```json
+{"schema": 1, "policy": "policy.json", "mode": "warn"}
+```
+
+Require integer schema 1 and a policy path. Expand a leading `~` and resolve relative policy paths from the configuration directory. The optional mode is `warn` (default) or `block`. Reject unknown and duplicate keys. A missing or invalid configuration or policy always gives a warning.
+
+### Shell input
+
+```sh
+MODELIER_TASK=standard/coding orca orchestration worker-start --agent bistro-cli --model bistro-petit --effort high --spec-file t.md
+```
+
+- Read shell words with quotes, backslashes, line continuations and comments. Separate commands at `;`, `&`, `&&`, `|`, `||`, a newline or parentheses. Skip here-document bodies. Read commands inside `$(...)` and backquotes, including in double quotes. Never execute or expand the input. This reader checks literal starts and cannot detect commands built at run time.
+- Skip leading assignments, shell keywords such as `then` and `do`, and wrappers `env`, `command`, `exec`, `time` and `nohup`. The program can be any word. Its next two words must be `orchestration worker-start`. Ignore mentions in later arguments and quoted text.
+- Read `--agent`, `--model` and `--effort` with a separate value or `=`. Skip starts with `--terminal` or `--help`. A missing agent or model or an unresolved dollar sign or backquote in a checked value gives a `not checked` warning naming the option or variable. An unreadable command containing both words also gives a `not checked` warning.
+- Only assignments on this start count. An earlier `export` has no effect. `MODELIER_TASK` takes a tier and domain separated by `/`. `MODELIER_AUTHOR` takes one or more route IDs separated by commas. Each author excludes its vendor. A review without an author gives a warning. Without a task, show how to set it and check only quota in a cell containing the requested route alone.
+
+### Decision
+
+Use the route with the given agent and model. Read the union of metered pools for all relevant cells once with `read_usage`, including extra and direct veto pools. Apply the usual retry, withheld and missing reading rules, with a maximum age of 1800 seconds. Take the time after the read. Never permit paid extra usage.
+
+An invalid task or author, an unknown route, a route outside its cell or a route in `select_route`'s `rejected` list is a violation. Include the rejection reason and the relevant pool grade reason. An available route other than the primary gives a warning with the primary agent, model and effort, even if the requested route is outside the first three. A missing or different effort gives a warning with the slot effort. Omit the option for a null effort.
+
+If all starts agree, write nothing. Otherwise combine the results in one JSON object on standard output. In `warn` mode all violations are warnings. In `block` mode any violation denies the entire command. Warnings and errors alone never deny it. An invalid event or a processing error gives a warning. Never emit an `allow` decision.
+
+```json
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"modelier: missing MODELIER_AUTHOR for review"}}
+```
+
+```json
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"modelier: pool_UNKNOWN (no reading)"}}
+```
+
+Escape nonprintable characters as in the command line output. Limit the message including `modelier: ` to 2000 characters. Never copy the input command, a prompt, a user path, exception text or usage data other than the route reason.

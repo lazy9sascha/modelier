@@ -10,6 +10,7 @@ import time
 from collections import Counter
 from datetime import datetime
 
+from . import hook
 from .plan import lines as plan_lines, plan, write_policy
 from .policy import DOMAINS, TIERS, PolicyError, _time, load_policy
 from .route import _cell, select_route
@@ -34,8 +35,14 @@ class _Parser(argparse.ArgumentParser):
 
 def main(argv=None) -> int:
     """Run the command and return its exit code."""
+    argv = sys.argv[1:] if argv is None else list(argv)
     try:
         args = _parse_args(argv)
+        if args.command == "hook":
+            output = hook.run(sys.stdin, args.config, _metered_pools)
+            if output:
+                print(json.dumps(output))
+            return 0
         if args.command == "scan":
             return _scan(args)
         if args.command == "score":
@@ -44,6 +51,9 @@ def main(argv=None) -> int:
             return _plan(args)
         result = _route(args)
     except (_InputError, PolicyError, ScanError, ScoreError) as error:
+        if argv[:2] == ["hook", "claude-code"]:
+            print(json.dumps(hook._output(["not checked: invalid hook options"])))
+            return 0
         _print(f"modelier: error: {error}", sys.stderr)
         return 2
     if args.json:
@@ -61,7 +71,7 @@ def _parse_args(argv):
     except argparse.ArgumentError as error:
         # A misplaced option's value can become the command. Flags can also
         # echo an unexpected attached value, for example --json=TEXT.
-        if error.argument_name in ("command", "--json", "--refresh", "-h/--help"):
+        if error.argument_name in ("command", "host", "--json", "--refresh", "-h/--help"):
             raise _InputError(_UNKNOWN_ARGUMENT) from None
         raise _InputError(str(error)) from None
     if extra:
@@ -114,6 +124,10 @@ def _parser():
     planner.add_argument("--scan", metavar="FILE", help="limit the efforts and warn about missing models")
     planner.add_argument("--out", metavar="FILE", help="save the policy as a new file")
     planner.add_argument("--json", action="store_true", help="write one JSON object")
+    guard = commands.add_parser("hook", allow_abbrev=False, exit_on_error=False,
+                                help="check a worker start before a tool runs")
+    guard.add_argument("host", choices=["claude-code"])
+    guard.add_argument("--config", metavar="FILE", help="the hook configuration file")
     return parser
 
 
