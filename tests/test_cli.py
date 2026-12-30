@@ -81,6 +81,63 @@ class CliCase(unittest.TestCase):
         self.assertNotIn(MARKER, err)
 
 
+class StatusCliCase(CliCase):
+    def setUp(self):
+        super().setUp()
+        self.policy_path = self.policy(lambda data: data.update(
+            cells={"standard": {"coding": [{"route": "cook", "rank": 1}]}}))
+        (self.folder / "modelier").mkdir()
+        self.config = self.file(dict(schema=1, policy="../policy.json"), "modelier/config.json")
+        reader = mock.patch("modelier.status.read_usage", return_value={"readings": BOTH, "problems": []})
+        self.read = reader.start()
+        self.addCleanup(reader.stop)
+        timer = mock.patch("modelier.status.time.time", return_value=NOW)
+        timer.start()
+        self.addCleanup(timer.stop)
+
+    def test_default_config_explicit_config_and_direct_policy(self):
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.folder)):
+            result = self.main("status", "--json")
+        self.assertEqual(result, self.main("status", "--config", self.config, "--json"))
+        self.assertEqual(result, self.main("status", "--policy", self.policy_path, "--json"))
+        code, out, err = result
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["cells"][0]["primary"]["route"], "cook")
+        self.assertEqual(self.main("status", "--config", self.config),
+                         (0, "bistro: GREEN (weekly 14%)\nstandard/coding: cook: bistro-cli bistro-petit\n", ""))
+
+    def test_exit_codes(self):
+        self.read.return_value["readings"] = [reading("bistro", 96)]
+        for options in ([], ["--json"]):
+            code, out, err = self.main("status", "--policy", self.policy_path, *options)
+            self.assertEqual((code, err), (3, ""))
+            if options:
+                self.assertIsNone(json.loads(out)["cells"][0]["primary"])
+            else:
+                self.assertIn("no route is available", out)
+        code, out, err = self.main("status", "--policy", str(EXAMPLE))
+        self.assertEqual((code, err, len(out.splitlines())), (0, "", 10))
+
+    def test_private_errors_and_disallowed_options(self):
+        for option in ("--config", "--policy"):
+            for path in (MARKER, self.file({MARKER: 1})):
+                self.assert_error(self.main("status", option, path), "Check")
+        self.assert_error(self.main("status", "--config", MARKER, "--policy", MARKER), "--policy")
+        for command in ("mcp", "status"):
+            for option in ("--usage", "--usage-command", "--allow-overflow", "--now", "--max-age"):
+                self.assert_error(self.main(command, option, MARKER), "unknown option")
+        self.assert_error(self.main("mcp", "--policy", MARKER), "unknown option")
+        self.assert_error(self.main("mcp", "--json"), "unknown option")
+        self.read.assert_not_called()
+
+    def test_private_policy_labels_and_reader_failure(self):
+        self.read.side_effect = OSError(MARKER)
+        self.assert_error(self.main("status", "--policy", self.policy_path), "Orca")
+        for label in (str(self.folder / MARKER), MARKER + "@" + "example.invalid"):
+            policy = self.policy(lambda data: data["routes"]["cook"].update(model=label))
+            self.assert_error(self.main("status", "--policy", policy, "--json"), "policy labels")
+
+
 class HookCliCase(CliCase):
     def invoke(self, text, *args):
         with mock.patch("sys.stdin", io.StringIO(text)):

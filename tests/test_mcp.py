@@ -1,0 +1,219 @@
+"""Exercise the stdio protocol with fictional policies and a fake Orca."""
+
+import io
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from modelier import mcp, status
+from modelier.policy import load_policy
+from modelier.route import select_route
+
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLE = ROOT / "examples" / "policy.json"
+NOW = 1893456000
+PRIVATE = "private-marker"
+ARGS = {"tier": "standard", "domain": "coding"}
+
+
+def message(method, request_id=None, **params):
+    request = {"jsonrpc": "2.0", "method": method}
+    if request_id is not None:
+        request["id"] = request_id
+    if params:
+        request["params"] = params
+    return (json.dumps(request) + "\n").encode()
+
+
+def initialize(version="2025-11-25"):
+    return message("initialize", 0, protocolVersion=version, capabilities={},
+                   clientInfo={"name": "orchard", "version": "1"})
+
+
+def tool(name, args, request_id=1):
+    return message("tools/call", request_id, name=name, arguments=args)
+
+
+class McpCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.config = self.root / (PRIVATE + ".json")
+        self.config.write_text(json.dumps({"schema": 1, "policy": str(EXAMPLE)}))
+        self.usage = {"readings": [{"pool": "bistro", "observed_ts": NOW, "used_pct": 95, "window": "5h"}],
+                      "withheld": ["cellar"], "problems": [{"pool": "cellar", "reason": "missing"}]}
+        reader = patch.object(status, "read_usage", return_value=self.usage)
+        self.read = reader.start()
+        self.addCleanup(reader.stop)
+        timer = patch.object(status.time, "time", return_value=NOW)
+        timer.start()
+        self.addCleanup(timer.stop)
+
+    def session(self, *lines):
+        output = io.BytesIO()
+        mcp._serve(self.config, io.BytesIO(b"".join(lines)), output)
+        self.assertNotIn(PRIVATE.encode(), output.getvalue())
+        replies = [json.loads(line) for line in output.getvalue().splitlines()]
+        for reply in replies:
+            self.assertEqual(reply["jsonrpc"], "2.0")
+            self.assertIn("id", reply)
+        return replies
+
+    def data(self, reply):
+        result = reply["result"]
+        self.assertFalse(result["isError"])
+        self.assertEqual(result["content"][0]["type"], "text")
+        self.assertEqual(json.loads(result["content"][0]["text"]), result["structuredContent"])
+        return result["structuredContent"]
+
+    def test_handshake_and_tools(self):
+        for requested, negotiated in (("2025-06-18", "2025-06-18"), ("future", "2025-11-25")):
+            start, ping, listing = self.session(initialize(requested), message("notifications/initialized"),
+                                                 message("ping", "fruit"), message("tools/list", 2))
+            result = start["result"]
+            self.assertEqual(result["protocolVersion"], negotiated)
+            self.assertEqual(result["capabilities"], {"tools": {}})
+            self.assertEqual(result["serverInfo"]["name"], "modelier")
+            self.assertLess(len(result["instructions"]), 600)
+            for word in ("route", "worker", "author", "review"):
+                self.assertIn(word, result["instructions"])
+            self.assertEqual((ping["id"], ping["result"]), ("fruit", {}))
+            route, summary = listing["result"]["tools"]
+            self.assertEqual([route["name"], summary["name"]], ["route", "status"])
+            for item in (route, summary):
+                self.assertTrue(item["annotations"]["readOnlyHint"])
+                self.assertFalse(item["inputSchema"]["additionalProperties"])
+            self.assertEqual(set(route["inputSchema"]["properties"]), {"tier", "domain", "author"})
+            self.assertEqual(set(route["inputSchema"]["required"]), {"tier", "domain"})
+            self.assertEqual(summary["inputSchema"]["properties"], {})
+        self.read.assert_not_called()
+
+    def test_route_only_reads_its_cell_and_excludes_authors(self):
+        args = dict(ARGS, author=["gardener", "sommelier"])
+        reply = self.session(initialize(), tool("route", args))[1]
+        self.read.assert_called_once_with(["bistro", "cellar"], max_age=1800)
+        result = self.data(reply)
+        expected = select_route(load_policy(EXAMPLE), "standard", "coding", self.usage["readings"],
+                                NOW, max_age=1800, authors=args["author"], withheld=["cellar"])
+        self.assertEqual(result, dict(expected, usage_problems=self.usage["problems"]))
+        self.assertIsNone(result["primary"])
+        self.assertEqual([r["reason"] for r in result["rejected"]],
+                         ["excluded_vendor", "overflow_not_permitted", "excluded_vendor"])
+
+    def test_protocol_errors_and_notifications(self):
+        replies = self.session(b"{\n", b"\xff\n", b"NaN\n", b"[" * 3000 + b"\n", b"{}\n",
+                               message("ping", False), message("initialize"), message("tools/list", 1),
+                               message("initialize", 2), initialize(), message("unknown"),
+                               message("tools/call", name="status"), message(PRIVATE, 3),
+                               message("tools/call", 4, name=PRIVATE), message("ping", 5))
+        self.assertEqual([r.get("error", {}).get("code") for r in replies],
+                         [-32700] * 4 + [-32600, -32600, -32002, -32602, None, -32601, -32602, None])
+        self.assertEqual([r["id"] for r in replies], [None] * 6 + [1, 2, 0, 3, 4, 5])
+        self.read.assert_not_called()
+
+    def test_tool_errors_do_not_echo_or_stop(self):
+        bad = [None, [], {}, dict(ARGS, domain=PRIVATE), dict(ARGS, tier=[]),
+               dict(ARGS, author=PRIVATE), dict(ARGS, author=[PRIVATE]), dict(ARGS, author=[{}]),
+               dict(ARGS, allow_overflow=["bistro"]), dict(ARGS, policy=PRIVATE)]
+        lines = [tool("route", args, i) for i, args in enumerate(bad, 1)]
+        replies = self.session(initialize(), *lines, tool("status", {"config": PRIVATE}, 11),
+                               message("tools/call", 12, name="status"))
+        for reply in replies[1:-1]:
+            self.assertTrue(reply["result"]["isError"])
+            self.assertTrue(reply["result"]["content"][0]["text"])
+        self.read.assert_called_once_with(["bistro", "cellar", "market", "market_direct"], max_age=1800)
+        self.assertEqual(self.data(replies[-1]), status.status(load_policy(EXAMPLE)))
+
+    def test_reload_config_and_policy_during_session(self):
+        session = mcp._Session(self.config)
+        session.reply(initialize())
+        path = self.root / "menu.json"
+        self.config.unlink()
+        for change, line, word in (
+            (lambda: None, tool("status", {}, 1), "config"),
+            (lambda: self.config.write_text(PRIVATE), tool("route", ARGS, 2), "config"),
+            (lambda: self.config.write_text('{"schema":1,"policy":"menu.json"}'), tool("status", {}, 3), "policy"),
+            (lambda: path.write_text(json.dumps({PRIVATE: 1})), tool("route", ARGS, 4), "policy"),
+        ):
+            change()
+            reply = session.reply(line)
+            self.assertTrue(reply["result"]["isError"])
+            self.assertIn(word, reply["result"]["content"][0]["text"])
+            self.assertNotIn(PRIVATE, str(reply))
+        path.write_bytes(EXAMPLE.read_bytes())
+        self.assertEqual(self.data(session.reply(tool("route", ARGS, 5)))["primary"]["route"], "gardener")
+        path.write_bytes((ROOT / "examples" / "one-subscription.json").read_bytes())
+        self.assertEqual(self.data(session.reply(tool("status", {}, 6)))["pools"][0]["pool"], "orchard")
+        self.read.side_effect = RuntimeError(PRIVATE)
+        reply = session.reply(tool("route", ARGS, 7))
+        self.assertTrue(reply["result"]["isError"])
+        self.assertNotIn(PRIVATE, str(reply))
+
+    def test_bounded_input_resynchronizes(self):
+        with patch.object(mcp, "_MAX_LINE", 256):
+            replies = self.session(initialize(), b"x" * 2048 + message("ping", 9), message("ping", 10))
+        self.assertEqual([r["id"] for r in replies], [0, None, 10])
+        self.assertEqual(replies[1]["error"]["code"], -32700)
+
+    def test_private_request_id(self):
+        reply = self.session(initialize(), message("ping", str(self.config)))[1]
+        self.assertIsNone(reply["id"])
+        self.assertEqual(reply["error"]["code"], -32600)
+
+    def process(self):
+        fake = self.root / "fake orca"
+        fake.write_text("""#!/usr/bin/env python3
+import json, sys, time
+assert sys.argv[1:] == ["account", "list", "--json"]
+print("private-marker", file=sys.stderr)
+limits = {p: dict(provider=p, status="ok", updatedAt=int(time.time()*1000), weekly=dict(usedPercent=8),
+                  account="private-marker") for p in ("bistro", "cellar", "market", "market-direct")}
+print(json.dumps({"result": {"rateLimits": limits}}))
+""")
+        fake.chmod(0o700)
+        env = dict(os.environ, ORCA_CLI_COMMAND=str(fake), PYTHONPATH=str(ROOT / "src"))
+        return subprocess.Popen([sys.executable, "-B", "-m", "modelier", "mcp", "--config", str(self.config)],
+                                env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def handshake(self, process):
+        process.stdin.write(initialize())
+        process.stdin.flush()
+        if not select.select([process.stdout], [], [], 10)[0]:
+            process.kill()
+            self.fail("initialize was not flushed")
+        self.assertEqual(json.loads(process.stdout.readline())["id"], 0)
+
+    def test_full_process(self):
+        with self.process() as process:
+            self.handshake(process)
+            lines = [message("notifications/initialized"), message("ping", 1), message("tools/list", 2),
+                     tool("route", dict(ARGS, author=["gardener"]), 3), tool("status", {}, 4)]
+            out, err = process.communicate(b"".join(lines), timeout=15)
+            self.assertEqual((process.returncode, err), (0, b""))
+            self.assertNotIn(PRIVATE.encode(), out)
+            replies = [json.loads(line) for line in out.splitlines()]
+            self.assertEqual([r["id"] for r in replies], [1, 2, 3, 4])
+            self.assertEqual(self.data(replies[2])["primary"]["route"], "cook")
+            self.assertEqual(len(self.data(replies[3])["cells"]), 5)
+
+    def test_interrupt_and_closed_output(self):
+        for interrupt in (True, False):
+            with self.process() as process:
+                self.handshake(process)
+                if interrupt:
+                    process.send_signal(signal.SIGINT)
+                else:
+                    process.stdout.close()
+                    process.stdin.write(message("ping", 2))
+                    process.stdin.flush()
+                self.assertEqual(process.wait(timeout=10), 0)
+                self.assertEqual(process.stderr.read(), b"")

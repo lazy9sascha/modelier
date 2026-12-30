@@ -10,12 +10,13 @@ import time
 from collections import Counter
 from datetime import datetime
 
-from . import hook
+from . import hook, mcp, status
 from .plan import lines as plan_lines, plan, write_policy
 from .policy import DOMAINS, TIERS, PolicyError, _time, load_policy
-from .route import _cell, select_route
+from .route import select_route
 from .scan import ScanError, scan, write_scan
 from .score import ScoreError, lines as score_lines, score, write_scores
+from .status import _metered_pools
 from .usage_command import read_command
 from .usage_orca import _NAME, _permitted, read_usage
 
@@ -38,6 +39,10 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     try:
         args = _parse_args(argv)
+        if args.command == "mcp":
+            return mcp.run(args.config)
+        if args.command == "status":
+            return _status(args)
         if args.command == "hook":
             output = hook.run(sys.stdin, args.config, _metered_pools)
             if output:
@@ -50,7 +55,7 @@ def main(argv=None) -> int:
         if args.command == "plan":
             return _plan(args)
         result = _route(args)
-    except (_InputError, PolicyError, ScanError, ScoreError) as error:
+    except (_InputError, PolicyError, ScanError, ScoreError, status.InputError) as error:
         if argv[:2] == ["hook", "claude-code"]:
             print(json.dumps(hook._output(["not checked: invalid hook options"])))
             return 0
@@ -124,11 +129,30 @@ def _parser():
     planner.add_argument("--scan", metavar="FILE", help="limit the efforts and warn about missing models")
     planner.add_argument("--out", metavar="FILE", help="save the policy as a new file")
     planner.add_argument("--json", action="store_true", help="write one JSON object")
+    summary = commands.add_parser("status", allow_abbrev=False, exit_on_error=False,
+                                  help="show quota and routes for all policy cells")
+    source = summary.add_mutually_exclusive_group()
+    source.add_argument("--config", metavar="FILE", help="the hook configuration file")
+    source.add_argument("--policy", metavar="FILE", help="the policy file instead of the configuration")
+    summary.add_argument("--json", action="store_true", help="write one JSON object")
+    server = commands.add_parser("mcp", allow_abbrev=False, exit_on_error=False,
+                                 help="serve read-only route and status tools over standard streams")
+    server.add_argument("--config", metavar="FILE", help="the hook configuration file")
     guard = commands.add_parser("hook", allow_abbrev=False, exit_on_error=False,
                                 help="check a worker start before a tool runs")
     guard.add_argument("host", choices=["claude-code"])
     guard.add_argument("--config", metavar="FILE", help="the hook configuration file")
     return parser
+
+
+def _status(args):
+    result = status.status(status.read_policy(args.config, args.policy))
+    if args.json:
+        print(json.dumps(result))
+    else:
+        for line in status.lines(result):
+            _print(line, sys.stdout)
+    return 0 if any(cell["primary"] for cell in result["cells"]) else 3
 
 
 def _score(args):
@@ -267,16 +291,6 @@ def _read_sources(args, policy):
             problems.extend(usage["problems"])
             withheld.update(usage.get("withheld", ()))
     return {"readings": readings, "problems": problems, "withheld": withheld}
-
-
-def _metered_pools(policy, tier, domain) -> list:
-    """Return the pools that can change the result and that have quota."""
-    settings = policy["settings"]["pools"]
-    routes = [policy["routes"][slot["route"]] for slot in _cell(policy, tier, domain)]
-    names = {route["pool"] for route in routes}
-    names |= {settings[name]["vetoed_by"] for name in names} - {None}
-    names.update(name for route in routes for name in route["extra_pools"])
-    return sorted(name for name in names if not settings[name]["unmetered"])
 
 
 def _read_file(source) -> list:

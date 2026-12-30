@@ -680,3 +680,54 @@ If all starts agree, write nothing. Otherwise combine the results in one JSON ob
 ```
 
 Escape nonprintable characters as in the command line output. Limit the message including `modelier: ` to 2000 characters. Never copy the input command, a prompt, a user path, exception text or usage data other than the route reason.
+
+## Status
+
+`modelier status [--config FILE | --policy FILE] [--json]` reads the [hook configuration](#hook). The mode has no effect here. With `--policy`, skip the configuration and read the named policy directly.
+
+Read the union of the metered main pools, their direct metered veto pools and the metered extra pools once with `read_usage`. Include a metered veto even if its main pool is unmetered. Skip the read if the union is empty. Take one time after the read. Apply the usual retry, age and withheld rules, with a maximum age of 1800 seconds. Use `select_route` for each cell. Status and MCP use only Orca for quota. They never permit paid extra usage, start an agent or write a file.
+
+Text output has one line per pool with its grade and reason, then one line per cell with the primary route or `no route is available`. With `--json`, write one object.
+
+```json
+{
+  "schema": 1,
+  "time": "2030-01-01T00:00:00Z",
+  "pools": [
+    {"pool": "bistro", "grade": "GREEN", "expiring": false, "pace": null,
+     "unmetered": false, "reason": "5h 8%",
+     "windows": [{"window": "5h", "used_pct": 8.0, "resets_at": null}]}
+  ],
+  "cells": [
+    {"tier": "standard", "domain": "coding",
+     "primary": {"route": "cook", "agent": "bistro-cli", "model": "bistro-petit",
+                 "effort": "high", "vendor": "bistro", "pool": "bistro", "grade": "GREEN",
+                 "score": 10.0, "overflow": false, "blind": false, "reason": "5h 8%"},
+     "alternatives": [], "rejected": [], "warnings": []}
+  ],
+  "usage_problems": []
+}
+```
+
+- `pools` lists all referenced pools, including unmetered pools, in ascending order by ID. Use the same grade as the router. `pace` is the pool's `pace_state` or `null`. A window has `used_pct` and `resets_at`, each of which can be `null`. Times are UTC to whole seconds.
+- `cells` lists each policy cell once in policy order. Each entry has the fields of the [route result](#route-function) except `schema`. The whole response has one `schema` and one `usage_problems` list.
+- A fallback cell keeps the label `*`. Evaluate it for `general` if that domain uses the fallback. Otherwise use the first domain in the policy module's domain list that uses the fallback. If every domain has its own cell, evaluate the fallback alone for `general`. To apply the rules for a specific domain, request a route for that domain.
+- Exit 0 if any cell has a primary route. Exit 3 if all primary routes are `null`. An input error gives exit 2 and one line on standard error.
+- Use public identifiers in the policy. Both commands reject policy labels that look like paths or email addresses. They omit configuration paths, Orca account data and exception details from errors and results.
+
+## MCP
+
+`modelier mcp [--config FILE]` serves [MCP over standard streams](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio). It uses the [initialize handshake](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) and [ping](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/ping). It accepts `2025-11-25` and `2025-06-18` and proposes `2025-11-25` for other versions. Clients that probe for newer versions can [fall back to this handshake](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio#backward-compatibility).
+
+Send one UTF-8 JSON-RPC 2.0 message per line. The maximum input line is 1 MiB (1,048,576 bytes), including its line ending. The server discards an overlong line in bounded chunks and resumes at the next line. It flushes each reply and writes only replies to standard output. Notifications get no reply. End of input, an interrupt or a closed output ends the server quietly.
+
+After initialization, `ping` returns an empty object. `tools/list` returns both [read-only tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) in one page. For `tools/call`, set `params.name` to the tool name and `params.arguments` to the input object.
+
+| Tool | Input | Result |
+|---|---|---|
+| `route` | Required `tier` and `domain`, optional `author` array of policy route IDs | The `route --json` object, including `usage_problems`. Read only the pools for that cell. Exclude the vendors of all authors. |
+| `status` | Empty object or omitted arguments | The `status --json` object |
+
+Each call reads the hook configuration and policy again. A success gives the same object in `structuredContent` and as JSON text in `content`. A null primary is a successful result. An invalid argument, configuration or policy gives an actionable text result with `isError: true`. The next call can succeed in the same session.
+
+Use integer or string request IDs without private data. A malformed or overlong JSON line gives error `-32700`. An invalid request gives `-32600`, an unknown method gives `-32601` and invalid protocol parameters or an unknown tool give `-32602`. A call before `initialize` gives `-32002`.
