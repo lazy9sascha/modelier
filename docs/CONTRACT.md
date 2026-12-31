@@ -368,6 +368,72 @@ The function calculates this for each action.
 - `reason` starts with the reason of these pools, as in `select_route`. Then it can have `vetoed_by_<pool>: <reason>` and `limit_reached`, with `; ` between them.
 - `resets_at` is the latest reset time of the `RED` windows in the `RED` main, extra and veto pools, in UTC to the second. It is `null` without such a window, or if one of these windows has no reset time, for example a balance. Thus it is also `null` when only `limit_reached` gives `replace`.
 
+## Choices
+
+[The user page](CHOICES.md) explains the file. `choices.py` has these functions:
+
+```python
+load_choices(path, *, optional=False) -> dict | None
+parse_choices(data) -> dict
+apply_choices(policy: dict, choices: dict | None) -> dict
+```
+
+`load_choices` reads the file, and `parse_choices` checks its data. Both raise `PolicyError`, with paths that start with `choices`. With `optional`, `load_choices` returns `null` if the path does not exist. A broken link is an error. `apply_choices` is pure. It returns a new policy and does not change its arguments. With `null`, it returns the same policy.
+
+### Fields
+
+The file is a UTF-8 JSON object with integer `schema` 1 and the optional lists `pins`, `avoid`, `limits` and `notes`. A list can be empty. An unknown field, a duplicate key and a wrong type are errors, as in a policy.
+
+| List | Necessary fields | Optional fields |
+|---|---|---|
+| `pins` | `id`, `route` | `tiers`, `domains`, `effort`, `note`, `date` |
+| `avoid` | `id` and exactly one of `route`, `vendor` and `pool` | `tiers`, `domains`, `note`, `date` |
+| `limits` | `id`, `pool`, `window`, `stop_at` | `note`, `date` |
+| `notes` | `id`, `text` | `date` |
+
+- An `id` is unique in the file. It has 1 to 64 ASCII letters, digits, `_` or `-`.
+- `tiers` and `domains` follow the rules of `order`. Without one of them, the item applies to all of its values.
+- `window` is a permitted window name, but not `balance`. `stop_at` is a number from 0 to 100.
+- `date` is a real date in the form `YYYY-MM-DD`. No rule uses `date` or `note`.
+- An unknown route, vendor or pool is not an error. See `unused`.
+
+### Effect
+
+1. **Avoid.** An item matches its route, each route of its vendor, or each route with its pool as the main pool or an extra pool. Compare vendors as `select_route` does. Remove the matching routes from the cells of its tiers and domains. They do not occur in `rejected`. If the item has no `tiers` and no `domains`, also remove them from `leaders`. An empty cell gives no route and never uses `*`. An empty list of leaders gives `next: null`. A policy that never had `leaders` still gives its error. An avoided route can still be an author, the current leader or the failed route.
+2. **Pin.** Apply the pins in the order of the file, after the avoid items. In each cell of its tiers and domains, the pin gives its route the next pin position. A second pin for the same route in one cell has no effect. The effort of the pin replaces the effort of the slot. If the cell does not have the route, add a slot at its end. This slot has the highest rank of the cell, and its effort is `null` if the pin has none. A pin never adds a tier or a cell that has no routes in the policy, also not from `*`. A pin has no effect on leaders.
+3. **Limit.** If the percentage of the window is at or above `stop_at`, the window is `RED` and not expiring. This is the last rule for a window, so no other rule changes it. The reason shows it, for example `weekly 82% RED by limit 80%`. If two limits have the same pool and window, the lower one applies. The window is also a required window of the pool, and the pool cannot use the blind exception. Thus an unknown percentage gives `UNKNOWN`. A pool that reached a limit has the rejection `pool_RED` and never uses overflow, also with permission.
+
+**Cells from `*`.** A choice for some domains can make a difference between domains that use the same `*` cell. Each domain with a different result gets its own cell after the cells of the policy, in the order of the domains. `status` shows these cells too. If each of these domains gets its own cell, remove `*`.
+
+**Pin positions.** A score cannot keep a route first, because `order`, `prefer` and the session penalty change it. Thus a slot has the internal field `pin` with its position. `select_route` applies the usual rejections to a pinned route. Then these rules apply:
+
+- `order` and `prefer` ignore pinned routes. They do not move them or compare other routes with them.
+- The available pinned routes come first, in the order of their positions, also if the slot is an emergency slot or the pool is blind. The other routes follow in the usual order. The first pass takes no other route of an agent that has a pinned route with the same `blind` flag.
+- The `score` of a pinned route does not change. Thus the primary route can have a higher score than an alternative.
+- A pinned route that uses permitted overflow has no pin position. Its score decides, so a pin never prefers paid usage.
+
+A policy file cannot contain the internal fields `pin`, `stop_at`, `leaders_avoided` and `choices`.
+
+### Field `choices` of a result
+
+If there is a file, the JSON results of `status`, `route`, `leader` and `failover` have one more field at the end. Without a file, this field is absent and the output does not change.
+
+```json
+{"choices": {"applied": ["p1", "l1"], "unused": ["a1"],
+             "notes": [{"id": "n1", "text": "Ask before a change of the database"}]}}
+```
+
+- `applied` has the IDs that match this result, in the order `pins`, `avoid`, `limits` and then of the file. A pin matches if it has a position in the cell. An avoid item matches if it removed a route from the cell or stopped a pin. For `leader`, it matches if it removed a leader. A limit matches if its pool is a main, extra or veto pool of the result, also below `stop_at`. `status` has the IDs of all cells.
+- `unused` has the IDs of the choices that cannot have an effect with this policy. These are a pin without a position in any cell and an avoid item with an unknown name. A limit of an unknown or unmetered pool is also unused.
+- `notes` has the ID and text of each note.
+- The text output ends with the line `choices: applied p1, l1; unused a1`, then one line `note: <id>: <text>` for each note. Without a match it has `applied none`. Without unused choices it does not have that part.
+
+### Files
+
+- The configuration gives the file: the path in its field `choices`, or `choices.json` in its folder. Only the default file can be absent.
+- With `--policy FILE`, use only the file in `--choices FILE`. `--choices` without `--policy` is an error.
+- A file that is not valid gives exit 2, or an MCP result with `isError: true`. For the file of the configuration, and always for `status`, the error is a fixed text. For `--choices` in the other commands, it names the field.
+
 ## Orca usage
 
 ```python
@@ -428,6 +494,7 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 | Option | Meaning |
 |---|---|
 | `--policy <file>` | The policy file. Necessary. |
+| `--choices <file>` | The [choices](#choices) of the user. Without it, `route` uses no choices. |
 | `--tier`, `--domain` | The type of the task. Necessary. |
 | `--author <route>` | Exclude the vendor of this author route. Repeatable with other authors and `--exclude-vendor`. An unknown route gives exit 2 and an error naming only the option, without its value. |
 | `--exclude-vendor <name>` | A vendor to exclude. The caller can give it more than one time. |
@@ -455,7 +522,7 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 ### Leader command
 
 ```sh
-modelier leader [--policy FILE] [--current ROUTE] [--exclude ROUTE]... [--json]
+modelier leader [--policy FILE [--choices FILE]] [--current ROUTE] [--exclude ROUTE]... [--json]
 ```
 
 - The options `--usage`, `--usage-command`, `--max-age` and `--now` have the same rules as in `route`. Without `--policy`, read the default [hook configuration](#hook) as `status` does. If this configuration is missing or not valid, the error tells the user to give `--policy`.
@@ -468,7 +535,7 @@ modelier leader [--policy FILE] [--current ROUTE] [--exclude ROUTE]... [--json]
 
 ```sh
 modelier failover --tier T --domain D --failed ROUTE [--limit-reached] [--author ROUTE]...
-                  [--policy FILE] [--json]
+                  [--policy FILE [--choices FILE]] [--json]
 ```
 
 - Use `--limit-reached` only if the provider showed a clear usage limit message. A 429 response, a timeout, a login error or a lost process is not such a message.
@@ -821,7 +888,7 @@ The default file is `$XDG_CONFIG_HOME/modelier/config.json`. If the variable is 
 {"schema": 1, "policy": "policy.json", "mode": "warn"}
 ```
 
-Require integer schema 1 and a policy path. Expand a leading `~` and resolve relative policy paths from the configuration directory. The optional mode is `warn` (default) or `block`. Reject unknown and duplicate keys. A missing or invalid configuration or policy always gives a warning.
+Require integer schema 1 and a policy path. Expand a leading `~` and resolve relative policy paths from the configuration directory. The optional mode is `warn` (default) or `block`. The optional field `choices` is the path of the [choices](#choices), with the rules of `policy`. Reject unknown and duplicate keys. A missing or invalid configuration or policy always gives a warning.
 
 ### Shell input
 
@@ -841,7 +908,7 @@ MODELIER_TASK=standard/coding orca orchestration worker-start --agent bistro-cli
 
 Use the route with the given agent and model. Read the union of metered pools for all relevant cells once with `read_usage`, including extra and direct veto pools. Give it the required windows of these pools. Apply the usual retry, withheld and missing reading rules, with a maximum age of 1800 seconds. Take the time after the read. Never permit paid extra usage. The hook reads only Orca. A metered pool with readings only from another source such as `--usage-command` is `UNKNOWN` for the hook. The usual blind exception still applies.
 
-An invalid task or author, an unknown route, a route outside its cell or a route in `select_route`'s `rejected` list is a violation. Include the rejection reason and the relevant pool grade reason. An available route other than the primary gives a warning with the primary agent, model and effort, even if the requested route is outside the first three. A missing or different effort gives a warning with the slot effort. Omit the option for a null effort. The primary recommendation says `no effort` for null and `effort none` for the literal value `none`.
+An invalid task or author, an unknown route, a route outside its cell or a route in `select_route`'s `rejected` list is a violation. Include the rejection reason and the relevant pool grade reason. A route that the [choices](#choices) avoid is also a violation. Without a task, this applies only if one item avoids the route for all tiers and domains. If the choices are not valid, the only message is `not checked: cannot process choices`. The hook does not show notes or unused choices. An available route other than the primary gives a warning with the primary agent, model and effort, even if the requested route is outside the first three. A missing or different effort gives a warning with the slot effort. Omit the option for a null effort. The primary recommendation says `no effort` for null and `effort none` for the literal value `none`.
 
 If all starts agree, write nothing. Otherwise combine the results in one JSON object on standard output. In `warn` mode all violations are warnings. In `block` mode any violation denies the entire command. Warnings and errors alone never deny it. An invalid event or a processing error gives a warning. Never emit an `allow` decision.
 
@@ -857,7 +924,7 @@ Escape nonprintable characters as in the command line output. Limit the message 
 
 ## Status
 
-`modelier status [--config FILE | --policy FILE] [--json]` reads the [hook configuration](#hook). The mode has no effect here. With `--policy`, skip the configuration and read the named policy directly.
+`modelier status [--config FILE | --policy FILE [--choices FILE]] [--json]` reads the [hook configuration](#hook). The mode has no effect here. With `--policy`, skip the configuration and read the named policy directly.
 
 Read the union of the metered main pools, their direct metered veto pools and the metered extra pools once with `read_usage`. Include a metered veto even if its main pool is unmetered. Skip the read if the union is empty. Take one time after the read. Give it the required windows of these pools. Apply the usual retry, age and withheld rules, with a maximum age of 1800 seconds. Use `select_route` for each cell. Status and MCP use only Orca for quota. They never permit paid extra usage, start an agent or write a file.
 
@@ -906,6 +973,6 @@ The server treats `null` as an omitted field for `params`, the `tools/list` curs
 | `leader` | Optional `current` route ID and optional `exclude` array of route IDs | The `leader --json` object, including `usage_problems`. Read quota only from Orca, with a maximum age of 1800 seconds. |
 | `failover` | Required `tier`, `domain` and `failed` route ID, optional `limit_reached` boolean and `author` array of policy route IDs | The `failover --json` object, including `usage_problems`. Read only the pools for that cell and the failed route, from Orca, with a maximum age of 1800 seconds. |
 
-Each call reads the hook configuration and policy again. A success gives the same object in `structuredContent` and as JSON text in `content`. A null primary or a null next leader is a successful result. The tool `leader` recommends only, and its action `unknown` is not a reason to hand off. The tool `failover` also recommends only. Set `limit_reached` only for a clear usage limit message from the provider. A 429 response, a timeout, a login error or a lost process is not such a message. An invalid argument, configuration or policy gives an actionable text result with `isError: true`. The next call can succeed in the same session.
+Each call reads the hook configuration, the policy and the [choices](#choices) again. A success gives the same object in `structuredContent` and as JSON text in `content`. A null primary or a null next leader is a successful result. The tool `leader` recommends only, and its action `unknown` is not a reason to hand off. The tool `failover` also recommends only. Set `limit_reached` only for a clear usage limit message from the provider. A 429 response, a timeout, a login error or a lost process is not such a message. An invalid argument, configuration or policy gives an actionable text result with `isError: true`. The next call can succeed in the same session.
 
 Use integer or string request IDs. A malformed or overlong JSON line gives error `-32700`. An invalid request gives `-32600`, an unknown method gives `-32601` and invalid protocol parameters or an unknown tool give `-32602`. Before initialization, requests other than `initialize` and `ping` give `-32002`.

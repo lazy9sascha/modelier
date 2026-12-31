@@ -379,7 +379,9 @@ def _reason(windows, pace_state):
             label = f"{used:g}%"
         if name == "balance" and window["balance"] is not None:
             label = f"{window['balance']:.2f}"
-        if window["expiring"]:
+        if "stop_at" in window:
+            label += f" RED by limit {window['stop_at']:g}%"
+        elif window["expiring"]:
             label += " expiring"
         elif window["grade"] != window["usage_grade"]:
             label += " AMBER by pace"
@@ -426,6 +428,10 @@ def grade_pool(pool_id: str, readings: Iterable, settings: dict, now: float) -> 
         candidate = _grade_window(window, now, calendar, settings, pool, compatible)
         if candidate and (pace is None or candidate[0] > pace[0]):
             pace = candidate
+        # A limit of the user comes last, so no other rule can make this grade better.
+        stop_at = pool.get("stop_at", {}).get(name)
+        if stop_at is not None and window["used_pct"] is not None and window["used_pct"] >= stop_at:
+            window.update(grade="RED", expiring=False, stop_at=stop_at)
 
     peak = max((w["used_pct"] for w in windows.values() if w["used_pct"] is not None),
                default=None)

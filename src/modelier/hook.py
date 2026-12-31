@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+from .choices import apply_choices, avoided_by, load_choices
 from .policy import DOMAINS, TIERS, _pairs, load_policy
 from .route import _cell, _grade, select_route
 from .usage_orca import read_usage
@@ -222,18 +223,28 @@ def _start(words):
     return values
 
 
+class _Config(NamedTuple):
+    policy: Path
+    mode: str
+    choices: Path
+    default_choices: bool  # the default file is optional, but a named file must exist
+
+
 def _config(path):
     if path is None:
         home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
         path = Path(home) / "modelier" / "config.json"
     path = Path(path).expanduser()
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_pairs)
-    if (not isinstance(data, dict) or set(data) - {"schema", "policy", "mode"}
+    if (not isinstance(data, dict) or set(data) - {"schema", "policy", "mode", "choices"}
             or type(data.get("schema")) is not int or data["schema"] != 1
             or not isinstance(data.get("policy"), str) or not data["policy"].strip()
+            or not isinstance(data.get("choices", "-"), str) or not data.get("choices", "-").strip()
             or data.get("mode", "warn") not in ("warn", "block")):
         raise ValueError
-    return path.parent / Path(data["policy"]).expanduser(), data.get("mode", "warn")
+    return _Config(path.parent / Path(data["policy"]).expanduser(), data.get("mode", "warn"),
+                   path.parent / Path(data.get("choices", "choices.json")).expanduser(),
+                   "choices" not in data)
 
 
 class _Check(NamedTuple):
@@ -261,6 +272,9 @@ def _prepare(values, policy, warnings, violations):
         violations.append("invalid MODELIER_AUTHOR")
         return
     if "MODELIER_TASK" not in values:
+        if avoided_by(policy, name, TIERS, DOMAINS):
+            violations.append("route avoided by the choices of the user")
+            return
         scope = "quota and author exclusions" if authors else "quota only"
         warnings.append(f"set MODELIER_TASK=standard/coding before the program, checking {scope}")
         slot = dict(route=name, rank=0, emergency=False, rank_when_expiring=None, effort=None)
@@ -275,7 +289,9 @@ def _prepare(values, policy, warnings, violations):
         warnings.append("missing MODELIER_AUTHOR for review")
     slot = next((s for s in _cell(policy, tier, domain) if s["route"] == name), None)
     if slot is None:
-        violations.append("route outside the task cell")
+        avoided = avoided_by(policy, name, [tier], [domain])
+        violations.append("route avoided by the choices of the user" if avoided
+                          else "route outside the task cell")
         return
     if slot["effort"] != (values["--effort"].text if "--effort" in values else None):
         warnings.append("use --effort " + slot["effort"] if slot["effort"] else "omit --effort")
@@ -339,9 +355,11 @@ def run(stream, config, metered_pools):
         if not starts:
             return _output(warnings)
         stage = "configuration"
-        path, mode = _config(config)
+        config = _config(config)
         stage = "policy"
-        policy = load_policy(path)
+        policy = load_policy(config.policy)
+        stage = "choices"
+        policy = apply_choices(policy, load_choices(config.choices, optional=config.default_choices))
         stage = "worker start"
         violations, checks, pools = [], [], set()
         settings = policy["settings"]["pools"]
@@ -356,6 +374,6 @@ def run(stream, config, metered_pools):
         now = time.time()
         for check in checks:
             _check(check, usage, now, warnings, violations)
-        return _output(violations + warnings, mode == "block" and bool(violations))
+        return _output(violations + warnings, config.mode == "block" and bool(violations))
     except Exception:
         return _output([f"not checked: cannot process {stage}"])

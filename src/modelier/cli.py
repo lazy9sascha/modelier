@@ -11,6 +11,7 @@ from collections import Counter
 from datetime import datetime
 
 from . import hook, mcp, status
+from .choices import apply_choices, load_choices
 from .failover import select_failover
 from .leader import select_leader
 from .plan import lines as plan_lines, plan, write_policy
@@ -98,6 +99,7 @@ def _parser():
     route = commands.add_parser("route", allow_abbrev=False, exit_on_error=False,
                                 help="select a route for one task")
     route.add_argument("--policy", required=True, metavar="FILE", help="the policy file")
+    _add_choices_option(route)
     _add_task_options(route)
     route.add_argument("--allow-overflow", action="append", default=[], metavar="POOL",
                        help="permit paid extra usage for one pool; can be given more than one time")
@@ -106,6 +108,7 @@ def _parser():
                                  help="tell if a leader must hand off, and to which route")
     leader.add_argument("--policy", metavar="FILE",
                         help="the policy file (default: the policy of the hook configuration)")
+    _add_choices_option(leader)
     leader.add_argument("--current", metavar="ROUTE", help="the route of the current leader")
     leader.add_argument("--exclude", action="append", default=[], metavar="ROUTE",
                         help="a route that must not lead next; can be given more than one time")
@@ -114,6 +117,7 @@ def _parser():
                                    help="select a new route for a stopped worker")
     failover.add_argument("--policy", metavar="FILE",
                           help="the policy file (default: the policy of the hook configuration)")
+    _add_choices_option(failover)
     _add_task_options(failover)
     failover.add_argument("--failed", required=True, metavar="ROUTE", help="the route of the stopped worker")
     failover.add_argument("--limit-reached", action="store_true",
@@ -145,6 +149,7 @@ def _parser():
     source = summary.add_mutually_exclusive_group()
     source.add_argument("--config", metavar="FILE", help="the hook configuration file")
     source.add_argument("--policy", metavar="FILE", help="the policy file instead of the configuration")
+    _add_choices_option(summary)
     summary.add_argument("--json", action="store_true", help="write one JSON object")
     server = commands.add_parser("mcp", allow_abbrev=False, exit_on_error=False,
                                  help="serve read-only route, status, leader and failover tools over standard streams")
@@ -154,6 +159,11 @@ def _parser():
     guard.add_argument("host", choices=["claude-code"])
     guard.add_argument("--config", metavar="FILE", help="the hook configuration file")
     return parser
+
+
+def _add_choices_option(command):
+    command.add_argument("--choices", metavar="FILE",
+                         help="the choices of the user for --policy (default: no choices)")
 
 
 def _add_task_options(command):
@@ -178,7 +188,8 @@ def _add_usage_options(command):
 
 
 def _status(args):
-    result = status.status(status.read_policy(args.config, args.policy))
+    _check_choices(args)
+    result = status.status(status.read_policy(args.config, args.policy, args.choices))
     if args.json:
         print(json.dumps(result))
     else:
@@ -248,10 +259,23 @@ def _seconds(text):
     return value
 
 
+def _load(args):
+    """Return the policy with the choices. A direct policy never gets the choices of this computer."""
+    if args.policy is None:
+        _check_choices(args)
+        return status.read_policy(option="--policy")
+    policy = load_policy(args.policy)
+    return policy if args.choices is None else apply_choices(policy, load_choices(args.choices))
+
+
+def _check_choices(args):
+    if args.choices is not None and args.policy is None:
+        raise _InputError("--choices: is valid only with --policy")
+
+
 def _leader(args):
     now = _usage_clock(args)
-    policy = (status.read_policy(option="--policy") if args.policy is None
-              else load_policy(args.policy))
+    policy = _load(args)
     if args.current is not None and args.current not in policy["routes"]:
         raise _InputError("--current: unknown route")
     if any(name not in policy["routes"] for name in args.exclude):
@@ -261,6 +285,7 @@ def _leader(args):
         policy, args.current, usage["readings"], clock, exclude=args.exclude,
         max_age=args.max_age, withheld=usage["withheld"]))
     result["usage_problems"] = usage["problems"]
+    result.update(status.leader_choices(policy, args.current))
     if args.json:
         print(json.dumps(result))
     else:
@@ -299,7 +324,7 @@ def _select(now, select):
 
 def _route(args) -> dict:
     now = _usage_clock(args)
-    policy = load_policy(args.policy)
+    policy = _load(args)
     if any(name not in policy["routes"] for name in args.author):
         raise _InputError("--author: unknown route")
     for pool in args.allow_overflow:
@@ -312,13 +337,13 @@ def _route(args) -> dict:
         policy, args.tier, args.domain, usage["readings"], clock,
         withheld=usage["withheld"], exclude_vendors=args.exclude_vendor,
         authors=args.author, allow_overflow=args.allow_overflow, max_age=args.max_age))
-    return {**result, "usage_problems": usage["problems"]}
+    return {**result, "usage_problems": usage["problems"],
+            **status.cell_choices(policy, args.tier, args.domain)}
 
 
 def _failover(args):
     now = _usage_clock(args)
-    policy = (status.read_policy(option="--policy") if args.policy is None
-              else load_policy(args.policy))
+    policy = _load(args)
     if args.failed not in policy["routes"]:
         raise _InputError("--failed: unknown route")
     if any(name not in policy["routes"] for name in args.author):
@@ -330,6 +355,7 @@ def _failover(args):
         limit_reached=args.limit_reached, authors=args.author, exclude_vendors=args.exclude_vendor,
         max_age=args.max_age, withheld=usage["withheld"]))
     result["usage_problems"] = usage["problems"]
+    result.update(status.cell_choices(policy, args.tier, args.domain, args.failed))
     if args.json:
         print(json.dumps(result))
     else:
@@ -449,6 +475,7 @@ def _lines(result):
     for warning in result["warnings"]:
         yield f"warning: {warning}"
     yield from status.usage_problem_lines(result["usage_problems"])
+    yield from status.choice_lines(result)
 
 
 def _failover_lines(result):
@@ -478,6 +505,7 @@ def _leader_lines(result):
     for route in result["rejected"]:
         yield f"rejected: {route['route']}: {route['agent']} {route['model']} ({route['reason']})"
     yield from status.usage_problem_lines(result["usage_problems"])
+    yield from status.choice_lines(result)
 
 
 def _print(text, stream):

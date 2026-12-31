@@ -46,30 +46,34 @@ class _DuplicateKey:
 
 def load_policy(path) -> dict:
     """Read a JSON policy file. path is a string or a path object. Return the result of parse_policy."""
+    return parse_policy(_read_json(path, "policy"))
+
+
+def _read_json(path, kind: str):
+    """Return the data of a JSON file. kind is the first word of each error."""
     try:
         name = os.fspath(path)
     except TypeError:
         name = None
     if not isinstance(name, str):  # an integer would open and close a file descriptor
-        raise PolicyError("policy: the path must be a string or a path object")
+        raise PolicyError(f"{kind}: the path must be a string or a path object")
     try:
         with open(name, "rb") as file:
             content = file.read()
     except OSError as error:
-        raise PolicyError(f"policy: cannot read the file: {error.strerror}") from None
+        raise PolicyError(f"{kind}: cannot read the file: {error.strerror}") from None
     except ValueError:
-        raise PolicyError("policy: cannot read the file: the path is not valid") from None
+        raise PolicyError(f"{kind}: cannot read the file: the path is not valid") from None
     try:
-        data = json.loads(content.decode("utf-8"), object_pairs_hook=_pairs, parse_int=_parse_int)
+        return json.loads(content.decode("utf-8"), object_pairs_hook=_pairs, parse_int=_parse_int)
     except UnicodeDecodeError:
-        raise PolicyError("policy: is not valid UTF-8") from None
+        raise PolicyError(f"{kind}: is not valid UTF-8") from None
     except json.JSONDecodeError as error:
         raise PolicyError(
-            f"policy: is not valid JSON: {error.msg} at line {error.lineno} column {error.colno}"
+            f"{kind}: is not valid JSON: {error.msg} at line {error.lineno} column {error.colno}"
         ) from None
     except RecursionError:
-        raise PolicyError("policy: has too many levels of lists or objects") from None
-    return parse_policy(data)
+        raise PolicyError(f"{kind}: has too many levels of lists or objects") from None
 
 
 def parse_policy(data) -> dict:

@@ -11,7 +11,7 @@ from .route import _check_clock, _grade, _names, _rejection, _route_grade
 def leaders(policy: dict) -> list:
     """Return the leaders of the policy, or raise an error that names the field."""
     result = policy.get("leaders")
-    if not result:
+    if not result and not policy.get("leaders_avoided"):
         raise PolicyError("leaders: is a required field for the selection of a leader")
     return result
 

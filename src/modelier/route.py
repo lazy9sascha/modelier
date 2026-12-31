@@ -77,6 +77,8 @@ def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: 
         group.append({
             "rank": rank,
             "emergency": emergency,
+            # A pin never prefers paid extra usage. The usual order applies to such a route.
+            "pin": None if grade["grade"] == "RED" else slot.get("pin"),
             "result": {
                 "route": slot["route"], "agent": route["agent"], "model": route["model"],
                 "effort": slot["effort"], "vendor": route["vendor"], "pool": route["pool"],
@@ -86,15 +88,18 @@ def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: 
             },
         })
 
+    # A pinned route is always first, so no score rule moves it or compares with it.
+    movable, movable_fallback = _movable(available), _movable(fallback)
     for item in policy["order"]:
         if _in_scope(item, tier, domain):
-            _apply_order(item, available)
-            _apply_order(item, fallback)
+            _apply_order(item, movable)
+            _apply_order(item, movable_fallback)
     for item in policy.get("prefer", ()):
         if _in_scope(item, tier, domain):
-            _apply_prefer(item, available + fallback, policy["routes"], grades)
+            _apply_prefer(item, movable + movable_fallback, policy["routes"], grades)
             break
-    selected = (_select(available) + _select(fallback))[:_MAX_SELECTED]
+    selected = sorted(_select(available) + _select(fallback), key=_pin)
+    selected = [route["result"] for route in selected[:_MAX_SELECTED]]
     return {
         "schema": 1, "tier": tier, "domain": domain,
         "primary": selected[0] if selected else None,
@@ -157,7 +162,8 @@ def _rejection(route, pool, pool_grade, excluded, allow_overflow):
     grade = pool_grade(route["pool"])
     if grade["blind"]:
         return None
-    if grade["grade"] == "RED" and pool["overflow"]:
+    stopped = any("stop_at" in window for window in grade["windows"].values())
+    if grade["grade"] == "RED" and pool["overflow"] and not stopped:
         if route["pool"] not in allow_overflow:
             return "overflow_not_permitted"
         return None if grade["full"] else "pool_UNKNOWN"  # paid usage needs a full reading
@@ -282,17 +288,27 @@ def _apply_prefer(item, available, routes, grades):
         limit = result["score"]
 
 
+def _pin(route):
+    """The position of a pinned route. All other routes come later and are equal."""
+    return math.inf if route["pin"] is None else route["pin"]
+
+
+def _movable(available):
+    return [route for route in available if route["pin"] is None]
+
+
 def _select(available):
-    """Take one route for each agent, then fill the free positions."""
+    """Take the pinned routes and one route for each other agent, then fill the free positions."""
     # The sort is stable, so the order of the cell decides the last ties.
-    ordered = sorted(available, key=lambda route: (route["result"]["score"], route["rank"]))
+    ordered = sorted(available, key=lambda route: (_pin(route), route["result"]["score"], route["rank"]))
     first, agents = [], set()
     for route in ordered:
-        if not route["emergency"] and route["result"]["agent"] not in agents:
+        if route["pin"] is not None or (
+                not route["emergency"] and route["result"]["agent"] not in agents):
             agents.add(route["result"]["agent"])
             first.append(route)
     rest = [route for route in ordered if route not in first]
-    return [route["result"] for route in (first + rest)[:_MAX_SELECTED]]
+    return (first + rest)[:_MAX_SELECTED]
 
 
 def _warnings(exclude_vendors, routes):

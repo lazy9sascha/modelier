@@ -1,0 +1,245 @@
+"""The choices of the user, and their effect on a policy. docs/CONTRACT.md has the rules."""
+
+from __future__ import annotations
+
+import datetime
+import os
+import re
+from typing import Optional
+
+from .policy import (DOMAINS, TIERS, PolicyError, _items, _number, _object, _read_json, _scope, _text,
+                     _window_name, vendor_key)
+
+
+_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_DATE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
+_TARGETS = ("route", "vendor", "pool")
+
+
+def load_choices(path, *, optional=False) -> Optional[dict]:
+    """Read a JSON file with choices. With optional, return None if there is no such file."""
+    if optional and not os.path.lexists(path):  # a broken link is an error, not an absent file
+        return None
+    return parse_choices(_read_json(path, "choices"))
+
+
+def parse_choices(data) -> dict:
+    """Return new, complete choices with all defaults. Raise PolicyError if data is not valid."""
+    data = _object(data, "choices", ("schema",), ("pins", "avoid", "limits", "notes"))
+    if type(data["schema"]) is not int or data["schema"] != 1:
+        raise PolicyError("choices.schema: must be 1")
+    seen = set()
+    return {name: [check(item, path, seen) for item, path in
+                   _items(data.get(name, []), f"choices.{name}", empty=True)]
+            for name, check in (("pins", _parse_pin), ("avoid", _parse_avoid),
+                                ("limits", _parse_limit), ("notes", _parse_note))}
+
+
+def _parse_pin(value, path, seen):
+    item = _object(value, path, ("id", "route"), ("tiers", "domains", "effort", "note", "date"))
+    effort = item.get("effort")
+    return {**_common(item, path, seen), "route": _text(item["route"], f"{path}.route"),
+            **_scope(item, path),
+            "effort": None if effort is None else _text(effort, f"{path}.effort")}
+
+
+def _parse_avoid(value, path, seen):
+    item = _object(value, path, ("id",), (*_TARGETS, "tiers", "domains", "note", "date"))
+    targets = [name for name in _TARGETS if name in item]
+    if len(targets) != 1:
+        raise PolicyError(f"{path}: must have exactly one of route, vendor and pool")
+    return {**_common(item, path, seen), "target": targets[0],
+            "name": _text(item[targets[0]], f"{path}.{targets[0]}"),
+            **_scope(item, path),
+            "leaders": "tiers" not in item and "domains" not in item}
+
+
+def _parse_limit(value, path, seen):
+    item = _object(value, path, ("id", "pool", "window", "stop_at"), ("note", "date"))
+    result = {**_common(item, path, seen), "pool": _text(item["pool"], f"{path}.pool"),
+              "window": _window_name(item["window"], f"{path}.window"),
+              "stop_at": _number(item["stop_at"], f"{path}.stop_at", 0, 100)}
+    if result["window"] == "balance":  # the limit would never apply
+        raise PolicyError(f"{path}.window: a balance has no percentage")
+    return result
+
+
+def _parse_note(value, path, seen):
+    item = _object(value, path, ("id", "text"), ("date",))
+    return {**_common(item, path, seen), "text": _text(item["text"], f"{path}.text")}
+
+
+def _common(item, path, seen):
+    name = _text(item["id"], f"{path}.id")
+    if not _ID.fullmatch(name):
+        raise PolicyError(f"{path}.id: must have 1 to 64 ASCII letters, digits, _ or -")
+    if name in seen:
+        raise PolicyError(f"{path}.id: is a duplicate")
+    seen.add(name)
+    note, date = item.get("note"), item.get("date")
+    return {"id": name, "note": None if note is None else _text(note, f"{path}.note"),
+            "date": None if date is None else _date(date, f"{path}.date")}
+
+
+def _date(value, path):
+    match = _DATE.fullmatch(_text(value, path))
+    if not match:
+        raise PolicyError(f"{path}: must have the form YYYY-MM-DD")
+    try:
+        datetime.date(*map(int, match.groups()))
+    except ValueError:
+        raise PolicyError(f"{path}: is not a date") from None
+    return value
+
+
+def apply_choices(policy: dict, choices: Optional[dict]) -> dict:
+    """Return a new policy that obeys the choices. Without choices, return the policy itself.
+
+    The new policy has the internal field choices for matches() and avoided_by(). A pinned slot has
+    the internal field pin, and a pool with a limit has stop_at. A policy file cannot contain them.
+    """
+    if choices is None:
+        return policy
+    avoided = {name: [item for item in choices["avoid"] if _avoids(item, name, route)]
+               for name, route in policy["routes"].items()}
+    matched = {}
+    cells = {tier: _choose_tier(tier, domains, choices["pins"], avoided, matched)
+             for tier, domains in policy["cells"].items()}
+    leaders = []
+    matched["leaders"] = set()
+    for item in policy.get("leaders", []):
+        ids = {avoid["id"] for avoid in avoided[item["route"]] if avoid["leaders"]}
+        matched["leaders"] |= ids
+        if not ids:
+            leaders.append(item)
+    pools, limits = _limit_pools(policy["settings"]["pools"], choices["limits"])
+
+    known = {"route": set(policy["routes"]), "pool": set(policy["settings"]["pools"]),
+             "vendor": {vendor_key(route["vendor"]) for route in policy["routes"].values()}}
+    used = set().union(*matched.values(), *limits.values())
+    unused = [item["id"] for item in choices["pins"] if item["id"] not in used]
+    unused += [item["id"] for item in choices["avoid"]
+               if (vendor_key(item["name"]) if item["target"] == "vendor" else item["name"])
+               not in known[item["target"]]]
+    unused += [item["id"] for item in choices["limits"] if item["id"] not in used]
+    return {
+        **policy,
+        "settings": {**policy["settings"], "pools": pools},
+        "cells": cells,
+        "leaders": leaders,
+        # An empty list without this mark means that the policy never had leaders.
+        "leaders_avoided": bool(policy.get("leaders")) and not leaders,
+        "choices": {
+            "ids": [item["id"] for name in ("pins", "avoid", "limits") for item in choices[name]],
+            "matched": matched, "limits": limits, "avoided": avoided, "unused": unused,
+            "notes": [{"id": item["id"], "text": item["text"]} for item in choices["notes"]],
+        },
+    }
+
+
+def _avoids(item, name, route):
+    if item["target"] == "route":
+        return item["name"] == name
+    if item["target"] == "vendor":
+        return vendor_key(item["name"]) == vendor_key(route["vendor"])
+    return item["name"] in (route["pool"], *route["extra_pools"])
+
+
+def _choose_tier(tier, cells, pins, avoided, matched):
+    """Return the new cells of one tier.
+
+    A choice for some domains can make a difference between domains that use the same * cell. Then
+    each different domain gets its own cell. A cell that is equal to * is not necessary.
+    """
+    result = {}
+    for domain, slots in cells.items():
+        if domain != "*":
+            result[domain], matched[tier, domain] = _choose(slots, tier, {domain}, pins, avoided)
+    if "*" not in cells:
+        return result
+    users = [domain for domain in DOMAINS if domain not in cells]
+    # If each domain has its own cell, no task uses *. Then only a choice for all domains applies.
+    fallback, ids = _choose(cells["*"], tier, set(users or DOMAINS), pins, avoided)
+    if not users:
+        matched[tier, "*"] = ids
+    own = {}
+    for domain in users:
+        slots, matched[tier, domain] = _choose(cells["*"], tier, {domain}, pins, avoided)
+        if slots != fallback:
+            own[domain] = slots
+    if users and len(own) == len(users):
+        # No task uses * now, and it could show an avoided route.
+        return {**result, **own}
+    # Keep the order of the policy, because status shows it.
+    return {**{domain: result.get(domain, fallback) for domain in cells}, **own}
+
+
+def _choose(slots, tier, domains, pins, avoided):
+    """Apply each choice for the tier and all of the domains. Return the slots and the matching IDs."""
+    matched, pinned = set(), {}
+
+    def applies(item):
+        return tier in item["tiers"] and domains <= set(item["domains"])
+
+    def avoid(name):
+        ids = {item["id"] for item in avoided[name] if applies(item)}
+        matched.update(ids)
+        return bool(ids)
+
+    result = [slot for slot in slots if not avoid(slot["route"])]
+    for pin in pins:
+        name = pin["route"]
+        if name not in avoided or name in pinned or not applies(pin) or avoid(name):
+            continue
+        matched.add(pin["id"])
+        pinned[name] = {"pin": len(pinned)}
+        if pin["effort"] is not None:
+            pinned[name]["effort"] = pin["effort"]
+    present = {slot["route"] for slot in result}
+    last = max((slot["rank"] for slot in slots), default=0)
+    result += [{"route": name, "rank": last, "effort": None, "rank_when_expiring": None,
+                "emergency": False} for name in pinned if name not in present]
+    return [{**slot, **pinned.get(slot["route"], {})} for slot in result], matched
+
+
+def _limit_pools(pools, items):
+    """Return the pools with their limits, and the IDs of the limits of each pool."""
+    result, ids = dict(pools), {}
+    for item in items:
+        name, window = item["pool"], item["window"]
+        if name not in pools or pools[name]["unmetered"]:  # no quota, so no percentage
+            continue
+        pool = result[name]
+        limits = pool.get("stop_at", {})
+        required = pool["required_windows"]
+        result[name] = {
+            **pool,
+            "stop_at": {**limits, window: min(item["stop_at"], limits.get(window, 100))},
+            "required_windows": required if window in required else [*required, window],
+            "blind": False,  # as for each pool with a required window
+        }
+        ids.setdefault(name, set()).add(item["id"])
+    return result, ids
+
+
+def matches(policy: dict, places, pools) -> dict:
+    """Return the field choices of a result, or an empty object if no choices apply to the policy.
+
+    places has the cells of the result as pairs of tier and domain, or "leaders".
+    """
+    state = policy.get("choices")
+    if state is None:
+        return {}
+    applied = set().union(*(state["matched"].get(place, ()) for place in places),
+                          *(state["limits"].get(pool, ()) for pool in pools))
+    return {"choices": {"applied": [name for name in state["ids"] if name in applied],
+                        "unused": state["unused"], "notes": state["notes"]}}
+
+
+def avoided_by(policy: dict, name: str, tiers, domains) -> list:
+    """Return the IDs of the choices that avoid the route in all of these tiers and domains."""
+    state = policy.get("choices")
+    if state is None:
+        return []
+    return [item["id"] for item in state["avoided"][name]
+            if set(tiers) <= set(item["tiers"]) and set(domains) <= set(item["domains"])]

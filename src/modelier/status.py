@@ -2,6 +2,7 @@
 
 import time
 
+from .choices import apply_choices, load_choices, matches
 from .failover import _utc, select_failover
 from .hook import _config
 from .leader import leaders, select_leader
@@ -17,17 +18,39 @@ class InputError(Exception):
     """A fixed instruction that is safe to show to the caller."""
 
 
-def read_policy(config=None, policy=None, *, option="--config"):
-    """Load the policy, or the policy of the configuration. option is the one that an error names."""
+def read_policy(config=None, policy=None, choices=None, *, option="--config"):
+    """Load the policy, or the policy of the configuration, and apply the choices of the user.
+
+    With policy, only the file in choices counts. Without it, the configuration gives the choices.
+    option is the one that an error names.
+    """
+    optional = False
     if policy is None:
         try:
-            policy, _ = _config(config)
+            policy, _, choices, optional = _config(config)
         except Exception:
             raise InputError(f"Check the hook configuration or give a valid {option} file.") from None
     try:
-        return load_policy(policy)
+        policy = load_policy(policy)
     except Exception:
         raise InputError("Check that the policy file exists and contains a valid Modelier policy.") from None
+    if choices is None:
+        return policy
+    try:
+        return apply_choices(policy, load_choices(choices, optional=optional))
+    except Exception:
+        raise InputError("Check that the choices file exists and contains valid choices.") from None
+
+
+def cell_choices(policy, tier, domain, failed=None):
+    """The field choices for one cell, and for the stopped route. Empty without a choices file."""
+    names = [slot["route"] for slot in _cell(policy, tier, domain)] + ([] if failed is None else [failed])
+    return matches(policy, [(tier, domain)], _route_pools(policy, names))
+
+
+def leader_choices(policy, current):
+    names = [item["route"] for item in leaders(policy)] + ([] if current is None else [current])
+    return matches(policy, ["leaders"], _route_pools(policy, names))
 
 
 def _cell_pools(policy, tier, domain):
@@ -100,7 +123,7 @@ def route(policy, tier, domain, authors):
         raise InputError("Use route IDs from the current policy in author.")
     usage = _usage(_required(policy, _metered_pools(policy, tier, domain)))
     result = _select(policy, tier, domain, usage, time.time(), authors)
-    return {**result, "usage_problems": usage["problems"]}
+    return {**result, "usage_problems": usage["problems"], **cell_choices(policy, tier, domain)}
 
 
 def leader(policy, current, exclude):
@@ -109,7 +132,7 @@ def leader(policy, current, exclude):
     usage = _usage(_leader_windows(policy, current))
     result = select_leader(policy, current, usage["readings"], time.time(), exclude=exclude,
                            max_age=_MAX_AGE, withheld=usage.get("withheld", ()))
-    return {**result, "usage_problems": usage["problems"]}
+    return {**result, "usage_problems": usage["problems"], **leader_choices(policy, current)}
 
 
 def failover(policy, tier, domain, failed, limit_reached, authors):
@@ -119,7 +142,8 @@ def failover(policy, tier, domain, failed, limit_reached, authors):
     result = select_failover(policy, tier, domain, failed, usage["readings"], time.time(),
                              limit_reached=limit_reached, authors=authors, max_age=_MAX_AGE,
                              withheld=usage.get("withheld", ()))
-    return {**result, "usage_problems": usage["problems"]}
+    return {**result, "usage_problems": usage["problems"],
+            **cell_choices(policy, tier, domain, failed)}
 
 
 def _pool(settings, name, usage, now):
@@ -159,7 +183,20 @@ def status(policy):
         "pools": [_pool(policy["settings"], name, usage, now) for name in sorted(names)],
         "cells": [_status_cell(policy, tier, domain, usage, now) for tier, domain in cells],
         "usage_problems": usage["problems"],
+        **matches(policy, [(tier, domain) for tier in policy["cells"]
+                          for domain in ("*", *DOMAINS)], names),
     }
+
+
+def choice_lines(result):
+    """One short line, and one line for each note. Nothing without a choices file."""
+    if "choices" not in result:
+        return
+    choices = result["choices"]
+    unused = f"; unused {', '.join(choices['unused'])}" if choices["unused"] else ""
+    yield f"choices: applied {', '.join(choices['applied']) or 'none'}{unused}"
+    for note in choices["notes"]:
+        yield f"note: {note['id']}: {note['text']}"
 
 
 def usage_problem_lines(problems):
@@ -180,3 +217,4 @@ def lines(result):
             choice = f"{primary['route']}: {primary['agent']} {primary['model']}{effort}{blind}"
         yield f"{cell['tier']}/{cell['domain']}: {choice}"
     yield from usage_problem_lines(result["usage_problems"])
+    yield from choice_lines(result)
