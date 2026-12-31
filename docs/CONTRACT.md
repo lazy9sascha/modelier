@@ -259,7 +259,7 @@ select_leader(policy: dict, current: str | None, readings: Iterable, now: float,
 
 `leader.py` has this function. It is pure. It only recommends and never starts, stops or renames an agent. It uses the pool grades and the rejection reasons of `select_route`.
 
-- `current` is the route ID of the current leader, or `null`. It can be a route that is not in `leaders`. It then has no limits, and only its pool grades count.
+- `current` is the route ID of the current leader, or `null`. It can be a route that is not in `leaders`. It then has no limits, and only its pool grades count. A leader that a [choice](#choices) avoids keeps its `stop_from` and `warn_from`, and the windows that they need.
 - `exclude` contains route IDs that must not lead next.
 - `readings`, `now`, `max_age` and `withheld` have the same meaning and checks as in `select_route`. `withheld` changes nothing, because the blind exception never applies to a leader. A pool without a reading is `UNKNOWN`.
 - An unknown route ID in `current` or `exclude` raises `ValueError`. A policy without `leaders` raises `PolicyError`, and the message names this field.
@@ -276,7 +276,7 @@ Use the first line that applies. The windows are those of the main and extra poo
 | The main pool or an extra pool is `AMBER`, a window is at or above `warn_from`, or a [choice](#choices) without `tiers` and `domains` avoids the route | `warn` |
 | All other cases | `continue` |
 
-- A choice alone is never a reason to hand off, because the user can have a reason to finish the work first.
+- A choice alone is never a reason to hand off, because the user can have a reason to finish the work first. A choice also never makes the action weaker.
 - An unknown reading is never a reason to hand off. A veto pool that is `UNKNOWN` or `AMBER` changes nothing.
 - An old reading can cause `handoff` if its percentage is known, because usage does not decrease before the reset. This agrees with the rule that a `RED` pool stays `RED`. After the reset, the percentage is unknown.
 - A window has a known percentage if one or more of the main and extra pools have a known percentage for this name.
@@ -395,13 +395,14 @@ The file is a UTF-8 JSON object with integer `schema` 1 and the optional lists `
 - An `id` is unique in the file. It has 1 to 64 ASCII letters, digits, `_` or `-`.
 - `tiers` and `domains` follow the rules of `order`. Without one of them, the item applies to all of its values.
 - `window` is a permitted window name, but not `balance`. `stop_at` is a number from 0 to 100.
-- `date` is a real date in the form `YYYY-MM-DD`. No rule uses `date` or `note`.
+- `date` is a real date in the form `YYYY-MM-DD`, and not `null`. No rule uses `date` or `note`.
+- A route, vendor, pool or effort with a character that is not printable is an error, as in the commands. A tier, domain or window with such a character is not a permitted value. A `note` or `text` can have such characters.
 - `note` and `text` have a maximum of 500 characters. With the maximum of 50 notes, the field `choices` of a result stays far below 1 MiB, the limit of the Orca plugin.
 - An unknown route, vendor or pool is not an error. See `unused`.
 
 ### Effect
 
-1. **Avoid.** An item matches its route, each route of its vendor, or each route with its pool as the main pool or an extra pool. Compare vendors as `select_route` does. Remove the matching routes from the cells of its tiers and domains. They do not occur in `rejected`. If the item has no `tiers` and no `domains`, also remove them from `leaders`. An empty cell gives no route and never uses `*`. An empty list of leaders gives `next: null`. A policy that never had `leaders` still gives its error. An avoided route can still be an author, the current leader or the failed route. As the current leader, it gets [at least `warn`](#state-of-the-current-leader).
+1. **Avoid.** An item matches its route, each route of its vendor, or each route with its pool as the main pool or an extra pool. Compare vendors as `select_route` does. Remove the matching routes from the cells of its tiers and domains. They do not occur in `rejected`. If the item has no `tiers` and no `domains`, also remove them from `leaders`. An empty cell gives no route and never uses `*`. An empty list of leaders gives `next: null`. A policy that never had `leaders` still gives its error. An avoided route can still be an author, the current leader or the failed route. As the current leader, it keeps its limits and gets [at least `warn`](#state-of-the-current-leader).
 2. **Pin.** Apply the pins in the order of the file, after the avoid items. In each cell of its tiers and domains, the pin gives its route the next pin position. A second pin for the same route in one cell has no effect. The effort of the pin replaces the effort of the slot. If the cell does not have the route, add a slot at its end. This slot has the highest rank of the cell, and its effort is `null` if the pin has none. A pin never adds a tier or a cell that has no routes in the policy, also not from `*`. A pin has no effect on leaders.
 3. **Limit.** If the percentage of the window is at or above `stop_at`, the window is `RED` and not expiring. This is the last rule for a window, so no other rule changes it. The reason shows it, for example `weekly 82% RED by limit 80%`. If two limits have the same pool and window, the lower one applies. The window is also a required window of the pool, and the pool cannot use the blind exception. Thus an unknown percentage gives `UNKNOWN`. A pool that reached a limit has the rejection `pool_RED` and never uses overflow, also with permission.
 
@@ -413,6 +414,8 @@ The file is a UTF-8 JSON object with integer `schema` 1 and the optional lists `
 - The available pinned routes come first, in the order of their positions, also if the slot is an emergency slot or the pool is blind. The other routes follow in the usual order. The first pass takes no other route of an agent that has a pinned route with the same `blind` flag.
 - The `score` of a pinned route does not change. Thus the primary route can have a higher score than an alternative.
 - A pinned route that uses permitted overflow has no pin position. Its score decides, so a pin never prefers paid usage.
+
+**Blind and paid use of a pinned route.** A pin can add a route to a cell that does not have it. The blind exception and permitted overflow then apply to this route as to each other route of the cell. Thus a pin can change the primary from `null` to this route. This is correct, because the user selected the route. The pin itself gives no permission: the policy permits `blind`, and paid usage needs `overflow` in the policy and `allow_overflow` from the caller.
 
 A policy file cannot contain the internal fields `pin`, `stop_at`, `leaders_avoided` and `choices`.
 
@@ -428,6 +431,7 @@ If there is a file, the JSON results of `status`, `route`, `leader` and `failove
 - `applied` has the IDs that match this result, in the order `pins`, `avoid`, `limits` and then of the file. A pin matches if it has a position in the cell. An avoid item matches if it removed a route from the cell or stopped a pin. For `leader`, it matches if it removed a leader or avoids the current leader. A limit matches if its pool is a main, extra or veto pool of the result, also below `stop_at`. `status` has the IDs of all cells.
 - `unused` has the IDs of the choices that cannot have an effect with this policy. These are a pin without a position in any cell and an avoid item with an unknown name. A limit of an unknown or unmetered pool is also unused.
 - `notes` has the ID and text of each note.
+- Each `reason` of a result with this field has a maximum of 256 characters, because Orca refuses a complete result with a longer text. Count UTF-16 units after JSON writes its escapes, so a quote or a backslash counts as two. A longer reason of a pool shows the windows with the worst grade first, and then the number of the others, for example `weekly 82% RED by limit 80%, 27 more windows`. The names of missing windows have their own number. A reason of more than one pool can end a part with `12 more`. For more than one choice that avoids the leader, a longer reason has `avoided by 50 choices`.
 - The text output ends with the line `choices: applied p1, l1; unused a1`, then one line `note: <id>: <text>` for each note. Without a match it has `applied none`. Without unused choices it does not have that part.
 
 ### Files
@@ -453,6 +457,8 @@ Each form also takes `[--policy FILE --choices FILE]` and `[--json]`, before or 
 
 **Checks.** An action that changes the file needs a valid policy, and a present file that is valid. It does not change a file that is not valid, and the error names the field. The route, vendor or pool of a new item must be in the policy. Compare vendors as `select_route` does. The error has a maximum of five similar names of the policy, and never the text of the user. An effort and a window name are not checked, and a warning says this. A route, vendor, pool, window, effort or ID with a character that is not printable is an error. A note or a text can have such a character. The file keeps it, and the text output shows it as an escape.
 
+**Different files.** The choices file, `<file>.bak`, `<file>.lock`, the policy and the configuration that the command uses must be different files. If two of them are the same file, by path, through a symbolic link or through a hard link, the command gives an error. `<file>.bak` and `<file>.lock` must not be symbolic links. The command checks this before it makes the folder, the lock or a different file.
+
 **Items.** A new item gets the date of today in local time, and the ID `p`, `a`, `l` or `n` with the lowest number from 1 that no item has. The file keeps `tiers` and `domains` only if the user gives them, because an `avoid` without them also applies to leaders.
 
 | New item | Present item | Result |
@@ -466,7 +472,7 @@ Each form also takes `[--policy FILE --choices FILE]` and `[--json]`, before or 
 
 An item that is not in this table is `added`. Two sets of tiers or domains are the same if they have the same values. No field `tiers` or `domains` means all values. Of two pins of one place, only the first one can change. A list with 50 items cannot get one more.
 
-**Writing.** Lock `<file>.lock` with `flock`, or on Windows with `msvcrt.locking`. The system releases the lock of a process that stops. Wait a maximum of 30 seconds for it. A system without these locks gets an error. In the lock, read the file, write a temporary file in the same folder, call `fsync` and then `os.replace`. Before the file changes, write its previous content to `<file>.bak` in the same way. A new file has the mode `0600`. A change keeps the mode, and `<file>.bak` gets it too. For a symbolic link, use the target and its folder. A link without a target is an error. A path that is not a regular file is an error.
+**Writing.** Lock `<file>.lock` with `flock`, or on Windows with `msvcrt.locking`. The lock must be a regular file with one name. Make it with `O_EXCL`, or open the present file with `O_NOFOLLOW` where the system has it. Then compare the open file with `lstat` of the path, so that a link is an error on each system. Only after this check, set the mode `0600` through the open file. Windows has no such mode. The system releases the lock of a process that stops. Wait a maximum of 30 seconds for it. A system without these locks gets an error. In the lock, read the file, write a temporary file in the same folder, call `fsync` and then `os.replace`. Before the file changes, write its previous content to `<file>.bak` in the same way. A new file has the mode `0600`. A change keeps the mode, and `<file>.bak` gets it too. For a symbolic link, use the target and its folder. A link without a target is an error. A path that is not a regular file is an error.
 
 **Output.** The JSON output of `choices` without an action is:
 
@@ -485,7 +491,7 @@ The items are as the file has them. The other actions give:
 - `action` is `added`, `replaced`, `unchanged` or `removed`. With `removed`, `item` is the removed item.
 - `old` has the items that a `replaced` item had before.
 - For a pin, `effect` is `{"cells": N}`. N is the number of pairs of tier and domain, from 44, that the item matches, as in `applied`. An avoid item also has `leaders`, the number of leaders that it removes. A limit has `{"stop_at": N, "id": ID}`: the percentage that applies to its pool and window after `apply_choices`, and the ID of the limit that gives it. A file that a person wrote can have two limits of one window, so this can be a different item. Both values are `null` if no limit applies, also for a pool that is unmetered or not in the policy. A note has `null`. For a removed pin or avoid item, this is the effect before the removal. For a removed limit, it is the limit that applies now.
-- After a change, `warnings` names each pair of tier and domain that has a route in the policy and none with the choices. It also tells if no leader is left.
+- After a change, `warnings` names each pair of tier and domain that has a route in the policy and none with the choices. Each tier has its own warning. It also tells if no leader is left.
 
 Exit 0: the command did its work, also with `unchanged`. Exit 2: an option, the configuration, the policy or the choices file is not valid, or the file cannot change.
 
@@ -963,7 +969,7 @@ MODELIER_TASK=standard/coding orca orchestration worker-start --agent bistro-cli
 
 Use the route with the given agent and model. Read the union of metered pools for all relevant cells once with `read_usage`, including extra and direct veto pools. Give it the required windows of these pools. Apply the usual retry, withheld and missing reading rules, with a maximum age of 1800 seconds. Take the time after the read. Never permit paid extra usage. The hook reads only Orca. A metered pool with readings only from another source such as `--usage-command` is `UNKNOWN` for the hook. The usual blind exception still applies.
 
-An invalid task or author, an unknown route, a route outside its cell or a route in `select_route`'s `rejected` list is a violation. Include the rejection reason and the relevant pool grade reason. A route that the [choices](#choices) avoid is also a violation. Without a task, this applies only if one item avoids the route for all tiers and domains. If items avoid it only for some tiers or domains, the hook gives a warning with the ID of each such item. The warning tells the caller to set `MODELIER_TASK`. It never denies the start, because the choice possibly does not apply to the task. If the choices are not valid, the only message is `not checked: cannot process choices`. The hook does not show notes or unused choices. An available route other than the primary gives a warning with the primary agent, model and effort, even if the requested route is outside the first three. A missing or different effort gives a warning with the slot effort. Omit the option for a null effort. The primary recommendation says `no effort` for null and `effort none` for the literal value `none`.
+An invalid task or author, an unknown route, a route outside its cell or a route in `select_route`'s `rejected` list is a violation. Include the rejection reason and the relevant pool grade reason. A route that the [choices](#choices) avoid is also a violation. Without a task, this applies only if the items for the route together cover all tiers and domains. If they cover only some of these tasks, the hook gives a warning with the IDs of the items. A long list of IDs ends with the number of the others. The warning tells the caller to set `MODELIER_TASK`. It never denies the start, because the choice possibly does not apply to the task. If the choices are not valid, the only message is `not checked: cannot process choices`. The hook does not show notes or unused choices. An available route other than the primary gives a warning with the primary agent, model and effort, even if the requested route is outside the first three. A missing or different effort gives a warning with the slot effort. Omit the option for a null effort. The primary recommendation says `no effort` for null and `effort none` for the literal value `none`.
 
 If all starts agree, write nothing. Otherwise combine the results in one JSON object on standard output. In `warn` mode all violations are warnings. In `block` mode any violation denies the entire command. Warnings and errors alone never deny it. An invalid event or a processing error gives a warning. Never emit an `allow` decision.
 

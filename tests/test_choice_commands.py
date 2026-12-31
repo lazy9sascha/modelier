@@ -221,7 +221,9 @@ class AddTests(EditCase):
         for vendor in ("bistro", "cellar", "market", "garden"):
             result = self.change("avoid", "--vendor", vendor)
         self.assertIn("no leader is left", result["warnings"])
-        self.assertEqual(result["warnings"][0].count("/"), 44)
+        # One warning for each tier, so no text is too long.
+        self.assertEqual([text.count("/") for text in result["warnings"]], [11, 11, 11, 11, 0])
+        self.assertLess(max(map(len, result["warnings"])), 256)
         pin = self.change("pin", "cook")
         self.assertEqual(pin["effect"], {"cells": 0})
 
@@ -331,6 +333,10 @@ class ErrorTests(EditCase):
         self.change("note", "a")
         for data, text in (("{", "choices: is not valid JSON"),
                            ({"schema": 1, "avoid": [{"id": "a", "vendor": ""}]}, "choices.avoid[0].vendor: must"),
+                           ({"schema": 1, "avoid": [{"id": "a", "route": "cook\n"}]},
+                            "choices.avoid[0].route: must not have control characters"),
+                           ({"schema": 1, "notes": [{"id": "n1", "text": "a", "date": None}]},
+                            "choices.notes[0].date: must be"),
                            ({"schema": 1, "mode": 1}, "choices.mode: is an unknown field"),
                            ('{"schema": 1, "schema": 1}', "schema: is a duplicate key")):
             self.write(data)
@@ -451,6 +457,135 @@ class FileTests(EditCase):
         self.path.unlink()
         self.path.symlink_to(self.path)
         self.assert_error(self.choices("note", "c"), "choices: the symbolic link has no target file")
+
+
+@unittest.skipUnless(POSIX, "needs symbolic links")
+class SameFileTests(EditCase):
+    """The commands never write a file that has a different use."""
+
+    def setUp(self):
+        super().setUp()
+        self.pick = self.folder / "pick"
+        self.pick.write_text('{"schema": 1}')
+        self.mine = self.folder / "policy.json"
+        self.mine.write_bytes(EXAMPLE.read_bytes())
+        os.chmod(self.mine, 0o644)
+
+    def state(self):
+        """Each file with its link or its content, its mode and its identity."""
+        result = {}
+        for path in sorted(self.folder.rglob("*")):
+            info = os.lstat(path)
+            result[str(path)] = (os.readlink(path) if path.is_symlink() else path.is_file() and path.read_bytes(),
+                                 info.st_mode, info.st_ino)
+        return result
+
+    def refuse(self, text, *options):
+        before = self.state()
+        for arguments in (("note", "next"), ("pin", "cook"), ("remove", "n1")):
+            with self.subTest(text=text, arguments=arguments):
+                self.assert_error(self.choices(*arguments, *options), text)
+                self.assertEqual(self.state(), before)
+
+    def direct(self, policy=None, choices=None):
+        return "--policy", str(policy or self.mine), "--choices", str(choices or self.pick)
+
+    def test_the_policy_is_a_file_of_the_command(self):
+        for name, text in (("pick.bak", "backup"), ("pick.lock", "lock")):
+            path = self.folder / name
+            path.write_bytes(EXAMPLE.read_bytes())
+            link = self.folder / f"{name} link"
+            link.symlink_to(path)
+            for policy in (path, link, self.folder / "home with spaces" / ".." / name):
+                self.refuse(f"choices: the {text} and the policy are the same file", *self.direct(policy))
+            path.unlink()
+            os.link(self.mine, path)  # a hard link has a different path
+            self.refuse(f"choices: the {text} and the policy are the same file", *self.direct())
+            path.unlink()
+        for choices in (self.mine, self.folder / "alias"):
+            if choices != self.mine:
+                choices.symlink_to(self.mine)
+            self.refuse("choices: the choices file and the policy are the same file", *self.direct(choices=choices))
+
+    def test_the_configuration_is_a_file_of_the_command(self):
+        config = self.home / "modelier" / "config.json"
+        self.write({"schema": 1})
+        for name, text in (("choices.json.bak", "backup"), ("choices.json.lock", "lock")):
+            path = self.path.with_name(name)
+            os.link(config, path)
+            self.refuse(f"choices: the {text} and the configuration are the same file")
+            path.unlink()
+        self.configure(choices="config.json")
+        self.refuse("choices: the choices file and the configuration are the same file")
+        self.configure(choices="base", policy="base.bak")
+        (config.parent / "base").write_text('{"schema": 1}')
+        (config.parent / "base.bak").write_bytes(EXAMPLE.read_bytes())
+        self.refuse("choices: the backup and the policy are the same file")
+
+    def test_the_backup_is_a_link(self):
+        backup = self.folder / "pick.bak"
+        for target in (self.pick, self.mine, self.folder / "none"):
+            backup.symlink_to(target)
+            self.refuse("choices: the backup is a symbolic link", *self.direct())
+            if target == self.pick:
+                self.refuse("choices: the backup is a symbolic link", *self.direct(choices=backup))
+            backup.unlink()
+        os.link(self.pick, backup)
+        self.refuse("choices: the choices file and the backup are the same file", *self.direct())
+
+    def test_the_lock_is_a_link(self):
+        lock = self.folder / "pick.lock"
+        other = self.folder / "other"
+        other.write_text("other")
+        os.chmod(other, 0o644)
+        for target in (self.mine, self.pick, other, self.folder / "none"):
+            lock.symlink_to(target)
+            self.refuse("choices: the lock is a symbolic link", *self.direct())
+            lock.unlink()
+        os.link(other, lock)
+        self.refuse("choices: the lock has a second name", *self.direct())
+        lock.unlink()
+        lock.mkdir()
+        self.refuse("choices: the lock is not a regular file", *self.direct())
+        lock.rmdir()
+        os.mkfifo(lock)
+        self.refuse("choices: the lock is not a regular file", *self.direct())
+
+    def test_a_link_that_comes_after_the_first_check(self):
+        """Also without O_NOFOLLOW, as on Windows."""
+        lock = self.folder / "pick.lock"
+        real_open = os.open
+        for flag, old in ((None, False), (None, True), (0, False), (0, True)):
+            patch = mock.patch.object(choice_commands, "_NOFOLLOW",
+                                      choice_commands._NOFOLLOW if flag is None else flag)
+            for target in (self.mine, self.folder / "none"):
+                if old:
+                    lock.write_text("")
+
+                def swap(path, *arguments, **options):
+                    if str(path) == os.path.realpath(self.folder) + "/pick.lock" and not lock.is_symlink():
+                        if lock.exists():
+                            lock.unlink()
+                        lock.symlink_to(target)
+                    return real_open(path, *arguments, **options)
+
+                with self.subTest(flag=flag, old=old, target=target.name), patch, \
+                        mock.patch.object(os, "open", swap):
+                    self.assert_error(self.choices("note", "a", *self.direct()), "choices: ")
+                self.assertEqual((stat.S_IMODE(os.stat(self.mine).st_mode), self.mine.read_bytes()),
+                                 (0o644, EXAMPLE.read_bytes()))
+                self.assertFalse((self.folder / "none").exists())
+                self.assertEqual(self.pick.read_text(), '{"schema": 1}')
+                lock.unlink()
+
+    def test_a_present_lock_file(self):
+        lock = self.folder / "pick.lock"
+        lock.write_text("text")
+        os.chmod(lock, 0o644)
+        for flag in (choice_commands._NOFOLLOW, 0):
+            with mock.patch.object(choice_commands, "_NOFOLLOW", flag):
+                self.assertEqual(self.choices("note", f"text {flag}", *self.direct())[0], 0)
+        self.assertEqual((stat.S_IMODE(os.stat(lock).st_mode), lock.read_text()), (0o600, "text"))
 
 
 class ProcessTests(EditCase):

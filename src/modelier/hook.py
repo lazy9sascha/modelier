@@ -7,7 +7,8 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
-from .choices import apply_choices, avoided_by, load_choices
+from .choices import apply_choices, avoided_by, avoids_all_tasks, load_choices
+from .grade import fit_items
 from .policy import DOMAINS, TIERS, _pairs, load_policy
 from .route import _cell, _grade, select_route
 from .usage_orca import read_usage
@@ -228,6 +229,7 @@ class _Config(NamedTuple):
     mode: str
     choices: Path
     default_choices: bool  # the default file is optional, but a named file must exist
+    path: Path
 
 
 def _config(path):
@@ -244,7 +246,7 @@ def _config(path):
         raise ValueError
     return _Config(path.parent / Path(data["policy"]).expanduser(), data.get("mode", "warn"),
                    path.parent / Path(data.get("choices", "choices.json")).expanduser(),
-                   "choices" not in data)
+                   "choices" not in data, path)
 
 
 class _Check(NamedTuple):
@@ -272,13 +274,13 @@ def _prepare(values, policy, warnings, violations):
         violations.append("invalid MODELIER_AUTHOR")
         return
     if "MODELIER_TASK" not in values:
-        if avoided_by(policy, name, TIERS, DOMAINS):
+        if avoids_all_tasks(policy, name):
             violations.append("route avoided by the choices of the user")
             return
         partial = avoided_by(policy, name, (), ())  # each item for the route, for any task
         if partial:
             warnings.append("the choices of the user avoid this route for some tasks: "
-                            f"{', '.join(partial)}, set MODELIER_TASK to check them")
+                            f"{fit_items(partial, 140)}, set MODELIER_TASK to check them")
         scope = "quota and author exclusions" if authors else "quota only"
         warnings.append(f"set MODELIER_TASK=standard/coding before the program, checking {scope}")
         slot = dict(route=name, rank=0, emergency=False, rank_when_expiring=None, effort=None)

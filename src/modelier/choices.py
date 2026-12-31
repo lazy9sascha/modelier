@@ -7,12 +7,14 @@ import os
 import re
 from typing import Optional
 
+from .grade import MAX_TEXT, text_length
 from .policy import (DOMAINS, TIERS, PolicyError, _items, _number, _object, _read_json, _scope, _text,
                      _window_name, vendor_key)
 
 
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _DATE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
+_MORE = re.compile(r"([0-9]+) more(?: windows?)?")
 _TARGETS = ("route", "vendor", "pool")
 # With these, the field choices stays below 1 MiB, which is the limit of the Orca plugin.
 _MAX_ITEMS = 50
@@ -50,12 +52,19 @@ def _long_text(value, path):
     return value
 
 
+def _name(value, path):
+    """A name with an invisible character would never match, so the choice would have no effect."""
+    if not _text(value, path).isprintable():
+        raise PolicyError(f"{path}: must not have control characters")
+    return value
+
+
 def _parse_pin(value, path, seen):
     item = _object(value, path, ("id", "route"), ("tiers", "domains", "effort", "note", "date"))
     effort = item.get("effort")
-    return {**_common(item, path, seen), "route": _text(item["route"], f"{path}.route"),
+    return {**_common(item, path, seen), "route": _name(item["route"], f"{path}.route"),
             **_scope(item, path),
-            "effort": None if effort is None else _text(effort, f"{path}.effort")}
+            "effort": None if effort is None else _name(effort, f"{path}.effort")}
 
 
 def _parse_avoid(value, path, seen):
@@ -64,14 +73,14 @@ def _parse_avoid(value, path, seen):
     if len(targets) != 1:
         raise PolicyError(f"{path}: must have exactly one of route, vendor and pool")
     return {**_common(item, path, seen), "target": targets[0],
-            "name": _text(item[targets[0]], f"{path}.{targets[0]}"),
+            "name": _name(item[targets[0]], f"{path}.{targets[0]}"),
             **_scope(item, path),
             "leaders": "tiers" not in item and "domains" not in item}
 
 
 def _parse_limit(value, path, seen):
     item = _object(value, path, ("id", "pool", "window", "stop_at"), ("note", "date"))
-    result = {**_common(item, path, seen), "pool": _text(item["pool"], f"{path}.pool"),
+    result = {**_common(item, path, seen), "pool": _name(item["pool"], f"{path}.pool"),
               "window": _window_name(item["window"], f"{path}.window"),
               "stop_at": _number(item["stop_at"], f"{path}.stop_at", 0, 100)}
     if result["window"] == "balance":  # the limit would never apply
@@ -91,9 +100,9 @@ def _common(item, path, seen):
     if name in seen:
         raise PolicyError(f"{path}.id: is a duplicate")
     seen.add(name)
-    note, date = item.get("note"), item.get("date")
+    note = item.get("note")
     return {"id": name, "note": None if note is None else _long_text(note, f"{path}.note"),
-            "date": None if date is None else _date(date, f"{path}.date")}
+            "date": _date(item["date"], f"{path}.date") if "date" in item else None}
 
 
 def _date(value, path):
@@ -111,7 +120,9 @@ def apply_choices(policy: dict, choices: Optional[dict]) -> dict:
     """Return a new policy that obeys the choices. Without choices, return the policy itself.
 
     The new policy has the internal field choices for matches() and avoided_by(). A pinned slot has
-    the internal field pin, and a pool with a limit has stop_at. A policy file cannot contain them.
+    the internal field pin, and a pool with a limit has stop_at. leaders_avoided has the leaders that
+    the choices removed, because their limits still apply to the current leader. A policy file cannot
+    contain these fields.
     """
     if choices is None:
         return policy
@@ -120,13 +131,12 @@ def apply_choices(policy: dict, choices: Optional[dict]) -> dict:
     matched = {}
     cells = {tier: _choose_tier(tier, domains, choices["pins"], avoided, matched)
              for tier, domains in policy["cells"].items()}
-    leaders = []
+    leaders, leaders_avoided = [], []
     matched["leaders"] = set()
     for item in policy.get("leaders", []):
         ids = set(_leader_ids(avoided[item["route"]]))
         matched["leaders"] |= ids
-        if not ids:
-            leaders.append(item)
+        (leaders_avoided if ids else leaders).append(item)
     pools, limits = _limit_pools(policy["settings"]["pools"], choices["limits"])
 
     known = {"route": set(policy["routes"]), "pool": set(policy["settings"]["pools"]),
@@ -142,8 +152,7 @@ def apply_choices(policy: dict, choices: Optional[dict]) -> dict:
         "settings": {**policy["settings"], "pools": pools},
         "cells": cells,
         "leaders": leaders,
-        # An empty list without this mark means that the policy never had leaders.
-        "leaders_avoided": bool(policy.get("leaders")) and not leaders,
+        "leaders_avoided": leaders_avoided,
         "choices": {
             "ids": [item["id"] for name in ("pins", "avoid", "limits") for item in choices[name]],
             "matched": matched, "limits": limits, "avoided": avoided, "unused": unused,
@@ -256,6 +265,50 @@ def matches(policy: dict, places, pools, ids=()) -> dict:
                         "unused": state["unused"], "notes": state["notes"]}}
 
 
+def add_choices(result: dict, field: dict) -> dict:
+    """Return the result with the field of matches(). Without choices, the result does not change."""
+    return {**_short_reasons(result), **field} if field else result
+
+
+def _short_reasons(value):
+    if isinstance(value, list):
+        return [_short_reasons(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {key: fit_reason(item) if key == "reason" and isinstance(item, str) else _short_reasons(item)
+            for key, item in value.items()}
+
+
+def fit_reason(text: str) -> str:
+    """Shorten a reason for Orca. "; " divides its parts, and ", " the items of a part."""
+    over = text_length(text) - MAX_TEXT
+    if over <= 0:
+        return text
+    parts = [part.split(", ") for part in text.split("; ")]
+    sizes = [text_length(", ".join(part)) for part in parts]
+    others = [0] * len(parts)
+    while over > 0 and any(len(part) > 1 for part in parts):
+        index = max((i for i, part in enumerate(parts) if len(part) > 1), key=sizes.__getitem__)
+        item = parts[index].pop()
+        size = text_length(item) + 2 - (0 if others[index] else 12)  # 12 for the number
+        number = _MORE.fullmatch(item)  # grade.py can have shortened this part before
+        others[index] += int(number.group(1)) if number else 1
+        sizes[index] -= size
+        over -= size
+    texts = [", ".join([*part, f"{rest} more"] if rest else part) for part, rest in zip(parts, others)]
+    result, removed = "; ".join(texts), 0
+    # The last parts have the cause of an action, so remove the parts after the first one.
+    while text_length(result) > MAX_TEXT and len(texts) > 2:
+        del texts[1]
+        removed += 1
+        result = "; ".join([texts[0], f"{removed} more", *texts[1:]])
+    if text_length(result) > MAX_TEXT:
+        while text_length(result) > MAX_TEXT - 3:
+            result = result[:min(len(result) - 1, MAX_TEXT)]
+        result += "..."
+    return result
+
+
 def avoided_by(policy: dict, name: str, tiers, domains) -> list:
     """Return the IDs of the choices that avoid the route in all of these tiers and domains."""
     state = policy.get("choices")
@@ -263,6 +316,14 @@ def avoided_by(policy: dict, name: str, tiers, domains) -> list:
         return []
     return [item["id"] for item in state["avoided"][name]
             if set(tiers) <= set(item["tiers"]) and set(domains) <= set(item["domains"])]
+
+
+def avoids_all_tasks(policy: dict, name: str) -> bool:
+    """Tell if the choices together avoid the route for each tier and domain."""
+    state = policy.get("choices")
+    items = [] if state is None else state["avoided"][name]
+    tasks = {(tier, domain) for item in items for tier in item["tiers"] for domain in item["domains"]}
+    return len(tasks) == len(TIERS) * len(DOMAINS)
 
 
 def leader_avoided_by(policy: dict, name: str) -> list:

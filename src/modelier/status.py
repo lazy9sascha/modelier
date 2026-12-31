@@ -2,10 +2,10 @@
 
 import time
 
-from .choices import apply_choices, leader_avoided_by, load_choices, matches
+from .choices import add_choices, apply_choices, leader_avoided_by, load_choices, matches
 from .failover import _utc, select_failover
 from .hook import _config
-from .leader import leaders, select_leader
+from .leader import leader_limits, leaders, select_leader
 from .policy import DOMAINS, load_policy
 from .route import _cell, _grade, select_route
 from .usage_orca import read_usage
@@ -27,7 +27,8 @@ def read_policy(config=None, policy=None, choices=None, *, option="--config"):
     optional = False
     if policy is None:
         try:
-            policy, _, choices, optional = _config(config)
+            config = _config(config)
+            policy, choices, optional = config.policy, config.choices, config.default_choices
         except Exception:
             raise InputError(f"Check the hook configuration or give a valid {option} file.") from None
     try:
@@ -84,11 +85,15 @@ def _required(policy, names):
 def _leader_windows(policy, current):
     """The metered pools of all leaders and of the current leader, with their necessary windows.
 
-    The current leader can be a different route. A window with a leader limit is also necessary.
+    The current leader can be a different route, or one that a choice avoids. A window with a leader
+    limit is also necessary.
     """
     items = leaders(policy)
     names = [item["route"] for item in items] + ([] if current is None else [current])
     result = _required(policy, _metered(policy, _route_pools(policy, names)))
+    avoided = leader_limits(policy, current)
+    if avoided and avoided not in items:
+        items = [*items, avoided]
     for item in items:
         route = policy["routes"][item["route"]]
         limits = [*item["start_below"], *item["warn_from"], *item["stop_from"]]
@@ -124,7 +129,7 @@ def route(policy, tier, domain, authors):
         raise InputError("Use route IDs from the current policy in author.")
     usage = _usage(_required(policy, _metered_pools(policy, tier, domain)))
     result = _select(policy, tier, domain, usage, time.time(), authors)
-    return {**result, "usage_problems": usage["problems"], **cell_choices(policy, tier, domain)}
+    return add_choices({**result, "usage_problems": usage["problems"]}, cell_choices(policy, tier, domain))
 
 
 def leader(policy, current, exclude):
@@ -133,7 +138,7 @@ def leader(policy, current, exclude):
     usage = _usage(_leader_windows(policy, current))
     result = select_leader(policy, current, usage["readings"], time.time(), exclude=exclude,
                            max_age=_MAX_AGE, withheld=usage.get("withheld", ()))
-    return {**result, "usage_problems": usage["problems"], **leader_choices(policy, current)}
+    return add_choices({**result, "usage_problems": usage["problems"]}, leader_choices(policy, current))
 
 
 def failover(policy, tier, domain, failed, limit_reached, authors):
@@ -143,8 +148,8 @@ def failover(policy, tier, domain, failed, limit_reached, authors):
     result = select_failover(policy, tier, domain, failed, usage["readings"], time.time(),
                              limit_reached=limit_reached, authors=authors, max_age=_MAX_AGE,
                              withheld=usage.get("withheld", ()))
-    return {**result, "usage_problems": usage["problems"],
-            **cell_choices(policy, tier, domain, failed)}
+    return add_choices({**result, "usage_problems": usage["problems"]},
+                       cell_choices(policy, tier, domain, failed))
 
 
 def _pool(settings, name, usage, now):
@@ -179,14 +184,14 @@ def status(policy):
     names = {name for tier, domain in cells for name in _cell_pools(policy, tier, domain)}
     usage = _usage(_required(policy, _metered(policy, names)))
     now = time.time()
-    return {
+    result = {
         "schema": 1, "time": _utc(now),
         "pools": [_pool(policy["settings"], name, usage, now) for name in sorted(names)],
         "cells": [_status_cell(policy, tier, domain, usage, now) for tier, domain in cells],
         "usage_problems": usage["problems"],
-        **matches(policy, [(tier, domain) for tier in policy["cells"]
-                          for domain in ("*", *DOMAINS)], names),
     }
+    return add_choices(result, matches(policy, [(tier, domain) for tier in policy["cells"]
+                                                for domain in ("*", *DOMAINS)], names))
 
 
 def choice_lines(result):

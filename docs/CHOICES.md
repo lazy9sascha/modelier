@@ -67,9 +67,9 @@ The commands make the file and its folder. If you write the file yourself, put `
 
 - `schema` must be `1`. Each list is optional and has a maximum of 50 items.
 - Each item needs an `id`. Use each ID one time in the file. An ID has 1 to 64 letters, digits, `_` or `-`.
-- `date` is optional and has the form `YYYY-MM-DD`. `pins`, `avoid` and `limits` can also have a `note`. Modelier does not use these two fields.
+- `date` is optional and has the form `YYYY-MM-DD`. It cannot be `null`. `pins`, `avoid` and `limits` can also have a `note`. Modelier does not use these two fields.
 - A `note` or a `text` has a maximum of 500 characters.
-- Use the names of routes, vendors and pools from your policy.
+- Use the names of routes, vendors and pools from your policy. A name with an invisible character, for example a line break, is an error. A `note` or a `text` can have line breaks.
 
 To use a different file, add its path to `config.json`. This file must then exist.
 
@@ -86,6 +86,7 @@ A pinned route is the first choice for its tasks while it is available. This is 
 - If the policy does not use the route for the task, the pin adds it. A pin does not make a task that the policy does not have.
 - If two pins apply to one task, the first pin in the file is first. The second pin comes next.
 - If the pinned route is not available, Modelier selects a route in the usual way.
+- A pin gives no new permission, but it uses the permissions that you gave. If the policy has `blind` for the pool, Modelier can select the pinned route without a reading. If the policy has `overflow` and the command has `--allow-overflow` for the pool, Modelier can select the pinned route as paid extra usage. Both are also possible for a task to which the pin added the route.
 - A pin does not change the list of leaders.
 
 ## Forbid a model: `avoid`
@@ -93,7 +94,7 @@ A pinned route is the first choice for its tasks while it is available. This is 
 Give exactly one of `route`, `vendor` and `pool`.
 
 - Without `tiers` and `domains`, Modelier never selects the route, also not as a leader.
-- If the current leader is a route that you forbid, `modelier leader` gives the action `warn` and the ID of the item. It does not tell the leader to stop immediately. Thus the leader can finish its work first.
+- If the current leader is a route that you forbid, `modelier leader` gives the action `warn` and the ID of the item. It does not tell the leader to stop immediately. Thus the leader can finish its work first. The limits of this leader in the policy still apply. If it reaches `stop_from`, the action is `handoff`.
 - With `tiers` or `domains`, the item applies only to these tasks. It does not apply to leaders.
 - `pool` forbids each route that uses the pool, also as an extra pool.
 - If you forbid all routes of a task, no route is available for it.
@@ -116,7 +117,7 @@ Modelier cannot calculate a note. It only shows the text in each result. The MCP
 1. `avoid` is stronger than `pins`.
 2. A limit and a full quota are stronger than `pins`.
 3. For a review, the vendor of the author stays excluded, also with a pin.
-4. No choice permits paid extra usage.
+4. No choice permits paid extra usage. Only the policy and `--allow-overflow` together permit it.
 
 ## Which commands use the file
 
@@ -131,7 +132,7 @@ The command `route` always needs `--policy`. Thus give it `--choices` too, or us
 
 The hook knows the task of a worker only from `MODELIER_TASK`. Without it, these rules apply:
 
-- If you forbid the route for all tasks, the start is a violation. In `block` mode, the hook stops it.
+- If you forbid the route for all tasks, the start is a violation. In `block` mode, the hook stops it. This can be one item, or items that cover all tasks together.
 - If you forbid the route only for some tasks, the hook gives a warning with the IDs. It does not stop the start.
 
 ## Read the result
@@ -148,6 +149,8 @@ note: n1: Ask before a change of the database
 
 With `--json`, the field `choices` has the same data.
 
+If a pool has many limits, its reason shows only some windows and then the number of the others, for example `27 more windows`. The worst windows come first.
+
 ## If the file is not valid
 
 Each command stops with an error, because without your choices it could select a forbidden model. The hook reports `not checked: cannot process choices`. To see the field with the error, run this command:
@@ -162,5 +165,7 @@ A command never changes a file that is not valid. Correct the field by hand, or 
 
 - `choices.json.bak` is the previous file.
 - `choices.json.lock` prevents that two commands change the file at the same time. It is empty. Do not remove it while a command runs.
+
+The policy and the configuration must not be one of these files. If they are, or if one of these two files is a link, the command stops and changes nothing. Then use a different name for the choices file, or remove the link.
 
 A new file has the mode `0600`. A change keeps the mode. If the file is a symbolic link, the command changes its target, and these two files are next to the target.

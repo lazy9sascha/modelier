@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from datetime import datetime, timezone
@@ -28,6 +29,8 @@ _UNDER_BONUS_WEIGHT = 0.2
 _MAX_UNDER_BONUS = 8.0
 _UNDER_MARGIN = 10.0
 _BONUS_DAYS = 2.0
+_SEVERITY = ("GREEN", "AMBER", "UNKNOWN", "RED").index
+MAX_TEXT = 256  # The Orca plugin refuses a complete result with a longer text.
 
 
 def _number(value):
@@ -370,22 +373,53 @@ def _score(windows, peak, usage_grade, expiring, pace):
     return round(penalty, 2), state
 
 
+def text_length(text):
+    """Count the characters as Orca does: in UTF-16, after JSON writes its escapes."""
+    return len(json.dumps(text, ensure_ascii=False).encode("utf-16-le", "backslashreplace")) // 2 - 2
+
+
+def fit_items(items, room, noun=""):
+    """Join the items. If the text is too long, it ends with the number of the other items."""
+    text = ", ".join(items)
+    if text_length(text) <= room:
+        return text
+    size = 20  # for the number and the noun
+    for index, item in enumerate(items):
+        size += text_length(item) + 2
+        if size > room:
+            break
+    rest = len(items) - index
+    return ", ".join([*items[:index], f"{rest} more" + (noun and f" {noun}{'s' * (rest != 1)}")])
+
+
+def _window_text(name, window):
+    used = window["used_pct"]
+    label = "reset pending" if window["pending"] else "unknown"
+    if used is not None:
+        label = f"{used:g}%"
+    if name == "balance" and window["balance"] is not None:
+        label = f"{window['balance']:.2f}"
+    if "stop_at" in window:
+        label += f" RED by limit {window['stop_at']:g}%"
+    elif window["expiring"]:
+        label += " expiring"
+    elif window["grade"] != window["usage_grade"]:
+        label += " AMBER by pace"
+    return f"{name} {label}"
+
+
+def _short_reason(windows, pace_state, problem):
+    """The reason of a pool with many limits. The windows with the worst grade come first."""
+    tail = ["over daily pace"] if pace_state == "OVER_DAILY" else []
+    if problem:
+        tail.append(fit_items(problem.split(", "), 110, "window"))
+    worst = sorted(windows.items(), key=lambda item: _SEVERITY(item[1]["grade"]), reverse=True)
+    parts = [_window_text(name, window) for name, window in worst] or ["no reading"]
+    return ", ".join([fit_items(parts, MAX_TEXT - text_length(", ".join(tail)) - 2, "window"), *tail])
+
+
 def _reason(windows, pace_state):
-    parts = []
-    for name, window in windows.items():
-        used = window["used_pct"]
-        label = "reset pending" if window["pending"] else "unknown"
-        if used is not None:
-            label = f"{used:g}%"
-        if name == "balance" and window["balance"] is not None:
-            label = f"{window['balance']:.2f}"
-        if "stop_at" in window:
-            label += f" RED by limit {window['stop_at']:g}%"
-        elif window["expiring"]:
-            label += " expiring"
-        elif window["grade"] != window["usage_grade"]:
-            label += " AMBER by pace"
-        parts.append(f"{name} {label}")
+    parts = [_window_text(name, window) for name, window in windows.items()]
     if pace_state == "OVER_DAILY":
         parts.append("over daily pace")
     return ", ".join(parts) or "no reading"
@@ -435,8 +469,7 @@ def grade_pool(pool_id: str, readings: Iterable, settings: dict, now: float) -> 
 
     peak = max((w["used_pct"] for w in windows.values() if w["used_pct"] is not None),
                default=None)
-    severity = ("GREEN", "AMBER", "UNKNOWN", "RED").index
-    grade = max((w["grade"] for w in windows.values()), key=severity, default="UNKNOWN")
+    grade = max((w["grade"] for w in windows.values()), key=_SEVERITY, default="UNKNOWN")
     problem = _evidence_problem(pool, windows, now)
     if problem and grade != "RED":
         grade = "UNKNOWN"
@@ -446,11 +479,13 @@ def grade_pool(pool_id: str, readings: Iterable, settings: dict, now: float) -> 
     penalty, state = _score(windows, peak or 0, usage_grade, expiring, pace)
     if "balance" in windows and grade != "UNKNOWN":
         balance_grade = windows["balance"]["grade"]
-        usage_grade = balance_grade if peak is None else max(usage_grade, balance_grade, key=severity)
+        usage_grade = balance_grade if peak is None else max(usage_grade, balance_grade, key=_SEVERITY)
     reason = _reason(windows, state)
     if _is_blind(pool_id, pool, readings, windows):
         reason = "no reading, blind"
     if problem:
         reason += ", " + problem
+    if "stop_at" in pool and text_length(reason) > MAX_TEXT:
+        reason = _short_reason(windows, state, problem)
     return dict(grade=grade, usage_grade=usage_grade, used_pct=peak, penalty=penalty,
                 pace_state=state, expiring=expiring, windows=windows, reason=reason)

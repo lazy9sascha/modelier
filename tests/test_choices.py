@@ -72,6 +72,19 @@ class ParseTests(CliCase):
                 ("pins", dict(pin, note=1), ".note: must be a string that is not empty"),
                 ("pins", dict(pin, date="2030-1-1"), ".date: must have the form YYYY-MM-DD"),
                 ("pins", dict(pin, date="2030-02-30"), ".date: is not a date"),
+                ("pins", dict(pin, date=None), ".date: must be a string that is not empty"),
+                ("avoid", dict(avoid, date=None), ".date: must be a string that is not empty"),
+                ("limits", dict(stop, date=None), ".date: must be a string that is not empty"),
+                ("notes", {"id": "x", "text": "a", "date": None}, ".date: must be a string that is not empty"),
+                ("pins", dict(pin, route="cook\n"), ".route: must not have control characters"),
+                ("pins", dict(pin, effort="low\x1b"), ".effort: must not have control characters"),
+                ("pins", dict(pin, tiers=["fast\n"]), ".tiers[0]: is an unknown tier"),
+                ("pins", dict(pin, domains=["coding\x00"]), ".domains[0]: is an unknown domain"),
+                ("avoid", {"id": "x", "route": "cook\n"}, ".route: must not have control characters"),
+                ("avoid", {"id": "x", "vendor": "ca\tfe"}, ".vendor: must not have control characters"),
+                ("avoid", {"id": "x", "pool": "cafe\x7f"}, ".pool: must not have control characters"),
+                ("limits", dict(stop, pool="cafe\r"), ".pool: must not have control characters"),
+                ("limits", dict(stop, window="weekly\n"), ".window: must be a valid window name"),
                 ("avoid", {"id": "x"}, ": must have exactly one of route, vendor and pool"),
                 ("avoid", dict(avoid, pool="cafe"), ": must have exactly one of route, vendor and pool"),
                 ("avoid", dict(avoid, effort="low"), ".effort: is an unknown field"),
@@ -90,6 +103,12 @@ class ParseTests(CliCase):
         with self.assertRaises(PolicyError) as caught:
             parse_choices({"schema": 1, "pins": [pin], "notes": [{"id": "x", "text": "a"}]})
         self.assertEqual(str(caught.exception), "choices.notes[0].id: is a duplicate")
+
+    def test_free_text_can_have_control_characters(self):
+        text = "a\n\x1b\u200bb"
+        result = parse_choices({"schema": 1, "pins": [{"id": "p", "route": "cook", "note": text}],
+                                "notes": [{"id": "n", "text": text}]})
+        self.assertEqual((result["pins"][0]["note"], result["notes"][0]["text"]), (text, text))
 
     def test_maximum_sizes(self):
         def item(name, number, text):
@@ -275,6 +294,29 @@ class AvoidTests(ChoicesCase):
         self.assertEqual(select_leader(changed, "elm", rows, NOW)["current"]["action"], "continue")
 
 
+    def test_the_limits_of_an_avoided_current_leader(self):
+        """An avoid never makes the action weaker, and the route still cannot lead next."""
+        policy = load_policy(EXAMPLE)
+        others = [reading("cellar", 1), reading("market", 1), reading("market_direct", 1)]
+        for item in ({"route": "chef"}, {"vendor": "bistro"}, {"pool": "bistro"}):
+            changed = self.apply(policy, avoid=[item])
+            self.assertEqual(status._leader_windows(changed, "chef"), status._leader_windows(policy, "chef"))
+            self.assertNotIn("bistro", status._leader_windows(changed, None))
+            for short, weekly in itertools.product((10, 79, 80, 99, None), (10, 70, 85, 99, None)):
+                rows = [*others, reading("bistro", short, "5h"), reading("bistro", weekly)]
+                with self.subTest(item=item, short=short, weekly=weekly):
+                    before = select_leader(policy, "chef", rows, NOW)["current"]
+                    after = select_leader(changed, "chef", rows, NOW)
+                    action = "warn" if before["action"] == "continue" else before["action"]
+                    self.assertEqual(after["current"], dict(
+                        before, action=action, reason=before["reason"] + "; avoided by choice a1"))
+                    self.assertNotIn("chef", self.leader_names(after))
+                    self.assertNotIn("chef", self.leader_names(select_leader(changed, "grocer", rows, NOW)))
+
+    def leader_names(self, result):
+        return [item["route"] for item in [result["next"], *result["alternatives"]] if item]
+
+
 class PinTests(ChoicesCase):
     def test_first_also_when_amber(self):
         policy = self.apply(build(("ash", 1), ("elm", 2), ("oak", 900)), pins=[{"route": "oak"}])
@@ -353,6 +395,21 @@ class PinTests(ChoicesCase):
         self.assertEqual(self.names(result), ["ash"])
         self.assert_rejected(result, ("elm", "overflow_not_permitted"))
         self.assertEqual(self.order(policy, *rows, allow_overflow=["elm"]), ["ash", "elm"])
+
+    def test_a_route_that_only_the_pin_adds_uses_the_given_permissions(self):
+        pools = {"elm": {"blind": True}, "oak": {"overflow": True}}
+        policy = build(("ash", 1), ("elm", 2), ("oak", 3), pools=pools)
+        del policy["cells"]["fast"]["*"][1:]
+        for name, rows, options in (("elm", [], {}), ("oak", [reading("oak", 99)], {"allow_overflow": ["oak"]})):
+            with self.subTest(name=name):
+                changed = self.apply(policy, pins=[{"route": name}])
+                self.assertEqual(self.names(self.select(policy, *rows, **options)), [])
+                primary = self.select(changed, *rows, **options)["primary"]
+                self.assertEqual((primary["route"], primary["blind"], primary["overflow"]),
+                                 (name, name == "elm", name == "oak"))
+        self.assertEqual(self.names(self.select(changed, *rows)), [])  # no permission from the caller
+        self.assertEqual(self.names(self.select(self.apply(build(("ash", 1), ("elm", 2)),
+                                                           pins=[{"route": "elm"}]))), [])
 
     def test_authors_and_excluded_vendors(self):
         policy = self.apply(build(("ash", 1), ("elm", 2)), pins=[{"route": "elm"}])
@@ -492,6 +549,20 @@ class ReportTests(ChoicesCase):
         self.assertEqual(avoided_by(changed, "ash", TIERS, DOMAINS), ["a2"])
 
 
+def orca_length(text):
+    """Characters as JSON.stringify of the Orca plugin writes them, in UTF-16 units."""
+    size = {'"': 2, "\\": 2, "\b": 2, "\t": 2, "\n": 2, "\f": 2, "\r": 2}
+    return sum(size.get(c) or (6 if c < " " or "\ud800" <= c <= "\udfff" else 1 + (c > "\uffff")) for c in text)
+
+
+def reasons(value):
+    """Each field reason in a result."""
+    if isinstance(value, dict):
+        found = [value["reason"]] if isinstance(value.get("reason"), str) else []
+        return found + [text for item in value.values() for text in reasons(item)]
+    return [text for item in value for text in reasons(item)] if isinstance(value, list) else []
+
+
 class CommandTests(CliCase):
     """Each command, the MCP tools and the hook, with one fake quota source."""
 
@@ -624,6 +695,98 @@ class CommandTests(CliCase):
         self.assertEqual((result["next"], result["choices"]["applied"]), (None, ["a0", "a1", "a2"]))
         self.assertEqual(self.main("leader")[0], 3)
 
+    def test_an_avoided_current_leader(self):
+        """The same limits and windows for leader, the MCP tool and the data of the panel."""
+        self.usage["readings"] = [*BOTH[1:], reading("bistro", 81, "5h", observed_ts=NOW - 60),
+                                  reading("bistro", 10, observed_ts=NOW - 60)]
+
+        def results():
+            with mock.patch.object(cli, "read_usage", return_value=self.usage) as direct, \
+                    mock.patch.object(status, "read_usage", return_value=self.usage) as tool:
+                leader = json.loads(self.main("leader", "--current", "chef", "--json")[1])
+                answers = [leader, self.tool("leader", current="chef")["structuredContent"]]
+                windows = [read.call_args[1]["required_windows"] for read in (direct, tool)]
+                shown = json.loads(self.main("status", "--json")[1])["pools"]
+                # The panel runs status and leader, and it does not know the current leader.
+                panel = json.loads(self.main("leader", "--json")[1])
+            return answers, windows, {pool["pool"]: pool for pool in shown}["bistro"], panel
+
+        before = results()
+        self.assertEqual(before[0][0]["current"]["action"], "handoff")
+        self.save({"schema": 1, "avoid": [{"id": "a", "route": "chef"}]})
+        answers, windows, pool, panel = results()
+        self.assertEqual((windows, pool), before[1:3])
+        self.assertEqual(windows[0]["bistro"], ["5h", "weekly"])
+        for result in answers:
+            self.assertEqual(result["current"]["action"], "handoff")
+            self.assertIn("bistro 5h 81% is at or above stop_from 80%; avoided by choice a",
+                          result["current"]["reason"])
+        for result in (*answers, panel):
+            self.assertNotIn("chef", [item["route"] for item in [result["next"], *result["alternatives"]]])
+            self.assertEqual(result["choices"]["applied"], ["a"])
+
+    def assert_short(self, result):
+        """Orca refuses a complete result if one text is too long."""
+        for text in reasons(result):
+            self.assertLessEqual(orca_length(text), 256, text)
+
+    def test_many_limits_give_short_reasons(self):
+        limits = [{"id": f"l{i}", **limit("bistro", 50, f"window{i}")} for i in range(30)]
+        self.save({"schema": 1, "limits": limits})
+        self.usage["readings"] = []
+        pools = {row["pool"]: row for row in json.loads(self.main("status", "--json")[1])["pools"]}
+        text = pools["bistro"]["reason"]
+        self.assertTrue(text.startswith("no reading, missing window0, window1, "), text)
+        shown = text.count("window") - 1  # the last word is windows
+        self.assertTrue(text.endswith(f", {30 - shown} more windows"), text)
+        # With readings, the window that stops the pool is the first one.
+        for name in ("window", "window with a long name of many letters and digits "):
+            self.save({"schema": 1, "limits": [dict(item, window=f"{name}{i}") for i, item in enumerate(limits)]})
+            for known in (30, 20):
+                self.usage["readings"] = [reading("bistro", 90 if i == 17 else 5, f"{name}{i}", observed_ts=NOW - 60)
+                                          for i in range(known)]
+                result = json.loads(self.main("status", "--json")[1])
+                text = {row["pool"]: row for row in result["pools"]}["bistro"]["reason"]
+                self.assertTrue(text.startswith(f"{name}17 90% RED by limit 50%, "), text)
+                self.assertRegex(text, r", [0-9]+ more windows")
+                self.assertEqual("missing" in text, known == 20)
+                self.assert_short(result)
+
+    def test_each_result_has_short_reasons(self):
+        long = 'quote " \\ \U0001f600 ' * 4
+
+        def more(data):
+            pools, routes = data["settings"]["pools"], data["routes"]
+            pools.update({f"{long}{i}": {} for i in range(3)})
+            pools["bistro"]["vetoed_by"] = "cellar"
+            routes["chef"]["extra_pools"] = [f"{long}{i}" for i in range(3)]
+            data["cells"]["standard"]["coding"].append({"route": "chef", "rank": 1})
+            data["leaders"][0]["stop_from"] = {f"window{i}": 40 for i in range(9)}
+
+        path = self.policy(more)
+        self.file({"schema": 1, "policy": path}, "modelier/config.json")
+        pools = ["bistro", "cellar", *(f"{long}{i}" for i in range(3))]
+        lists = {"limits": [{"id": f"l{i}", **limit(pools[i % 5], 50, f"window{i // 5}")} for i in range(50)],
+                 "avoid": [{"id": f"{'a' * 60}{i}", "route": "chef", "note": str(i)} for i in range(50)]}
+        task = ["--tier", "standard", "--domain", "coding"]
+        for name, used in itertools.product((("limits",), ("limits", "avoid")), (5, 90, None)):
+            self.usage["readings"] = [] if used is None else [
+                reading(pool, used, f"window{i}", observed_ts=NOW - 60) for pool in pools for i in range(10)]
+            choices_file = self.save({"schema": 1, **{key: lists[key] for key in name}})
+            with self.subTest(name=name, used=used):
+                for arguments in (["status"], ["leader", "--current", "chef"], ["leader"],
+                                  ["failover", *task, "--failed", "chef"],
+                                  ["route", *task, "--policy", path, "--choices", choices_file]):
+                    result = json.loads(self.main(*arguments, "--json")[1])
+                    self.assertTrue(reasons(result))
+                    self.assert_short(result)
+                for tool, args in (("status", {}), ("leader", {"current": "chef"}),
+                                   ("route", {"tier": "standard", "domain": "coding"}),
+                                   ("failover", {"tier": "standard", "domain": "coding", "failed": "chef"})):
+                    self.assert_short(self.tool(tool, **args)["structuredContent"])
+                current = json.loads(self.main("leader", "--current", "chef", "--json")[1])["current"]
+                self.assertEqual("avoided by 50 choices" in current["reason"], "avoid" in name)
+
     def test_mcp_instructions(self):
         request = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "orchard", "version": "1"}}}
@@ -687,3 +850,29 @@ class CommandTests(CliCase):
                 result = output()
                 self.assertEqual(result.get("permissionDecision"), "deny" if mode == "block" else None)
                 self.assertEqual(result.get("permissionDecisionReason", result.get("additionalContext")), avoided)
+
+    def test_hook_combines_the_avoids_of_a_route(self):
+        """Avoids that cover all tasks together act as one avoid without a scope."""
+        command = "tool orchestration worker-start --agent bistro-cli --model bistro-grand"
+        event = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+
+        def output(items):
+            self.save({"schema": 1, "avoid": [{"id": f"a{i}", **item} for i, item in enumerate(items)]})
+            return hook.run(io.StringIO(event), None, cli._metered_pools)["hookSpecificOutput"]
+
+        tiers = [{"route": "chef", "tiers": [tier]} for tier in TIERS]
+        mixed = [{"vendor": "bistro", "tiers": list(TIERS[:2])},
+                 {"route": "chef", "tiers": list(TIERS[2:]), "domains": list(DOMAINS[:6])},
+                 {"pool": "bistro", "domains": list(DOMAINS[6:])}]
+        for items in (tiers, mixed):
+            result = output(items)
+            self.assertEqual((result.get("permissionDecision"), result.get("permissionDecisionReason")),
+                             ("deny", "modelier: route avoided by the choices of the user"))
+            for index in range(len(items)):  # one free task is sufficient for a warning
+                result = output(items[:index] + items[index + 1:])
+                self.assertNotIn("permissionDecision", result)
+                self.assertIn("avoid this route for some tasks", result["additionalContext"])
+        result = output([dict(mixed[1], domains=[domain], note=str(i)) for i in range(5) for domain in DOMAINS[:10]])
+        text = result["additionalContext"].partition("; set MODELIER_TASK=")[0]
+        self.assertLessEqual(orca_length(text), 256)
+        self.assertRegex(text, r"some tasks: a0, a1, .*, [0-9]+ more, set MODELIER_TASK to check them$")

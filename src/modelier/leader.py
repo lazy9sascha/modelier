@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from itertools import chain
 from typing import Iterable, Optional
 
 from .choices import leader_avoided_by
+from .grade import MAX_TEXT, text_length
 from .policy import PolicyError
 from .route import _check_clock, _grade, _names, _rejection, _route_grade
 
@@ -15,6 +17,12 @@ def leaders(policy: dict) -> list:
     if not result and not policy.get("leaders_avoided"):
         raise PolicyError("leaders: is a required field for the selection of a leader")
     return result
+
+
+def leader_limits(policy: dict, name: Optional[str]) -> dict:
+    """Return the item of a leader, also if a choice avoids it, or an empty object."""
+    items = [*leaders(policy), *policy.get("leaders_avoided", ())]
+    return next((item for item in items if item["route"] == name), {})
 
 
 def select_leader(policy: dict, current: Optional[str], readings: Iterable, now: float, *,
@@ -62,8 +70,9 @@ def select_leader(policy: dict, current: Optional[str], readings: Iterable, now:
     ordered = [result for _, result in sorted(available, key=lambda pair: pair[0])]
     return {
         "schema": 1,
-        "current": _state(current, items, routes, settings["pools"], pool_grade,
-                          () if current is None else leader_avoided_by(policy, current)),
+        "current": _state(current, leader_limits(policy, current), routes, settings["pools"], pool_grade,
+                          () if current is None else leader_avoided_by(policy, current),
+                          "choices" in policy),
         "next": ordered[0] if ordered else None,
         "alternatives": ordered[1:],
         "rejected": rejected,
@@ -113,26 +122,25 @@ def _start_problem(item, grades):
     return None
 
 
-def _state(current, items, routes, pools, pool_grade, avoided):
+def _state(current, limits, routes, pools, pool_grade, avoided, short):
     """Return the action for the current leader. The first condition that applies decides."""
     if current is None:
         return {"route": None, "grade": None, "action": None, "reason": None}
     route = routes[current]
-    limits = next((item for item in items if item["route"] == current), {})
     grades = {pool: pool_grade(pool) for pool in _pools(route)}
     grade = _route_grade(route, pool_grade)
     veto = pools[route["pool"]]["vetoed_by"]
     vetoed = veto is not None and pool_grade(veto)["grade"] == "RED"
-    reasons = [grade["reason"]]
+    reasons = [[grade["reason"]]]
 
     def reached(field):
         found = _reached(limits.get(field, {}), grades)
-        reasons.extend(f"{pool} {name} {used:g}% is at or above {field} {limit:g}%"
-                       for pool, name, used, limit in found)
+        reasons.append([f"{pool} {name} {used:g}% is at or above {field} {limit:g}%"
+                        for pool, name, used, limit in found])
         return bool(found)
 
     if vetoed:
-        reasons.append(f"vetoed_by_{veto}: {pool_grade(veto)['reason']}")
+        reasons.append([f"vetoed_by_{veto}: {pool_grade(veto)['reason']}"])
     unchecked = _unchecked({**limits.get("stop_from", {}), **limits.get("warn_from", {})}, grades)
     # A known percentage only increases before its reset, so an old reading can also stop a leader.
     if reached("stop_from") or vetoed or grade["grade"] == "RED":
@@ -140,12 +148,18 @@ def _state(current, items, routes, pools, pool_grade, avoided):
     elif grade["grade"] == "UNKNOWN" or unchecked:
         action = "unknown"
         if unchecked:
-            reasons.append("window_UNKNOWN: " + ", ".join(unchecked))
+            reasons.append(["window_UNKNOWN: " + ", ".join(unchecked)])
     elif reached("warn_from") or grade["grade"] == "AMBER" or avoided:
         action = "warn"
     else:
         action = "continue"
     # The user can have a reason to finish the work first, so an avoid alone gives only a warning.
-    reasons.extend(f"avoided by choice {name}" for name in avoided)
-    return {"route": current, "grade": grade["grade"], "action": action,
-            "reason": "; ".join(reasons)}
+    choices = [f"avoided by choice {name}" for name in avoided]
+    text = "; ".join(chain(*reasons, choices))
+    if short and text_length(text) > MAX_TEXT:
+        reasons = [group if len(group) < 2 else [group[0], f"{len(group) - 1} more windows"]
+                   for group in reasons]
+        if len(choices) > 1:
+            choices = [f"avoided by {len(choices)} choices"]
+        text = "; ".join(chain(*reasons, choices))
+    return {"route": current, "grade": grade["grade"], "action": action, "reason": text}

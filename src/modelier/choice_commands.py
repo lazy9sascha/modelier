@@ -5,14 +5,15 @@ from __future__ import annotations
 import contextlib
 import datetime
 import difflib
+import itertools
 import json
 import os
 import stat
 import tempfile
 import time
 
-from .choices import _long_text, apply_choices, leader_avoided_by, parse_choices
-from .policy import DOMAINS, TIERS, PolicyError, _read_json, _text, _window_name, vendor_key
+from .choices import _long_text, _name, apply_choices, leader_avoided_by, parse_choices
+from .policy import DOMAINS, TIERS, PolicyError, _read_json, _window_name, vendor_key
 from .route import _cell
 
 try:
@@ -27,6 +28,7 @@ except ImportError:  # not Windows
 
 _PREFIX = {"pins": "p", "avoid": "a", "limits": "l", "notes": "n"}
 _LOCK_SECONDS = 30
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)  # Windows does not have it
 
 
 class EditError(Exception):
@@ -67,12 +69,6 @@ def new_limit(policy, pool, window, stop_at, note):
 
 def new_note(text):
     return "notes", {"text": _free_text(text, "TEXT")}
-
-
-def _name(value, path):
-    if not _text(value, path).isprintable():
-        raise EditError(f"{path}: must not have control characters")
-    return value
 
 
 def _free_text(value, path):
@@ -125,9 +121,12 @@ def _read(path) -> dict:
     return data
 
 
-def add(policy, path, name, item) -> dict:
-    """Put one item into the file, or replace the item that it changes."""
-    with _locked(path, create=True) as target:
+def add(policy, path, name, item, *, others=None) -> dict:
+    """Put one item into the file, or replace the item that it changes.
+
+    others maps a word for an error to the path of a file that this command must never write.
+    """
+    with _locked(path, others or {}, create=True) as target:
         previous = _previous(target)
         data = {"schema": 1} if previous is None else _read(target)
         items = data.setdefault(name, [])
@@ -180,14 +179,14 @@ def _same_value(name, old, new):
     return all(old[field] == new[field] for field in fields)
 
 
-def remove(policy, path, ident) -> dict:
-    """Remove the item with this ID."""
+def remove(policy, path, ident, *, others=None) -> dict:
+    """Remove the item with this ID. others is the same as for add()."""
     if not ident.isprintable():
         raise EditError("ID: must not have control characters")
     missing = EditError("ID: no item has this ID")
     if not os.path.lexists(path):
         raise missing
-    with _locked(path) as target:
+    with _locked(path, others or {}) as target:
         previous = _previous(target)
         if previous is None:
             raise missing
@@ -204,7 +203,7 @@ def remove(policy, path, ident) -> dict:
 
 
 @contextlib.contextmanager
-def _locked(path, *, create=False):
+def _locked(path, others, *, create=False):
     """Lock the file of a path and give its real path. The system releases the lock of a stopped process."""
     if fcntl is None and msvcrt is None:
         raise EditError("choices: this system has no file lock, so the file cannot change")
@@ -212,13 +211,15 @@ def _locked(path, *, create=False):
         target = os.path.realpath(path)
         if os.path.islink(path) and not os.path.exists(path):
             raise EditError("choices: the symbolic link has no target file")
+        _check_files(target, others)
         if create:
             os.makedirs(os.path.dirname(target), exist_ok=True)
         # A separate file, because os.replace gives the choices file a new identity.
-        descriptor = os.open(target + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+        descriptor = _open_lock(target + ".lock")
         try:
-            with contextlib.suppress(OSError):  # a strict umask must not stop the next command
-                os.chmod(target + ".lock", 0o600)
+            if hasattr(os, "fchmod"):  # a strict umask must not stop the next command
+                with contextlib.suppress(OSError):
+                    os.fchmod(descriptor, 0o600)
             _acquire(descriptor)
             try:
                 yield target
@@ -233,6 +234,64 @@ def _locked(path, *, create=False):
         raise
     except ValueError:
         raise EditError("choices: cannot change the file: the path is not valid") from None
+
+
+def _check_files(target, others):
+    """Raise an error if a write could change a file with a different use."""
+    files = {"choices file": target, "backup": target + ".bak", "lock": target + ".lock", **others}
+    for name in ("backup", "lock"):
+        if os.path.islink(files[name]):
+            raise EditError(f"choices: the {name} is a symbolic link")
+    for first, second in itertools.combinations(files, 2):
+        if _same_file(files[first], files[second]):
+            raise EditError(f"choices: the {first} and the {second} are the same file")
+
+
+def _same_file(first, second):
+    if os.path.normcase(os.path.realpath(first)) == os.path.normcase(os.path.realpath(second)):
+        return True
+    try:
+        return os.path.samefile(first, second)  # a hard link, or a path in a different case
+    except FileNotFoundError:
+        return False
+
+
+def _open_lock(path):
+    """Open or make the lock file, and never a file that a link gives, also without O_NOFOLLOW."""
+    for _ in range(10):  # a different process can make or remove the file at the same time
+        try:
+            before = os.lstat(path)
+        except FileNotFoundError:
+            try:  # O_EXCL never follows a link
+                descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
+            except FileExistsError:
+                continue
+        else:
+            _check_lock(before)
+            try:
+                descriptor = os.open(path, os.O_RDWR | _NOFOLLOW)
+            except FileNotFoundError:
+                continue
+        try:
+            opened = os.fstat(descriptor)
+            _check_lock(opened)
+            # A link that replaced the file after lstat has a different identity.
+            if not os.path.samestat(opened, os.lstat(path)):
+                raise EditError("choices: a different process changed the lock, try again")
+        except BaseException:
+            os.close(descriptor)
+            raise
+        return descriptor
+    raise EditError("choices: a different process changed the lock, try again")
+
+
+def _check_lock(status):
+    if stat.S_ISLNK(status.st_mode):
+        raise EditError("choices: the lock is a symbolic link")
+    if not stat.S_ISREG(status.st_mode):
+        raise EditError("choices: the lock is not a regular file")
+    if status.st_nlink > 1:
+        raise EditError("choices: the lock has a second name")
 
 
 def _acquire(descriptor):
@@ -318,11 +377,12 @@ def _result(policy, data, path, action, name, item, old=(), *, before=None):
             warnings.append("the window name was not checked; a pool without a reading of its "
                             "window is not available")
     if action != "unchanged":
-        empty = [f"{tier}/{domain}" for tier in TIERS for domain in DOMAINS
-                 if _cell(policy, tier, domain) and not _cell(applied, tier, domain)]
-        if empty:
-            warnings.append(f"no route is left for: {', '.join(empty)}")
-        if applied["leaders_avoided"]:
+        for tier in TIERS:  # one text for all tiers would be too long for Orca
+            empty = [f"{tier}/{domain}" for domain in DOMAINS
+                     if _cell(policy, tier, domain) and not _cell(applied, tier, domain)]
+            if empty:
+                warnings.append(f"no route is left for: {', '.join(empty)}")
+        if policy["leaders"] and not applied["leaders"]:
             warnings.append("no leader is left")
     return {"schema": 1, "action": action, "file": str(path), "list": name, "item": item,
             "old": list(old), "effect": effect, "warnings": warnings}

@@ -11,7 +11,7 @@ from collections import Counter
 from datetime import datetime
 
 from . import choice_commands, hook, mcp, status
-from .choices import apply_choices, load_choices
+from .choices import add_choices, apply_choices, load_choices
 from .failover import select_failover
 from .leader import select_leader
 from .plan import lines as plan_lines, plan, write_policy
@@ -257,17 +257,19 @@ def _choices(args):
         except Exception:
             raise _InputError("Check the hook configuration or give --policy and --choices.") from None
         path, optional = config.choices, config.default_choices
+        others = {"policy": config.policy, "configuration": config.path}
     else:
         path, optional = args.choices, False
+        others = {"policy": args.policy}
     if args.action is None:
         result = choice_commands.show(path, optional=optional)
     else:
         policy = (load_policy(args.policy) if args.policy is not None
                   else status.read_policy(policy=config.policy))
         if args.action == "remove":
-            result = choice_commands.remove(policy, path, args.id)
+            result = choice_commands.remove(policy, path, args.id, others=others)
         else:
-            result = choice_commands.add(policy, path, *_new_item(args, policy))
+            result = choice_commands.add(policy, path, *_new_item(args, policy), others=others)
     if args.json:
         print(json.dumps(result))
     else:
@@ -388,7 +390,7 @@ def _leader(args):
         policy, args.current, usage["readings"], clock, exclude=args.exclude,
         max_age=args.max_age, withheld=usage["withheld"]))
     result["usage_problems"] = usage["problems"]
-    result.update(status.leader_choices(policy, args.current))
+    result = add_choices(result, status.leader_choices(policy, args.current))
     if args.json:
         print(json.dumps(result))
     else:
@@ -440,8 +442,8 @@ def _route(args) -> dict:
         policy, args.tier, args.domain, usage["readings"], clock,
         withheld=usage["withheld"], exclude_vendors=args.exclude_vendor,
         authors=args.author, allow_overflow=args.allow_overflow, max_age=args.max_age))
-    return {**result, "usage_problems": usage["problems"],
-            **status.cell_choices(policy, args.tier, args.domain)}
+    return add_choices({**result, "usage_problems": usage["problems"]},
+                       status.cell_choices(policy, args.tier, args.domain))
 
 
 def _failover(args):
@@ -458,7 +460,7 @@ def _failover(args):
         limit_reached=args.limit_reached, authors=args.author, exclude_vendors=args.exclude_vendor,
         max_age=args.max_age, withheld=usage["withheld"]))
     result["usage_problems"] = usage["problems"]
-    result.update(status.cell_choices(policy, args.tier, args.domain, args.failed))
+    result = add_choices(result, status.cell_choices(policy, args.tier, args.domain, args.failed))
     if args.json:
         print(json.dumps(result))
     else:
