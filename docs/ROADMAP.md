@@ -129,6 +129,45 @@ Rules:
 - A 429 response, a timeout or a login error is not proof of a used quota.
 - The default is a plan only. An option starts the action.
 
+## Before the release: the panel
+
+The panel of the Orca plugin must be clear for a person who never reads the policy file. The work has three steps:
+
+1. The tabs `Models` and `Usage` replace the tables. Each task level and each service has a card. The panel uses the language of Orca. This step only shows data.
+2. The user can pin a model to a task level and select a mode. Modelier saves these selections in a separate file, so a new policy does not remove them.
+3. The user can add a service in the panel: a subscription, a prepaid credit or a monthly budget. OpenRouter and DeepSeek come first. The API key stays in the encrypted storage of Orca.
+
+| Mode | Selection |
+|---|---|
+| Performance | The model with the best score for the task. Pace has no effect |
+| Balance | The default. Score and quota count together, as they do now |
+| Saving | Free and low-cost models first. The best models stay available for difficult tasks |
+
+Rules for the modes:
+
+- No mode uses a `RED` pool or paid extra use that the policy does not permit.
+- No mode changes the rule that a reviewer has a different vendor.
+- A minimum score for each task level applies in all modes.
+- A pinned model that is not available gives its place to the next model. The panel shows this.
+- The panel shows which model each mode selects before the user changes the mode.
+
+### Personal rules
+
+Each user already has instructions for agents, for example in `CLAUDE.md` or `AGENTS.md`. A mode is only the start. Personal rules come before the mode.
+
+| Rule | Example |
+|---|---|
+| Never use | A model that trains on user data |
+| Only for | One vendor for high-risk code |
+| Order | A given model first for ordinary code |
+| Limit | Stop at 85% of the weekly quota of one service |
+| Time | Do not use a service in its expensive hours |
+
+- The user selects these rules in the panel. The policy already has fields for many of them.
+- An agent can read the instructions of the user and suggest rules. The user approves each rule. Modelier never changes the instructions.
+- Modelier cannot calculate each instruction. The panel lists the instructions that did not become a rule, so the leader must continue to obey them.
+- If two rules disagree, the stricter rule applies, and the panel shows the conflict.
+
 ## Version 0.6: reservation
 
 A quota reading does not show the work that started a moment ago. If a leader starts four workers together, `route` can give all four the same pool. A reservation prevents this.
