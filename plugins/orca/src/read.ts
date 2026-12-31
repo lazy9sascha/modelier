@@ -24,7 +24,7 @@ function fail(
   return { error: { kind, message, ...more } }
 }
 
-const TOO_MUCH = fail('bad_data', 'modelier returned too much data.', { cause: 'too_much' })
+export const TOO_MUCH = fail('bad_data', 'modelier returned too much data.', { cause: 'too_much' })
 
 /** `spawn` does not expand `~`, and people type it in a path. */
 function expandHome(command: string): string {

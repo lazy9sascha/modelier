@@ -1,8 +1,10 @@
 // Reads the status and the leaders on a timer and on request. It keeps the result in memory only.
+// The status shows as soon as it is there. The leaders follow when their command ends.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { BAR_ITEM, barItem } from './bar.ts'
-import type { State } from './protocol.ts'
-import { readLeaders, readStatus } from './read.ts'
+import type { Leader, State, Status } from './protocol.ts'
+import { readLeaders, readStatus, TOO_MUCH, type ReadResult } from './read.ts'
+import { fits } from './size.ts'
 
 const DEFAULT_MINUTES = 10
 const MIN_MINUTES = 5
@@ -13,6 +15,10 @@ let stop = (): void => {}
 export default function activate(orca: OrcaWorkerApi): void {
   const state: State = { data: null, leaders: null, readAt: null, error: null, loading: false }
   const abort = new AbortController()
+  /** One for each leader command that runs. */
+  const leaderRuns = new Set<AbortController>()
+  /** Stops the leader command of the data that shows. */
+  let shownRun: AbortController | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let running = false
   let again = false
@@ -50,7 +56,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (!abort.signal.aborted) timer = setTimeout(() => void read(), wait * 60_000)
   }
 
-  /** One read at a time. */
+  const changed = () => orca.panels.post('status.changed', {})
+
+  /** Adds the leaders of one read, if the data of that read still shows. */
+  async function addLeaders(data: Status, leaders: Promise<ReadResult<Leader[]>>): Promise<void> {
+    const result = await leaders
+    // A failed leader read is not an error: an older modelier or policy has no leaders.
+    if (abort.signal.aborted || state.data !== data || !('data' in result)) return
+    if (!fits(data, result.data)) {
+      orca.log('The leaders do not show, because the panel cannot take that much data.')
+      return
+    }
+    state.leaders = result.data
+    changed()
+  }
+
+  /** One status read at a time. A leader command can still run after it. */
   async function read(): Promise<void> {
     if (running || abort.signal.aborted) return
     running = true
@@ -59,25 +80,32 @@ export default function activate(orca: OrcaWorkerApi): void {
     do {
       again = false
       const path = await command()
-      const [result, leaders] = await Promise.all([
-        readStatus(path, { signal: abort.signal }),
-        readLeaders(path, { signal: abort.signal })
-      ])
       if (abort.signal.aborted) return
+      const run = new AbortController()
+      leaderRuns.add(run)
+      const leaders = readLeaders(path, { signal: run.signal }).finally(() =>
+        leaderRuns.delete(run)
+      )
+      const answer = await readStatus(path, { signal: abort.signal })
+      if (abort.signal.aborted) return
+      const result = 'data' in answer && !fits(answer.data) ? TOO_MUCH : answer
       if ('data' in result) {
+        shownRun?.abort()
+        shownRun = run
         state.data = result.data
-        // A failed leader read is not an error: an older modelier or policy has no leaders. The
-        // old leaders do not go with the new data.
-        state.leaders = 'data' in leaders ? leaders.data : null
+        // The old leaders do not go with the new data.
+        state.leaders = null
         state.readAt = Date.now()
         state.error = null
+        void addLeaders(result.data, leaders)
       } else {
+        run.abort()
         state.error = result.error
       }
     } while (again)
     running = false
     state.loading = false
-    orca.panels.post('status.changed', {})
+    changed()
     await showBar()
     await schedule()
   }
@@ -99,6 +127,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   stop = () => {
     abort.abort()
+    for (const run of leaderRuns) run.abort()
     clearTimeout(timer)
   }
   void read()

@@ -36,7 +36,13 @@ export type Problem = { name: string; reason: string }
 export type Status = { pools: Pool[]; cells: Cell[]; problems: Problem[] }
 
 /** A route that can lead. It does not say who leads now. */
-export type Leader = { route: string; model: string; effort: string | null; grade: string }
+export type Leader = {
+  route: string
+  agent: string
+  model: string
+  effort: string | null
+  grade: string
+}
 
 /** `kind` selects the advice in the panel. `message` is fixed text: it never copies output. */
 export type ReadError = {
@@ -51,7 +57,10 @@ export type ReadError = {
 export type State = {
   /** The last good data, kept when a later read fails. */
   data: Status | null
-  /** The next leader and its alternatives, from the read of `data`. Null if that read had none. */
+  /**
+   * The next leader and its alternatives, from the read of `data`. Null while the leader command
+   * runs, after it failed, or if the answer to the panel would be too large with them.
+   */
   leaders: Leader[] | null
   /** When `data` was read, in milliseconds. */
   readAt: number | null

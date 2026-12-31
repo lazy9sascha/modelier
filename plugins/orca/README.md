@@ -5,15 +5,16 @@ This plugin shows your quota and the model that modelier selects for each task.
 - **Panel `modelier`:** two tabs of cards, in Korean when the language of Orca is Korean, or else in English.
   - **Models:** one card for the next leader, and one card for each tier: `Hard` (`frontier`), `Normal` (`standard`), `Quick` (`fast`) and `Tiny` (`trivial`). A card shows the model for `coding`, or for `*` without it, and the next route. **Details** has the other routes, rejections and warnings of each cell of the tier. `other` is the domain `*`.
   - **Usage:** one card for each pool, with the percentage that is left in each window. `RED` pools are last.
+  - Models and known pools show with readable names, for example `Claude`, `OpenCode Go` or `Antigravity · Gemini`. A free model has `(free)` after its name, and the ID `auto` has its agent. Other IDs stay as they are.
   - The grades show as `Plenty` (`GREEN`), `Go easy` (`AMBER`), `Stop` (`RED`), `Problem` (`DEGRADED`) and `Unknown` (`UNKNOWN`).
 - **Status bar:** the model for `standard/coding`. Press it to read again.
 - **MCP server `modelier`:** for the agents that Orca starts.
 
 The plugin runs `modelier status --json` and `modelier leader --json` at the same time. It has no selection rule or quota rule of its own, and it saves no data. It does not know which agent leads now.
 
-The panel has no leader card if the leader command fails, for example with an older modelier or with a policy without `leaders`.
+The status shows as soon as its command ends, and the leader card follows. The panel has no leader card while the leader command runs, after it fails (for example with an older modelier or with a policy without `leaders`), or if the leaders make the answer to the panel too large.
 
-Orca can draw only a limited panel. The plugin refuses more than 100 pools, 100 windows in all pools, 48 cells, 100 usage problems, 50 routes in one list of a cell or of the leader object, 20 warnings in a cell or 256 characters in a text. A quote or a backslash counts as two characters. For the same reason, the details of only one tier are open at a time.
+Orca can draw only a limited panel. The plugin refuses more than 100 pools, 100 windows in all pools, 48 cells, 100 usage problems, 50 routes in one list of a cell or of the leader object, 20 warnings in a cell or 256 characters in a text. A quote or a backslash counts as two characters. The answer of the worker to the panel must also stay below 1 MiB, as Orca counts it. The plugin refuses a status that is too large for this, and it leaves out leaders that do not fit. For the same reason, the details of only one tier are open at a time.
 
 ## Setup
 

@@ -110,15 +110,16 @@ function alive(pid: number): boolean {
 }
 
 /** A command with a child that writes a marker after a second, unless something stops it. */
-function withChild(end: string): { command: string; pid: () => number; marker: string } {
+function withChild(end: string) {
   const command = fake(
-    `here=$(dirname "$0")\n(sleep 1; echo done > "$here/marker") &\necho $! > "$here/pid"\n${end}`
+    `here=$(dirname "$0")\n(sleep 1; echo done > "$here/marker") &\necho $! > "$here/pid"\n: > "$here/started"\n${end}`
   )
   const folder = folders[folders.length - 1]
   return {
     command,
     pid: () => Number(readFileSync(join(folder, 'pid'), 'utf8')),
-    marker: join(folder, 'marker')
+    marker: join(folder, 'marker'),
+    started: join(folder, 'started')
   }
 }
 
@@ -130,7 +131,8 @@ async function assertStopped(child: ReturnType<typeof withChild>): Promise<void>
 
 shellTest('stops the child of a command that takes too long', async () => {
   const child = withChild('wait')
-  const result = await readStatus(child.command, { timeoutMs: 400 })
+  // Less than the second after which the child writes its marker.
+  const result = await readStatus(child.command, { timeoutMs: 900 })
   assert.equal(errorOf(result)?.kind, 'timeout')
   await assertStopped(child)
 })
@@ -138,8 +140,11 @@ shellTest('stops the child of a command that takes too long', async () => {
 shellTest('stops the child of a command when the read is stopped', async () => {
   const child = withChild('wait')
   const stop = new AbortController()
-  setTimeout(() => stop.abort(), 400)
-  const result = await readStatus(child.command, { signal: stop.signal })
+  const reading = readStatus(child.command, { signal: stop.signal })
+  // A busy machine can need long to start the script, so the stop waits for the child.
+  for (let tries = 0; tries < 500 && !existsSync(child.started); tries += 1) await pause(10)
+  stop.abort()
+  const result = await reading
   assert.equal(errorOf(result)?.kind, 'failed')
   await assertStopped(child)
 })

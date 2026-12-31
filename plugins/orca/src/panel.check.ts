@@ -22,7 +22,7 @@ const data: Status = {
   ...example,
   pools: [
     {
-      pool: 'cafe',
+      pool: 'antigravity_3p',
       grade: 'RED',
       expiring: false,
       unmetered: false,
@@ -42,7 +42,10 @@ const data: Status = {
     { pool: 'grocer', grade: 'GREEN', expiring: false, unmetered: true, windows: [] }
   ],
   cells: [
-    cell('frontier', 'coding', { model: 'claude-opus-9-1' }),
+    {
+      ...cell('frontier', 'coding', { model: 'claude-opus-9-1' }),
+      alternatives: [{ ...example.cells[0].primary!, model: 'auto', agent: 'bistro-cli' }]
+    },
     // One group for these domains.
     ...['*', 'coding', 'reasoning', 'planning', 'writing'].map((domain) =>
       cell('standard', domain, {})

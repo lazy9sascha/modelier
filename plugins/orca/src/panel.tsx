@@ -27,7 +27,7 @@ import {
   type PanelContext,
   type Tone
 } from 'orca'
-import { isFree, modelNames } from './names.ts'
+import { fullName, modelNames, poolName, reasonText, type Model } from './names.ts'
 import type { Cell, Leader, Pool, ReadError, Route, State, Status, Window } from './protocol.ts'
 import { gradeText, problemText, tierText, windowText, words, type Words } from './words.ts'
 
@@ -90,15 +90,15 @@ function tiers(cells: Cell[]): [string, Cell[]][] {
   return [...found].filter(([, members]) => members.length > 0)
 }
 
-type Names = (id: string) => string
+type Names = (model: Model) => string
 
-function names(data: Status, leaders: Leader[]): Names {
+function names(t: Words, data: Status, leaders: Leader[]): Names {
   const routes = data.cells.flatMap((cell) => [
     ...(cell.primary ? [cell.primary] : []),
     ...cell.alternatives,
     ...cell.rejected
   ])
-  return modelNames([...routes, ...leaders].map((route) => route.model))
+  return modelNames([...routes, ...leaders], t.free)
 }
 
 const TONES: Record<string, Tone> = {
@@ -113,8 +113,6 @@ function Grade({ t, grade, text }: { t: Words; grade: string; text?: string }) {
   return <Badge tone={TONES[grade]}>{text ?? gradeText(t, grade)}</Badge>
 }
 
-const free = (t: Words, model: string) => isFree(model) && <Badge>{t.free}</Badge>
-
 /** A model, its effort and its grade. */
 function Chosen({
   t,
@@ -123,14 +121,13 @@ function Chosen({
 }: {
   t: Words
   name: Names
-  route: { model: string; effort: string | null; grade: string }
+  route: Model & { effort: string | null; grade: string }
 }) {
   return (
     <Stack gap="xs">
       <Row gap="sm" align="center" wrap>
-        <Text weight="semibold">{name(route.model)}</Text>
+        <Text weight="semibold">{name(route)}</Text>
         <Grade t={t} grade={route.grade} />
-        {free(t, route.model)}
       </Row>
       {route.effort && (
         <Text muted size="sm">
@@ -148,12 +145,7 @@ function LeaderCard({ t, name, leaders }: { t: Words; name: Names; leaders: Lead
       {first ? (
         <Stack gap="xs">
           <Chosen t={t} name={name} route={first} />
-          {next && (
-            <Text size="sm">
-              {`${t.nextLeader}${name(next.model)} `}
-              {free(t, next.model)}
-            </Text>
-          )}
+          {next && <Text size="sm">{`${t.nextLeader}${name(next)}`}</Text>}
         </Stack>
       ) : (
         <Text tone="warning" size="sm">
@@ -166,7 +158,7 @@ function LeaderCard({ t, name, leaders }: { t: Words; name: Names; leaders: Lead
 
 function describe(t: Words, route: Route): string {
   const effort = route.effort ? `${t.effort}${route.effort} · ` : ''
-  return `${route.route} · ${effort}${gradeText(t, route.grade)} · ${route.reason}`
+  return `${route.route} · ${effort}${gradeText(t, route.grade)} · ${reasonText(route.reason)}`
 }
 
 /** All that modelier said about one cell. */
@@ -180,9 +172,7 @@ function CellDetails({ t, cell }: { t: Words; cell: Cell }) {
       ))}
       {cell.primary ? (
         <List label={t.selected}>
-          <ListItem title={cell.primary.model} description={describe(t, cell.primary)}>
-            {free(t, cell.primary.model)}
-          </ListItem>
+          <ListItem title={fullName(cell.primary)} description={describe(t, cell.primary)} />
         </List>
       ) : (
         <Text tone="warning" size="sm">
@@ -199,9 +189,7 @@ function CellDetails({ t, cell }: { t: Words; cell: Cell }) {
       ) : (
         <List label={t.alternatives}>
           {cell.alternatives.map((route) => (
-            <ListItem title={route.model} description={describe(t, route)}>
-              {free(t, route.model)}
-            </ListItem>
+            <ListItem title={fullName(route)} description={describe(t, route)} />
           ))}
         </List>
       )}
@@ -215,9 +203,10 @@ function CellDetails({ t, cell }: { t: Words; cell: Cell }) {
       ) : (
         <List label={t.rejected}>
           {cell.rejected.map((route) => (
-            <ListItem title={route.model} description={`${route.route} · ${t.why(route.reason)}`}>
-              {free(t, route.model)}
-            </ListItem>
+            <ListItem
+              title={fullName(route)}
+              description={`${route.route} · ${t.why(route.reason, poolName)}`}
+            />
           ))}
         </List>
       )}
@@ -251,7 +240,7 @@ function TierDetails({
   const summary = ({ cells: [{ primary }] }: Group) => {
     if (!primary) return t.noRouteShort
     const effort = primary.effort ? ` · ${t.effort}${primary.effort}` : ''
-    return `${name(primary.model)}${effort}${isFree(primary.model) ? ` · ${t.free}` : ''}`
+    return `${name(primary)}${effort}`
   }
 
   return (
@@ -313,15 +302,11 @@ function TierCard({ t, name, tier, cells }: { t: Words; name: Names; tier: strin
           </Text>
         )}
         {main?.primary && (
-          <Text size="sm">
-            {`${t.ifBlocked}${next ? name(next.model) : t.noBackup} `}
-            {next && free(t, next.model)}
-          </Text>
+          <Text size="sm">{`${t.ifBlocked}${next ? name(next) : t.noBackup}`}</Text>
         )}
         {skipped && (
           <Text muted size="sm">
-            {`${t.notUsed}${name(skipped.model)}. ${t.why(skipped.reason)} `}
-            {free(t, skipped.model)}
+            {`${t.notUsed}${name(skipped)}. ${t.why(skipped.reason, poolName)}`}
           </Text>
         )}
         <Collapsible
@@ -357,8 +342,9 @@ function WindowUse({ t, pool, window }: { t: Words; pool: string; window: Window
 }
 
 function PoolCard({ t, pool }: { t: Words; pool: Pool }) {
+  const title = poolName(pool.pool)
   return (
-    <Card key={pool.pool} title={pool.pool}>
+    <Card key={pool.pool} title={title}>
       <Stack gap="sm">
         <Row gap="sm" align="center" wrap>
           <Grade
@@ -379,7 +365,7 @@ function PoolCard({ t, pool }: { t: Words; pool: Pool }) {
           </Text>
         )}
         {pool.windows.map((window) => (
-          <WindowUse t={t} pool={pool.pool} window={window} />
+          <WindowUse t={t} pool={title} window={window} />
         ))}
       </Stack>
     </Card>
@@ -420,7 +406,7 @@ export default function Panel() {
   // A worker that did not answer ends the wait, so that the button works again.
   const failed = read(lost)
   const loading = !failed && (current?.loading ?? true)
-  const name = data ? names(data, leaders ?? []) : (id: string) => id
+  const name = data ? names(t, data, leaders ?? []) : fullName
   const age = failed || current?.error ? t.oldData : t.read
 
   return (
@@ -462,7 +448,9 @@ export default function Panel() {
         <Callout tone="warning" title={t.usageProblems}>
           <Box direction="column" gap="xs">
             {data.problems.map((problem) => (
-              <Text size="sm">{`${problem.name}: ${problemText(t, problem.reason)}`}</Text>
+              <Text size="sm">
+                {`${poolName(problem.name)}: ${problemText(t, problem.reason)}`}
+              </Text>
             ))}
           </Box>
         </Callout>

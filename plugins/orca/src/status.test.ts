@@ -128,8 +128,20 @@ function changedLeaders(change: (value: Loose) => void): string {
 
 test('gives the next leader and then the alternatives, with the fields that show', () => {
   assert.deepEqual(parseLeaders(JSON.stringify(leaderOutput)), [
-    { route: 'bistro/chef', model: 'bistro-grand', effort: 'high', grade: 'GREEN' },
-    { route: 'cellar/sommelier', model: 'cellar-reserve', effort: 'high', grade: 'AMBER' }
+    {
+      route: 'bistro/chef',
+      agent: 'bistro-cli',
+      model: 'bistro-grand',
+      effort: 'high',
+      grade: 'GREEN'
+    },
+    {
+      route: 'cellar/sommelier',
+      agent: 'bistro-cli',
+      model: 'cellar-reserve',
+      effort: 'high',
+      grade: 'AMBER'
+    }
   ])
   const none = changedLeaders((v) => {
     v.next = null

@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import { leaderOutput, output } from './fixture.ts'
+import type { State } from './protocol.ts'
+import { LIMITS } from './status.ts'
 import * as main from './worker.ts'
 
 async function until(done: () => boolean): Promise<void> {
@@ -15,6 +17,20 @@ async function until(done: () => boolean): Promise<void> {
 const updates = (worker: TestWorker) =>
   worker.host.callsOf('statusBar.update') as { id: string; text: string; tone: string }[]
 
+/** A read posts one time for the status, and one more time when it adds the leaders. */
+const posted = (worker: TestWorker, count: number) => until(() => worker.posts.length === count)
+
+/** The process stops. */
+const gone = (pid: number) =>
+  until(() => {
+    try {
+      process.kill(pid, 0)
+      return false
+    } catch {
+      return true
+    }
+  })
+
 async function run(
   body: (folder: string) => string,
   check: (worker: TestWorker, folder: string) => Promise<void>
@@ -22,6 +38,7 @@ async function run(
   const folder = mkdtempSync(join(tmpdir(), 'modelier-fake-'))
   const file = join(folder, 'modelier')
   writeFileSync(join(folder, 'status.json'), JSON.stringify(output))
+  writeFileSync(join(folder, 'big.json'), JSON.stringify(output))
   writeFileSync(join(folder, 'leader.json'), JSON.stringify(leaderOutput))
   // `body` is the status command. The leader command fails without its file.
   const leader = `[ "$1" = leader ] && { cat "${folder}/leader.json" || exit 2; exit 0; }`
@@ -42,12 +59,15 @@ if (process.platform !== 'win32') {
     await run(
       (folder) => `cat "${folder}/status.json"`,
       async (worker) => {
+        await posted(worker, 2)
         await until(() => updates(worker).length === 1)
         const state = await worker.request('status.get')
         assert.equal(state.data?.cells[0].primary?.model, 'bistro-petit')
+        assert.equal(state.leaders?.length, 2)
         assert.equal(state.error, null)
         assert.equal(state.loading, false)
-        assert.deepEqual(worker.posts, [{ event: 'status.changed', payload: {} }])
+        const post = { event: 'status.changed', payload: {} }
+        assert.deepEqual(worker.posts, [post, post])
         assert.equal(updates(worker)[0].id, 'cell')
         assert.equal(updates(worker)[0].text, 'bistro-petit')
       }
@@ -74,8 +94,9 @@ if (process.platform !== 'win32') {
     await run(
       (folder) => `[ -f "${folder}/broken" ] && exit 2\ncat "${folder}/status.json"`,
       async (worker, folder) => {
-        await until(() => updates(worker).length === 1)
+        await posted(worker, 2)
         const first = await worker.request('status.get')
+        assert.equal(first.leaders?.length, 2)
         writeFileSync(join(folder, 'broken'), '')
         // The leader command still works. Its new answer must not go with the old data.
         const other = JSON.stringify(leaderOutput).replaceAll('bistro-grand', 'bistro-other')
@@ -113,7 +134,7 @@ if (process.platform !== 'win32') {
     await run(
       (folder) => `cat "${folder}/status.json"`,
       async (worker, folder) => {
-        await until(() => updates(worker).length === 1)
+        await posted(worker, 2)
         const first = await worker.request('status.get')
         assert.deepEqual(
           first.leaders?.map((leader) => leader.model),
@@ -122,6 +143,9 @@ if (process.platform !== 'win32') {
         rmSync(join(folder, 'leader.json'))
         await worker.request('status.read')
         await until(() => updates(worker).length === 2)
+        // A failed leader read adds no second post.
+        await new Promise((resolve) => setTimeout(resolve, 200))
+        assert.equal(worker.posts.length, 3)
         const state = await worker.request('status.get')
         assert.equal(state.leaders, null)
         assert.equal(state.error, null)
@@ -145,13 +169,88 @@ if (process.platform !== 'win32') {
           `cat "${folder}/$1.json"`
         ]
         writeFileSync(join(folder, 'modelier'), script.join('\n'))
+        const before = worker.posts.length
         await worker.request('status.read')
-        await until(() => updates(worker).length === 2)
+        await posted(worker, before + 2)
         const state = await worker.request('status.get')
         assert.equal(state.error, null)
         assert.equal(state.leaders?.length, 2)
       }
     )
+  })
+
+  /** A leader command that waits for the file `go`. It writes its process ID first. */
+  const slow = (folder: string): string =>
+    [
+      '#!/bin/sh',
+      'if [ "$1" = leader ]; then',
+      `  echo $$ >> "${folder}/leader.pids"`,
+      `  while [ ! -e "${folder}/go" ]; do sleep 0.01; done`,
+      `  cat "${folder}/leader.json"`,
+      'else',
+      `  cat "${folder}/status.json"`,
+      'fi'
+    ].join('\n')
+  const pids = (folder: string): number[] =>
+    existsSync(join(folder, 'leader.pids'))
+      ? readFileSync(join(folder, 'leader.pids'), 'utf8').trim().split('\n').map(Number)
+      : []
+
+  /** Runs `check` after a first read without leaders, and with a slow leader command after it. */
+  const withSlowLeader = (check: (worker: TestWorker, folder: string) => Promise<void>) =>
+    run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await posted(worker, 2)
+        writeFileSync(join(folder, 'modelier'), slow(folder))
+        await worker.request('status.read')
+        await posted(worker, 3)
+        await until(() => pids(folder).length === 1)
+        await check(worker, folder)
+      }
+    )
+
+  void test('publishes the status while the leader command runs, and adds the leaders', async () => {
+    await withSlowLeader(async (worker, folder) => {
+      await until(() => updates(worker).length === 2)
+      const early = await worker.request('status.get')
+      assert.equal(early.data?.cells[0].primary?.model, 'bistro-petit')
+      // Not the leaders of the read before.
+      assert.equal(early.leaders, null)
+      assert.equal(early.loading, false)
+      assert.equal(early.error, null)
+
+      writeFileSync(join(folder, 'go'), '')
+      await posted(worker, 4)
+      const late = await worker.request('status.get')
+      assert.equal(late.leaders?.length, 2)
+      // The time of the status, not of the leaders.
+      assert.equal(late.readAt, early.readAt)
+      assert.deepEqual(late.data, early.data)
+    })
+  })
+
+  void test('reads again while a leader command runs, and drops the old one', async () => {
+    await withSlowLeader(async (worker, folder) => {
+      const [old] = pids(folder)
+      await worker.request('status.read')
+      await posted(worker, 4)
+      await gone(old)
+      await until(() => pids(folder).length === 2)
+      assert.equal((await worker.request('status.get')).leaders, null)
+
+      writeFileSync(join(folder, 'go'), '')
+      await posted(worker, 5)
+      assert.equal((await worker.request('status.get')).leaders?.length, 2)
+    })
+  })
+
+  void test('stops a leader command that runs after the status, when Orca stops the worker', async () => {
+    await withSlowLeader(async (worker, folder) => {
+      const [pid] = pids(folder)
+      await worker.deactivate()
+      await gone(pid)
+    })
   })
 
   void test('stops the process group of a running read when Orca stops the worker', async () => {
@@ -162,15 +261,148 @@ if (process.platform !== 'win32') {
         await until(() => existsSync(file) && readFileSync(file, 'utf8').endsWith('\n'))
         const pid = Number(readFileSync(file, 'utf8'))
         await worker.deactivate()
-        await until(() => {
-          try {
-            process.kill(pid, 0)
-            return false
-          } catch {
-            return true
-          }
-        })
+        await gone(pid)
       }
     )
+  })
+
+  /** The bytes that Orca counts for an answer, written again here to check the worker. */
+  function counted(value: unknown): number {
+    if (typeof value === 'string') return Buffer.byteLength(value)
+    if (typeof value === 'number') return 8
+    if (typeof value !== 'object' || value === null) return 1
+    if (Array.isArray(value)) return value.reduce((sum, item) => sum + 4 + counted(item), 8)
+    return Object.entries(value).reduce(
+      (sum, [key, item]) => sum + 4 + counted(key) + counted(item),
+      0
+    )
+  }
+  /** Lists and objects. Orca refuses an answer with more than 10,000. */
+  const objects = (value: unknown): number =>
+    typeof value === 'object' && value !== null
+      ? Object.values(value).reduce<number>((sum, item) => sum + objects(item), 1)
+      : 0
+
+  const numbered = <T,>(count: number, make: (number: number) => T): T[] =>
+    Array.from({ length: count }, (_, index) => make(index))
+  /** The longest permitted text, with three bytes for most characters. */
+  const long = (number: number) => `${number}-`.padEnd(LIMITS.text, '작')
+
+  /** The most leaders, each with the longest texts. */
+  function mostLeaders() {
+    const leader = (i: number) => ({
+      ...leaderOutput.next,
+      route: long(i),
+      agent: long(i),
+      model: long(i),
+      effort: long(i)
+    })
+    return { ...leaderOutput, next: leader(0), alternatives: numbered(LIMITS.routes, leader) }
+  }
+
+  /** The most objects, with short texts. */
+  function mostObjects() {
+    const [cell] = output.cells
+    const [pool] = output.pools
+    return {
+      ...output,
+      pools: numbered(LIMITS.pools, () => ({ ...pool, windows: [pool.windows[0]] })),
+      cells: numbered(LIMITS.cells, () => ({
+        ...cell,
+        warnings: numbered(LIMITS.warnings, () => 'w'),
+        alternatives: numbered(LIMITS.routes, () => cell.primary),
+        rejected: numbered(LIMITS.routes, () => cell.rejected[0])
+      })),
+      usage_problems: numbered(LIMITS.problems, () => ({ pool: 'bistro', reason: 'too_old' }))
+    }
+  }
+
+  /**
+   * An output of exactly `bytes` bytes, almost all of it in texts that the panel gets too. So the
+   * answer to the panel is close to the output, or larger.
+   */
+  function outputOf(bytes: number): string {
+    const [cell] = output.cells
+    const texts = numbered(LIMITS.cells * LIMITS.warnings, () => '')
+    const windows = numbered(LIMITS.windows, (i) => ({
+      window: long(i),
+      used_pct: 1,
+      resets_at: null
+    }))
+    const make = () => ({
+      ...output,
+      pools: [{ ...output.pools[0], reason: '', windows }],
+      cells: numbered(LIMITS.cells, (i) => ({
+        ...cell,
+        tier: long(i),
+        domain: long(i),
+        primary: null,
+        rejected: [],
+        warnings: texts.slice(i * LIMITS.warnings, (i + 1) * LIMITS.warnings)
+      })),
+      usage_problems: numbered(LIMITS.problems, (i) => ({ pool: long(i), reason: long(i) }))
+    })
+    let room = bytes - Buffer.byteLength(JSON.stringify(make()))
+    for (let i = 0; i < texts.length && room > 0; i += 1) {
+      const wide = Math.min(LIMITS.text, Math.floor(room / 3))
+      texts[i] = '작'.repeat(wide) + (wide < LIMITS.text ? 'a'.repeat(Math.min(room - wide * 3, LIMITS.text - wide)) : '')
+      room -= Buffer.byteLength(texts[i])
+    }
+    assert.equal(room, 0)
+    return JSON.stringify(make())
+  }
+
+  /** The answer after a read of these two outputs. */
+  async function answer(
+    status: string,
+    leader: unknown,
+    check: (state: State, logs: readonly string[]) => void
+  ) {
+    await run(
+      (folder) => `cat "${folder}/big.json"`,
+      async (worker, folder) => {
+        await posted(worker, 2)
+        writeFileSync(join(folder, 'big.json'), status)
+        writeFileSync(join(folder, 'leader.json'), JSON.stringify(leader))
+        const before = worker.posts.length
+        await worker.request('status.read')
+        await until(() => updates(worker).length === 2)
+        // The leader command ended when the leaders are there or the worker says why not. A status
+        // that the worker refuses stops its leader command.
+        if ((await worker.request('status.get')).error === null) {
+          await until(() => worker.posts.length === before + 2 || worker.logs.length === 1)
+        }
+        const state = await worker.request('status.get')
+        assert.ok(counted(state) <= 1024 * 1024, `the answer has ${counted(state)} bytes`)
+        assert.ok(objects(state) <= 10_000, `the answer has ${objects(state)} objects`)
+        check(state, worker.logs)
+      }
+    )
+  }
+
+  void test('sends the leaders only if the answer with them stays in the limit', async () => {
+    const leaders = mostLeaders()
+    // Each of the two is small enough, and both together are too.
+    await answer(outputOf(600_000), leaders, (state) => {
+      assert.equal(state.leaders?.length, LIMITS.routes + 1)
+    })
+    // Both commands stay in the limit of the reader, but their sum is above the limit of Orca.
+    await answer(outputOf(1_000_000), leaders, (state, logs) => {
+      assert.match(logs.join(), /leaders do not show/)
+      assert.ok(state.data)
+      assert.equal(state.leaders, null)
+      assert.equal(state.error, null)
+    })
+    await answer(JSON.stringify(mostObjects()), leaders, (state) => {
+      assert.equal(state.data?.cells.length, LIMITS.cells)
+    })
+  })
+
+  void test('refuses a status that alone would make the answer too large', async () => {
+    // The reader takes this output, so no limit on the leaders can keep the answer small.
+    await answer(outputOf(1024 * 1024), leaderOutput, (state) => {
+      assert.equal(state.error?.cause, 'too_much')
+      assert.equal(state.data?.cells.length, 1)
+    })
   })
 }

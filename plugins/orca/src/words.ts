@@ -9,6 +9,8 @@ function pick<T extends Record<string, string>>(table: T, code: string): string 
 
 /** The pool in `vetoed_by_<pool>` or `limited_by_<pool>`. */
 const after = (reason: string, prefix: string) => reason.slice(prefix.length)
+/** The status bar shows a pool ID as it is. */
+const asIs = (pool: string): string => pool
 
 const en = {
   reading: 'Reading…',
@@ -60,7 +62,7 @@ const en = {
   alternatives: 'Alternatives',
   rejected: 'Rejected',
   none: 'None.',
-  free: 'Free',
+  free: 'free',
 
   grades: {
     GREEN: 'Plenty',
@@ -78,8 +80,8 @@ const en = {
   resets: ['resets ', ''] as [string, string],
   windows: { '5h': '5-hour', weekly: 'Weekly', monthly: 'Monthly' },
 
-  /** Why a route is rejected. */
-  why: (reason: string): string => {
+  /** Why a route is rejected. `pool` gives the name of a pool. */
+  why: (reason: string, pool: (id: string) => string = asIs): string => {
     if (reason === 'pool_RED') return 'The pool is RED.'
     if (reason === 'pool_UNKNOWN') return 'The pool is UNKNOWN.'
     if (reason === 'excluded_vendor') return 'The vendor is excluded.'
@@ -87,9 +89,11 @@ const en = {
       return 'The pool is RED, and paid extra use is not permitted.'
     }
     if (reason.startsWith('vetoed_by_')) {
-      return `Pool ${after(reason, 'vetoed_by_')} is RED and blocks it.`
+      return `Pool ${pool(after(reason, 'vetoed_by_'))} is RED and blocks it.`
     }
-    if (reason.startsWith('limited_by_')) return `Pool ${after(reason, 'limited_by_')} limits it.`
+    if (reason.startsWith('limited_by_')) {
+      return `Pool ${pool(after(reason, 'limited_by_'))} limits it.`
+    }
     return reason
   }
 }
@@ -174,18 +178,18 @@ const ko: Words = {
   resets: ['리셋 ', ''],
   windows: { '5h': '5시간', weekly: '주간', monthly: '월간' },
 
-  why: (reason) => {
-    if (reason === 'pool_RED') return '한도가 멈춤 상태입니다.'
+  why: (reason, pool = asIs) => {
+    if (reason === 'pool_RED') return '한도에 걸렸습니다.'
     if (reason === 'pool_UNKNOWN') return '한도 상태를 알 수 없습니다.'
     if (reason === 'excluded_vendor') return '제외한 공급사입니다.'
     if (reason === 'overflow_not_permitted') {
-      return '한도가 멈춤 상태이고, 유료 추가 사용은 허용되지 않습니다.'
+      return '한도에 걸렸고, 유료 추가 사용은 허용되지 않습니다.'
     }
     if (reason.startsWith('vetoed_by_')) {
-      return `${after(reason, 'vetoed_by_')} 한도가 멈춤 상태라서 막혔습니다.`
+      return `${pool(after(reason, 'vetoed_by_'))} 한도에 걸려서 막혔습니다.`
     }
     if (reason.startsWith('limited_by_')) {
-      return `${after(reason, 'limited_by_')} 한도의 제한을 받습니다.`
+      return `${pool(after(reason, 'limited_by_'))} 한도의 제한을 받습니다.`
     }
     return reason
   }

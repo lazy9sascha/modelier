@@ -173,14 +173,14 @@ test('has all routes, rejections and warnings of each cell in the closed details
       .map((each) => each.label),
     ['coding +2', 'review']
   )
-  assert.match(item(view, 'review').text, /basil-2-free · Effort high · Free/)
+  assert.match(item(view, 'review').text, /basil-2 \(free\) · Effort high/)
   assert.match(all(view), /Note for standard\/coding\./)
   assert.match(all(view), /route\/basil · Effort high · Plenty · 5h 8%, weekly 17%/)
 
   await view.press(item(view, 'review'))
   assert.match(all(view), /Note for standard\/review\./)
   // The details have the full ID.
-  assert.match(item(view, 'grocer/basil-2-free').text, /Free/)
+  item(view, 'grocer/basil-2-free')
   assert.match(item(view, 'cellar-reserve').text, /weekly 61%/)
   assert.match(item(view, 'cafe-grand').text, /cafe\/grand · The pool is RED\./)
   assert.equal(domains(view), null)
@@ -252,14 +252,82 @@ test('never shows the same name for two different models', async () => {
   assertClean(view)
 })
 
-test('shows the badge Free for a free model on each card', async () => {
+test('puts the word free in the name of a free model, without a badge', async () => {
   const cells = [
-    cellOf('standard', 'coding', 'basil:free', { alternatives: [route('thyme-free')] })
+    cellOf('standard', 'coding', 'deepseek-v9.1-spark-free', {
+      alternatives: [route('deepseek-v9.1-spark'), route('thyme:free')]
+    })
   ]
-  const view = await show({ data: { ...data, cells } })
-  const badges = view.findAll({ type: 'Badge', text: 'Free' })
-  assert.equal(badges.length, 2)
+  const free = [{ ...leaders[0], model: 'basil-free' }, { ...leaders[1], model: 'basil' }]
+  const view = await show({ data: { ...data, cells }, leaders: free })
+  const text = card(view, 'Normal').text
+  assert.match(text, /DeepSeek V9\.1 Spark \(free\)/)
+  assert.match(text, /If blocked: DeepSeek V9\.1 Spark$|If blocked: DeepSeek V9\.1 Spark Details/)
+  assert.match(card(view, 'Leader').text, /basil \(free\).*Next: basil$/)
+  assert.ok(!view.find({ type: 'Badge', text: /free/i }))
   assertClean(view)
+})
+
+test('shows the ID auto with its agent on the cards and in the details', async () => {
+  const cells = [
+    cellOf('standard', 'coding', 'auto', {
+      primary: route('auto', { agent: 'bistro-cli' }),
+      alternatives: [route('auto', { route: 'cafe/auto', agent: 'cafe-cli' })],
+      rejected: [{ route: 'a', agent: 'grocer-cli', model: 'auto', reason: 'pool_RED' }]
+    })
+  ]
+  const view = await show({
+    data: { ...data, cells },
+    leaders: [{ ...leaders[0], model: 'auto', agent: 'cellar-cli' }]
+  })
+  assert.match(card(view, 'Leader').text, /auto \(cellar-cli\)/)
+  const text = card(view, 'Normal').text
+  assert.match(text, /auto \(bistro-cli\)/)
+  assert.match(text, /If blocked: auto \(cafe-cli\)/)
+  assert.match(text, /Not used: auto \(grocer-cli\)\./)
+  await view.toggle(details(view))
+  for (const agent of ['bistro-cli', 'cafe-cli', 'grocer-cli']) item(view, `auto (${agent})`)
+  assertClean(view)
+})
+
+test('shows readable names of the services in all their places', async () => {
+  const cells = [
+    cellOf('standard', 'coding', 'basil', {
+      primary: route('basil', { reason: 'weekly 3%; antigravity_3p: weekly 9%' }),
+      rejected: [{ route: 'a', agent: 'a', model: 'sage', reason: 'vetoed_by_opencode_go' }]
+    })
+  ]
+  const pools = [pool('antigravity_gemini', 'GREEN'), pool('cellar', 'GREEN')]
+  const problems = [
+    { name: 'minimax', reason: 'too_old' },
+    { name: 'command 1', reason: 'command_failed' }
+  ]
+  const view = await show({ data: { pools, cells, problems } })
+  assert.match(all(view), /MiniMax: The quota reading is too old\./)
+  assert.match(all(view), /command 1: /)
+  assert.match(card(view, 'Normal').text, /Pool OpenCode Go is RED and blocks it\./)
+  await view.toggle(details(view))
+  assert.match(all(view), /weekly 3%; Antigravity · Claude\/GPT: weekly 9%/)
+  assert.match(item(view, 'sage').text, /Pool OpenCode Go is RED/)
+  await usage(view)
+  assert.deepEqual(titles(view), ['Antigravity · Gemini', 'cellar'])
+  assert.deepEqual(bars(view)[0], ['Antigravity · Gemini Weekly', 83])
+  assertClean(view)
+})
+
+test('says in Korean that a RED pool stopped a route', async () => {
+  const said: [string, RegExp][] = [
+    ['pool_RED', /제외: sage\. 한도에 걸렸습니다\./],
+    ['overflow_not_permitted', /한도에 걸렸고, 유료 추가 사용은 허용되지 않습니다\./],
+    ['vetoed_by_claude', /Claude 한도에 걸려서 막혔습니다\./]
+  ]
+  for (const [reason, pattern] of said) {
+    const rejected = [{ route: 'a', agent: 'a', model: 'sage', reason }]
+    const view = await show(withCells([cellOf('fast', 'coding', 'basil', { rejected })]), 'ko')
+    assert.match(card(view, '빠른 일').text, pattern)
+    assertClean(view)
+    await view.unmount()
+  }
 })
 
 test('hides the leader section without leaders, and says when none is available', async () => {
@@ -354,7 +422,7 @@ test('speaks Korean for ko and ko-*, and English for all other languages', async
     const view = await show({ data: { ...data, cells } }, locale)
     assert.deepEqual(titles(view), ['리더', '어려운 일', '보통 일', '빠른 일', '아주 간단한 일'])
     assert.ok(view.find({ role: 'button', text: '다시 읽기' }))
-    assert.match(card(view, '보통 일').text, /막히면 thyme-free 무료/)
+    assert.match(card(view, '보통 일').text, /막히면 thyme \(무료\)/)
     assert.match(card(view, '보통 일').text, /제외: sage\. cafe 한도의 제한을 받습니다\./)
     assert.match(card(view, '보통 일').text, /여유/)
     await usage(view)
@@ -534,6 +602,7 @@ function atLimits() {
 
 const longLeaders = numbered(LIMITS.routes + 1, (i) => ({
   route: longest(i),
+  agent: longest(i),
   model: longest(i),
   effort: longest(i),
   grade: 'UNKNOWN'

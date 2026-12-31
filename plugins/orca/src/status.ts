@@ -144,13 +144,13 @@ function problem(value: unknown): Problem {
 
 function leader(value: unknown): Leader {
   const item = object(value)
-  text(item.agent)
   text(item.vendor)
   text(item.pool)
   flag(item.emergency)
   text(item.reason)
   return {
     route: text(item.route),
+    agent: text(item.agent),
     model: text(item.model),
     effort: orNull(item.effort, text),
     grade: grade(item.grade)
