@@ -20,7 +20,8 @@ test('gives a readable name to an ID that a rule knows in full', () => {
       'gemini-9-nova',
       'grok-9.7',
       'deepseek-v9.1-spark',
-      'grocer/glm-9.3-spark'
+      'grocer/glm-9.3-spark',
+      'glm-9.3'
     ),
     [
       'Claude Opus 9.1',
@@ -31,7 +32,8 @@ test('gives a readable name to an ID that a rule knows in full', () => {
       'Gemini 9 Nova',
       'Grok 9.7',
       'DeepSeek V9.1 Spark',
-      'GLM 9.3 Spark'
+      'GLM 9.3 Spark',
+      'GLM 9.3'
     ]
   )
 })
@@ -46,7 +48,7 @@ test('shows an ID that no rule knows without its provider prefix', () => {
     'gemini-9-nova-lite',
     'grok-9-spark',
     'deepseek-v9',
-    'glm-9.3',
+    'glm-9.3-spark-mini',
     'automat'
   ]
   assert.deepEqual(names(...ids), ids)

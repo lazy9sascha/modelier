@@ -18,7 +18,7 @@ const RULES: [RegExp, (...parts: (string | undefined)[]) => string][] = [
   [form('gemini-#-([a-z]+)'), (v, name) => `Gemini ${v} ${title(name!)}`],
   [form('grok-#'), (v) => `Grok ${v}`],
   [form('deepseek-v#-([a-z]+)'), (v, name) => `DeepSeek V${v} ${title(name!)}`],
-  [form('glm-#-([a-z]+)'), (v, name) => `GLM ${v} ${title(name!)}`]
+  [form('glm-#(?:-([a-z]+))?'), (v, name) => `GLM ${v}${name ? ` ${title(name)}` : ''}`]
 ]
 
 function readable(bare: string): string {
