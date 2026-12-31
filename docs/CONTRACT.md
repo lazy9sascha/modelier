@@ -480,17 +480,17 @@ modelier failover --tier T --domain D --failed ROUTE [--limit-reached] [--author
 
 ### Failover procedure for a leader in Orca
 
-1. Make sure that the worker stopped. Examine its files, so that you know which work is complete.
+1. Make sure that the worker stopped. `orca orchestration worker-list --run <run> --include-remote` shows this and the next action. Examine its files, so that you know which work is complete.
 2. Never retry work that the user cancelled.
 3. Run `modelier failover`. With `not_quota` or `unknown`, do not start the task again for quota reasons. Find the cause first.
 4. With `replace` and a `primary` route, start the same task again. Add the agent, model and effort of this route:
 
    ```sh
-   orca orchestration worker-start --task <task> --retry-of <dispatch> \
+   orca orchestration worker-start --environment local --task <task> --retry-of <dispatch> \
      --agent <agent> --model <model> --effort <effort>
    ```
 
-   This keeps the workspace. Do not add `--effort` if the effort of the route is `null`.
+   `<dispatch>` is the newest failed attempt. This command keeps the workspace on this computer. If the worker ran on a paired server, use `--on <server>` in place of `--environment local`. Do not add `--effort` if the effort of the route is `null`.
 5. If `primary` is `null`, do not start a worker. Tell the user, with `resets_at` if it is not `null`.
 
 ## Scan
