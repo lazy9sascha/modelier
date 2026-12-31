@@ -10,6 +10,7 @@ import {
   List,
   ListItem,
   plugin,
+  RadioGroup,
   read,
   RelativeTime,
   Row,
@@ -26,6 +27,7 @@ import { problemText, why } from './words.ts'
 const state = atom<State | null>(null)
 /** The message of a request to the worker that failed. */
 const lost = atom(false)
+/** The key of a cell, not of a row: a new read can move the cell to a different row. */
 const selected = atom<string | null>(null)
 
 async function ask(name: 'status.get' | 'status.read'): Promise<void> {
@@ -43,6 +45,26 @@ export function setup(ctx: PanelContext): void {
 }
 
 const cellKey = (cell: Cell): string => `${cell.tier}/${cell.domain}`
+const domainName = (cell: Cell): string => (cell.domain === '*' ? 'other' : cell.domain)
+
+/** The cells of one row: one tier, one primary route and one effort. `cells` is never empty. */
+type Group = { key: string; cells: Cell[] }
+
+function group(cells: Cell[]): Group[] {
+  const members = new Map<string, Cell[]>()
+  for (const cell of cells) {
+    // Without quota data in the key, a selected row stays selected when only the quota changes.
+    const key = JSON.stringify([cell.tier, cell.primary?.route, cell.primary?.effort])
+    const found = members.get(key)
+    if (found) found.push(cell)
+    else members.set(key, [cell])
+  }
+  return [...members].map(([key, found]) => ({
+    key,
+    // `other` goes last. The sort keeps the order of the other domains.
+    cells: found.sort((a, b) => Number(a.domain === '*') - Number(b.domain === '*'))
+  }))
+}
 
 function poolRows(data: Status): TableRow[] {
   return data.pools.flatMap((pool) => {
@@ -67,17 +89,26 @@ function poolRows(data: Status): TableRow[] {
   })
 }
 
-function cellRows(data: Status): TableRow[] {
-  return data.cells.map((cell) => ({
-    key: cellKey(cell),
-    cells: {
-      task: cellKey(cell),
-      // The provider prefix would hide the name in a narrow side bar. The details show it.
-      model: cell.primary?.model.split('/').pop() || 'no route',
-      effort: cell.primary?.effort ?? '—',
-      reason: cell.primary?.reason ?? 'Select to see why'
+/** A narrow column cuts the end of a name, so `free` goes first. */
+function shortName(model: string): string {
+  // The provider prefix would hide the name in a narrow side bar. The details show it.
+  return model.slice(model.lastIndexOf('/') + 1).replace(/^(.+)[-:]free$/, 'free · $1')
+}
+
+function taskRows(groups: Group[]): TableRow[] {
+  return groups.map(({ key, cells }) => {
+    const [first] = cells
+    const names = cells.map(domainName)
+    return {
+      key,
+      cells: {
+        tier: first.tier,
+        domains: names.length > 2 ? `${names[0]} +${names.length - 1}` : names.join(', '),
+        model: first.primary ? shortName(first.primary.model) : 'no route',
+        effort: first.primary?.effort ?? '—'
+      }
     }
-  }))
+  })
 }
 
 function describe(route: Route): string {
@@ -85,10 +116,22 @@ function describe(route: Route): string {
   return `${route.route} · ${effort}${route.grade} · ${route.reason}`
 }
 
-function Details({ cell }: { cell: Cell }) {
+/** `cell` is the cell of `cells` whose routes show. */
+function Details({ cell, cells }: { cell: Cell; cells: Cell[] }) {
   return (
     <Stack gap="sm">
-      <Heading level={3}>{cellKey(cell)}</Heading>
+      <Heading level={3}>
+        {cell.tier}/{domainName(cell)}
+      </Heading>
+      {cells.length > 1 && (
+        <RadioGroup
+          label="Domain"
+          orientation="horizontal"
+          value={cellKey(cell)}
+          options={cells.map((each) => ({ value: cellKey(each), label: domainName(each) }))}
+          onChange={(value) => set(selected, value)}
+        />
+      )}
       {cell.warnings.map((warning) => (
         <Text tone="warning" size="sm">
           {warning}
@@ -167,7 +210,9 @@ export default function Panel() {
   // A worker that did not answer ends the wait, so that the button works again.
   const failed = read(lost)
   const loading = !failed && (current?.loading ?? true)
+  const groups = group(data?.cells ?? [])
   const chosen = data?.cells.find((cell) => cellKey(cell) === read(selected))
+  const row = chosen && groups.find((each) => each.cells.includes(chosen))
 
   return (
     <Stack gap="md">
@@ -236,20 +281,23 @@ export default function Panel() {
             <Table
               label="Tasks"
               columns={[
-                { key: 'task', label: 'Task', minWidth: 'sm' },
+                { key: 'tier', label: 'Tier', width: 'xs' },
+                { key: 'domains', label: 'Domains', minWidth: 'sm' },
                 { key: 'model', label: 'Model', minWidth: 'md' },
-                { key: 'effort', label: 'Effort', hideBelow: 'sm' },
-                { key: 'reason', label: 'Reason', hideBelow: 'md' }
+                { key: 'effort', label: 'Effort', width: 'xs', hideBelow: 'sm' }
               ]}
-              rows={cellRows(data)}
+              rows={taskRows(groups)}
               selectionMode="single"
-              selected={chosen ? [cellKey(chosen)] : []}
-              onSelectionChange={({ keys }) => set(selected, keys[0] ?? null)}
+              selected={row ? [row.key] : []}
+              onSelectionChange={({ keys }) => {
+                const next = groups.find((each) => each.key === keys[0])
+                set(selected, next ? cellKey(next.cells[0]) : null)
+              }}
               emptyText="No tasks."
             />
           </Stack>
-          {chosen ? (
-            <Details cell={chosen} />
+          {row ? (
+            <Details cell={chosen} cells={row.cells} />
           ) : (
             <Text muted size="sm">
               Select a task to see its other routes.

@@ -2,12 +2,17 @@
 // The command does not exist, so the worker that check mounts never runs a real modelier.
 import { defineCheck } from 'orca/testing'
 import { output } from './fixture.ts'
-import type { State, Status } from './protocol.ts'
+import type { Cell, Route, State, Status } from './protocol.ts'
 import { parseStatus } from './status.ts'
 
 const example = parseStatus(JSON.stringify(output))
 const READ_AT = Date.now()
 const inHours = (hours: number) => READ_AT + hours * 3_600_000
+
+function cell(domain: string, route: Partial<Route>): Cell {
+  const [first] = example.cells
+  return { ...first, domain, primary: { ...first.primary!, ...route } }
+}
 
 // More rows than the contract example, to see the tables in a narrow side bar.
 const data: Status = {
@@ -32,7 +37,14 @@ const data: Status = {
     },
     { pool: 'grocer', grade: 'GREEN', expiring: false, unmetered: true, windows: [] }
   ],
-  cells: [...example.cells, { ...example.cells[0], domain: 'review', primary: null }]
+  cells: [
+    // One row for these five domains.
+    ...['*', 'coding', 'reasoning', 'planning', 'writing'].map((domain) => cell(domain, {})),
+    // A free model and a paid model with the same long name.
+    cell('korean', { route: 'grocer/free', model: 'grocer/greengrocer-v4.1-flash-free' }),
+    cell('visual', { route: 'grocer/paid', model: 'grocer-go/greengrocer-v4.1-flash' }),
+    { ...example.cells[0], domain: 'review', primary: null }
+  ]
 }
 
 function scenario(state: Partial<State>) {
