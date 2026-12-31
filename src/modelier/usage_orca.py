@@ -87,7 +87,8 @@ def _bad_bucket_pools(entries):
 
 def parse_usage(data) -> dict:
     """Convert the decoded output of `orca account list --json`."""
-    return _parse_usage(data, None)
+    usage = _parse_usage(data, None)
+    return {key: usage[key] for key in ("readings", "withheld", "problems")}
 
 
 def _parse_usage(data, requested):
@@ -109,16 +110,21 @@ def _parse_usage(data, requested):
             entries.append((pool, entry))
 
     readings = []
-    blocked = _bad_bucket_pools(entries)
+    defective = _bad_bucket_pools(entries)
+    blocked = set(defective)
     problems = {(pool, "bad_value") for pool in blocked}
+    faults = set()  # Problems of a value that no reading shows.
+    families = {}  # The pool of each provider and the pools of its buckets.
     known = set()
     for pool, entry in entries:
         known.add(pool)
+        family = families.setdefault(pool, {pool})
         buckets = entry.get("buckets")
         targets = []
         if isinstance(buckets, list):
             targets = [(_bucket_target(pool, bucket), bucket) for bucket in buckets]
-            known.update(target[0] for target, _ in targets if target)
+            family.update(target[0] for target, _ in targets if target)
+            known.update(family)
 
         status = entry.get("status")
         if status != "ok":
@@ -130,11 +136,11 @@ def _parse_usage(data, requested):
             windows = [(*target, bucket) for target, bucket in targets if target]
         else:
             if buckets is not None and not isinstance(buckets, list):
-                problems.add((pool, "bad_value"))
+                faults.add((pool, "bad_value"))
             windows = [(pool, name, entry[name]) for name in _WINDOWS
                        if entry.get(name) is not None]
             if not windows:
-                problems.add((pool, "missing"))
+                faults.add((pool, "missing"))
 
         updated = _positive(entry.get("updatedAt"))
         observed = updated and updated / 1000 or None
@@ -152,7 +158,9 @@ def _parse_usage(data, requested):
     return {
         "readings": readings,
         "withheld": sorted(missing),
-        "problems": [{"pool": pool, "reason": reason} for pool, reason in sorted(problems)],
+        "problems": [{"pool": pool, "reason": reason}
+                     for pool, reason in sorted(problems | faults)],
+        "defective": defective, "faults": faults, "families": families,
     }
 
 
@@ -172,57 +180,59 @@ def _fetch(run, pools):
         return None
 
 
-def _select(usage, pools, required, max_age, now):
-    """Keep the requested pools and add the problems that need them, their windows or the clock."""
-    readings = [r for r in usage["readings"] if r["pool"] in pools]
-    reasons = {pool: [] for pool in pools}
-    unavailable = []
-    for problem in usage["problems"]:
-        if problem["reason"] == "unavailable":
-            unavailable.append(problem["pool"] + "_")
-        if problem["pool"] in reasons:
-            reasons[problem["pool"]].append(problem["reason"])
+def _window_problems(rows, max_age, now):
+    """Return the problems of the windows that have no good reading."""
+    windows = {}
+    for row in rows:
+        observed = row["observed_ts"]
+        future = observed is not None and observed > now
+        old = (max_age is not None and observed is not None
+               and round(now - observed, 3) > max_age)
+        bad = row["used_pct"] is None or future
+        windows.setdefault(row["window"], []).append((bad, old))
+    found = set()
+    for states in windows.values():
+        if (False, False) not in states:  # One good reading is enough for its window.
+            found.update("bad_value" for bad, _ in states if bad)
+            found.update("too_old" for _, old in states if old)
+    return found
 
-    for reading in readings:
-        found = reasons[reading["pool"]]
-        observed = reading["observed_ts"]
-        if observed is None:
-            continue
-        if observed > now and "bad_value" not in found:
-            found.append("bad_value")
-        if max_age is not None and round(now - observed, 3) > max_age and "too_old" not in found:
-            found.append("too_old")
 
-    present = {r["pool"] for r in readings}
-    windows = {(r["pool"], r["window"]) for r in readings}
-    for pool, found in reasons.items():
-        if pool not in present:
+def _combine(outputs, pools, required, max_age, now):
+    """Put the readings of all outputs together and find the problems that stay."""
+    last = outputs[-1]
+    # A bucket without a known pool in the last output can hide use in an earlier reading.
+    blocked = set(last["defective"])
+    for output in outputs:
+        for provider in last["defective"]:
+            blocked |= output["families"].get(provider, set())
+
+    readings = []
+    for output in outputs:
+        readings += [r for r in output["readings"]
+                     if r["pool"] in pools and r["pool"] not in blocked and r not in readings]
+
+    unavailable = tuple(p["pool"] + "_" for p in last["problems"] if p["reason"] == "unavailable")
+    problems = []
+    for pool in pools:
+        rows = [r for r in readings if r["pool"] == pool]
+        if rows:
+            found = _window_problems(rows, max_age, now)
+            sources = [o for o in outputs if any(r["pool"] == pool for r in o["readings"])]
+            found.update(reason for reason in ("bad_value", "missing")
+                         if all((pool, reason) in o["faults"] for o in sources))
+            known = {r["window"] for r in rows if r["used_pct"] is not None}
+            if any(name not in known for name in required.get(pool, ())):
+                found.add("missing")
+        else:
+            found = {p["reason"] for p in last["problems"] if p["pool"] == pool}
+            if pool in blocked:
+                found.add("bad_value")
             if not found:
-                found.append("unavailable" if pool.startswith(tuple(unavailable)) else "missing")
-        elif "missing" not in found and any((pool, name) not in windows
-                                            for name in required.get(pool, ())):
-            found.append("missing")
-    return {
-        "readings": readings,
-        "problems": [{"pool": pool, "reason": reason}
-                     for pool, found in reasons.items() for reason in found],
-    }
-
-
-def _known(result):
-    """Return the pools that have a reading with a used percentage."""
-    return {r["pool"] for r in result["readings"] if r["used_pct"] is not None}
-
-
-def _merge(first, second):
-    """Take each pool from the second result, unless that makes the pool worse."""
-    before, after = ({item["pool"] for item in result["problems"]} for result in (first, second))
-    kept = (after - before) | (after & before & (_known(first) - _known(second)))
-    merged = {key: [item for item in second[key] if item["pool"] not in kept]
-                   + [item for item in first[key] if item["pool"] in kept]
-              for key in ("readings", "problems")}
-    merged["problems"].sort(key=lambda item: item["pool"])  # The reasons of a pool keep their order.
-    return merged
+                found = {"unavailable" if pool.startswith(unavailable) else "missing"}
+        order = ("bad_value", "too_old", "missing", "unavailable")
+        problems += [{"pool": pool, "reason": reason} for reason in order if reason in found]
+    return {"readings": readings, "problems": problems}
 
 
 def read_usage(pools, *, max_age=1800, required_windows=None, run=None, clock=time.time,
@@ -254,9 +264,7 @@ def read_usage(pools, *, max_age=1800, required_windows=None, run=None, clock=ti
             outputs.append(latest)
             seen.update(latest["withheld"])
         if outputs:
-            now = clock()
-            selected = [_select(usage, names, required, max_age, now) for usage in outputs]
-            result = selected[0] if len(selected) == 1 else _merge(*selected)
+            result = _combine(outputs, names, required, max_age, clock())
             seen.update(r["pool"] for r in result["readings"])
             if all(p["reason"] == "unavailable" for p in result["problems"]):
                 break

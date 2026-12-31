@@ -614,21 +614,22 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(self.read(["bistro"], first, restored)["withheld"], [])
         self.assertEqual(self.read(["bistro"], first, OSError())["withheld"], ["bistro"])
 
-    def test_second_output_replaces_the_first(self):
+    def test_second_output_adds_its_readings(self):
         bad, good = output(provider(weekly=window(None))), output(provider(weekly=window(30)))
         result = self.read(["bistro"], bad, good)
-        self.assertEqual((result["readings"][0]["used_pct"], result["problems"]), (30, []))
+        self.assertEqual(([r["used_pct"] for r in result["readings"]], result["problems"]),
+                         ([None, 30], []))
         self.assert_runs(2)
-        self.assertEqual(self.read(["bistro"], bad, output()),
-                         {"withheld": ["bistro"], "readings": [],
-                          "problems": [problem("bistro", "missing")]})
+        result = self.read(["bistro"], bad, output())
+        self.assertEqual(([r["used_pct"] for r in result["readings"]], result["problems"]),
+                         ([None], [problem("bistro", "bad_value")]))
 
     def test_absent_required_window_then_present(self):
         first = output(provider(weekly=window(20)))
         second = output(provider(session=window(30, 300), weekly=window(21)))
         result = self.read(["bistro"], first, second, required_windows={"bistro": ["5h", "weekly"]})
         self.assertEqual([(r["window"], r["used_pct"]) for r in result["readings"]],
-                         [("5h", 30), ("weekly", 21)])
+                         [("weekly", 20), ("5h", 30), ("weekly", 21)])
         self.assertEqual(result["problems"], [])
         self.assert_runs(2)
 
@@ -646,7 +647,8 @@ class ReadTests(unittest.TestCase):
     def test_required_window_without_a_percentage(self):
         data = output(provider(session=window(None, 300), weekly=window(20)))
         result = self.read(["bistro"], data, data, required_windows={"bistro": ("5h",)})
-        self.assertEqual(result["problems"], [problem("bistro", "bad_value")])
+        self.assertEqual(result["problems"], [problem("bistro", "bad_value"),
+                                              problem("bistro", "missing")])
         self.assert_runs(2)
 
     def test_required_windows_present_need_no_delay(self):
@@ -676,55 +678,101 @@ class ReadTests(unittest.TestCase):
                     self.read(["bistro"], output(), required_windows=required)
                 self.assertEqual(self.calls, [])
 
-    def test_worse_second_output_keeps_the_data_of_the_first(self):
-        first = output(provider(weekly=window(20)), provider("cellar", weekly=window(95)))
-        for cellar in (provider("cellar", status="fetching"), provider("cellar", status="error"),
-                       provider("cellar", weekly=window(None)), None):
-            entries = [provider(session=window(30, 300), weekly=window(21)), cellar]
-            second = output(*filter(None, entries))
-            with self.subTest(cellar=cellar):
-                result = self.read(["bistro", "cellar"], first, second,
-                                   required_windows={"bistro": ["5h"]})
-                self.assertEqual([(r["pool"], r["used_pct"]) for r in result["readings"]],
-                                 [("bistro", 30), ("bistro", 21), ("cellar", 95)])
-                self.assertEqual((result["problems"], result["withheld"]), ([], []))
-                self.assert_runs(2)
-
-    def test_second_output_cannot_add_a_problem_to_a_pool(self):
-        both = provider("cellar", session=window(10, 300), weekly=window(20))
-        first = output(provider(weekly=window(20)), both)
-        cases = {
-            "partial": provider("cellar", weekly=window(90)),
-            "bad_value": provider("cellar", session=window(None, 300), weekly=window(90)),
-            "too_old": provider("cellar", session=window(90, 300), weekly=window(90),
-                                updatedAt=MS),
-        }
-        for name, cellar in cases.items():
-            second = output(provider(session=window(30, 300), weekly=window(21)), cellar)
-            with self.subTest(name=name):
-                result = self.read(["bistro", "cellar"], first, second,
-                                   required_windows={"bistro": ["5h"], "cellar": ["5h"]})
-                self.assertEqual([(r["pool"], r["used_pct"]) for r in result["readings"]],
-                                 [("bistro", 30), ("bistro", 21), ("cellar", 10), ("cellar", 20)])
-                self.assertEqual(result["problems"], [])
-                self.assert_runs(2)
-
-    def test_problem_in_two_outputs_keeps_the_only_percentages(self):
-        data = output(provider(weekly=window(95)))
-        for second in (output(provider(status="fetching")), output(provider(weekly=window(None)))):
-            with self.subTest(second=second):
-                result = self.read(["bistro"], data, second, required_windows={"bistro": ["5h"]})
-                self.assertEqual([r["used_pct"] for r in result["readings"]], [95])
-                self.assertEqual(result["problems"], [problem("bistro", "missing")])
-                self.assert_runs(2)
-
-    def test_windows_of_one_pool_come_from_one_output(self):
-        first = output(provider(weekly=window(20)))
-        second = output(provider(session=window(30, 300)))
-        result = self.read(["bistro"], first, second, required_windows={"bistro": ["5h", "weekly"]})
-        self.assertEqual([r["window"] for r in result["readings"]], ["5h"])
-        self.assertEqual(result["problems"], [problem("bistro", "missing")])
+    def select(self, first, second, pool="leaf", required=("5h", "weekly"), veto=False):
+        """Read two outputs and select a route. The pool can be the veto of the route."""
+        pools = {pool: {"required_windows": list(required)}, "other": {}}
+        if veto:
+            pools["trees"] = {"unmetered": True, "vetoed_by": pool}
+        policy = parse_policy({
+            "schema": 1, "settings": {"pools": pools},
+            "routes": {"pear": {"agent": "orchard", "model": "pear", "vendor": "farm",
+                                "pool": "trees" if veto else pool}},
+            "cells": {"fast": {"*": [{"route": "pear", "rank": 1}]}},
+        })
+        # The pool "other" is absent, so there is always a second run.
+        usage = self.read([pool, "other"], first, second, required_windows={pool: list(required)})
         self.assert_runs(2)
+        result = select_route(policy, "fast", "coding", usage["readings"], NOW,
+                              withheld=usage["withheld"], max_age=1800)
+        verdict = "available" if result["primary"] else result["rejected"][0]["reason"]
+        return verdict, [p["reason"] for p in usage["problems"] if p["pool"] == pool], usage
+
+    def leaf(self, five=None, weekly=None, age=10, **fields):
+        session = None if five is None else window(five, 300, (NOW + 3600) * MS)
+        week = None if weekly is None else window(weekly)
+        return output(provider("leaf", session=session, weekly=week,
+                               updatedAt=(NOW - age) * MS, **fields))
+
+    def test_retry_keeps_a_red_veto(self):
+        verdict, problems, _ = self.select(self.leaf(five=96), self.leaf(weekly=12), veto=True)
+        self.assertEqual((verdict, problems), ("vetoed_by_leaf", []))
+
+    def test_retry_keeps_a_red_pool_when_only_weekly_is_required(self):
+        verdict, problems, _ = self.select(self.leaf(five=96), self.leaf(weekly=10),
+                                           required=("weekly",))
+        self.assertEqual((verdict, problems), ("pool_RED", []))
+
+    def test_partial_second_output_above_the_limit(self):
+        verdict, _, _ = self.select(self.leaf(five=10, weekly=20), self.leaf(five=96))
+        self.assertEqual(verdict, "pool_RED")
+
+    def test_each_output_has_one_required_window(self):
+        verdict, problems, _ = self.select(self.leaf(five=10), self.leaf(weekly=20))
+        self.assertEqual((verdict, problems), ("available", []))
+
+    def test_window_goes_down_after_a_reset(self):
+        first = output(provider("leaf", session=window(96, 300, (NOW - 3) * MS),
+                                updatedAt=(NOW - 10) * MS))
+        verdict, problems, _ = self.select(first, self.leaf(five=12, weekly=20, age=1))
+        self.assertEqual((verdict, problems), ("available", []))
+
+    def test_unavailable_second_output_after_a_complete_one(self):
+        verdict, problems, usage = self.select(self.leaf(five=10, weekly=20),
+                                               output(provider("leaf", status="error")))
+        self.assertEqual((verdict, problems, usage["withheld"]), ("available", [], []))
+
+    def test_second_reading_older_than_the_maximum_age(self):
+        verdict, problems, _ = self.select(self.leaf(five=10), self.leaf(five=12, weekly=20,
+                                                                        age=1850))
+        self.assertEqual((verdict, problems), ("pool_UNKNOWN", ["too_old"]))
+        verdict, problems, _ = self.select(self.leaf(five=10, weekly=20),
+                                           self.leaf(five=12, weekly=22, age=1850))
+        self.assertEqual((verdict, problems), ("available", []))
+
+    def test_lower_older_reading_does_not_remove_a_limit(self):
+        first = self.leaf(five=96, weekly=20)
+        for age, veto, expected in [(1850, True, "vetoed_by_leaf"), (600, False, "pool_RED")]:
+            with self.subTest(age=age):
+                second = self.leaf(five=12, weekly=20, age=age)
+                self.assertEqual(self.select(first, second, veto=veto)[0], expected)
+
+    def test_lower_newer_reading_in_the_conflict_window(self):
+        verdict, _, _ = self.select(self.leaf(five=96, weekly=20),
+                                    self.leaf(five=12, weekly=20, age=7))
+        self.assertEqual(verdict, "pool_RED")
+
+    def test_equal_readings_occur_one_time(self):
+        data = self.leaf(weekly=20)
+        _, problems, usage = self.select(data, data)
+        self.assertEqual((len(usage["readings"]), problems), (1, ["missing"]))
+
+    def test_unknown_bucket_in_the_second_output_blocks_the_provider(self):
+        first = output(provider("leaf", buckets=[window(10, id="tea-weekly"),
+                                                 window(20, id="ale-weekly")]))
+        second = output(provider("leaf", buckets=[window(30, id="ale-weekly"), window(100)]))
+        usage = self.read(["leaf_ale", "leaf_tea"], first, second,
+                          required_windows={"leaf_tea": ["5h"]})
+        self.assertEqual(usage["readings"], [])
+        self.assertEqual(usage["problems"], [problem("leaf_ale", "bad_value"),
+                                             problem("leaf_tea", "bad_value")])
+        self.assertEqual(usage["withheld"], ["leaf_ale", "leaf_tea"])
+
+    def test_second_output_without_the_unknown_bucket(self):
+        first = output(provider("leaf", buckets=[window(10, id="ale-weekly"), window(100)]))
+        second = output(provider("leaf", buckets=[window(30, id="ale-weekly")]))
+        usage = self.read(["leaf_ale"], first, second)
+        self.assertEqual(([r["used_pct"] for r in usage["readings"]], usage["problems"]),
+                         ([30], []))
 
     def test_invalid_second_output_keeps_the_first(self):
         old = output(provider(weekly=window(95), updatedAt=MS))

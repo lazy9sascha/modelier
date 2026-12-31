@@ -276,17 +276,17 @@ Both functions return `{"readings": [], "problems": [], "withheld": []}`. A prob
 
 - The command is the value of `ORCA_CLI_COMMAND`. Use the value as one argument, because a path can have spaces. If it is not set or is empty, the command is `orca-ide` on Linux and `orca` on other systems. On Linux, `orca` can be a screen reader.
 - `run` gets the list of arguments and returns the standard output. The default runs the command without a shell and stops it after 20 seconds.
-- A pool has the problem `too_old` if `updatedAt` is more than `max_age` seconds before `clock()`. Round this age to milliseconds first. Read `clock()` after the last run, also when the result comes from the first output. The rules for `max_age` are the same as in `select_route`. If it is `null`, there is no such check. A pool has the problem `bad_value` if `updatedAt` is later than `clock()`. Keep the reading.
-- A required window is absent if the pool has no reading with this exact window name and a known `used_pct`. A pool that has readings, but none with the name of a required window, has the problem `missing`. A reading with `used_pct` of `null` already gives its pool the problem `bad_value`. A pool without readings keeps the problem from the other rules. The grade rules do not change: the pool is `UNKNOWN`, unless it is `RED`.
-- A pool without readings and without a problem has the problem `missing`. But if its ID starts with the pool ID of an unavailable provider and `_`, the problem is `unavailable`.
 - If the command fails or a pool has a problem that is not `unavailable`, wait 5 seconds and run the command one more time. Thus an absent required window also causes the second run. Never run it a third time.
-- If `parse_usage` accepts both outputs, find the problems of each pool in each output, with the same clock time. Then take the readings and problems of one pool from one output:
-  - If the pool has no problem in the second output, take the second output.
-  - If the pool has a problem only in the second output, take the first output.
-  - If the pool has a problem in the two outputs, take the second output. But if only the first output has a reading with a known `used_pct` for the pool, take the first output.
-- If `parse_usage` accepts only one output, use it.
+- A valid output is one that `parse_usage` accepts. `readings` has the readings of all valid outputs together. A reading of the second output that is equal in all fields to a reading of the first output occurs one time. Thus one pool and window can have more than one reading. `read_usage` does not choose between them. [Rules for readings](#rules-for-readings) join them in `select_route`.
 - If no output is valid, `readings` is empty and each pool has the problem `command_failed`.
-- Apply the provider scope to every requested pool, including IDs absent from the output. Count data from either successful parse, including readings replaced by the retry. Exclude pools with a final reading from `withheld`. If both attempts fail, `withheld` is empty.
+- If the last valid output has a bucket without a known pool, the pools of that provider have no readings from any output, and they have `bad_value`. These are all provider and bucket pools that either output names. If only the first output has this defect, the readings of the second output count.
+- Read `clock()` after the last run. Find the problems from the readings of the result. A reading is good if its `used_pct` is known, its time is not later than `clock()` and it is not too old. A reading is too old if its time is more than `max_age` seconds before `clock()`. Round this age to milliseconds first. The rules for `max_age` are the same as in `select_route`. If it is `null`, no reading is too old.
+- A window with a good reading gives no `bad_value` and no `too_old`. A window without a good reading gives `bad_value` if a reading has `used_pct` of `null` or a later time, and `too_old` if a reading is too old.
+- A pool with readings has the problem `missing` if a required window has no reading with this exact window name and a known `used_pct`.
+- A pool with readings keeps a `bad_value` for a `buckets` value that is not a list, or a `missing` for a value without a window, only if each output with readings of this pool has the same problem.
+- A pool without readings has the problems of the last valid output. If it has none, the problem is `missing`. But if its ID starts with the pool ID of an unavailable provider and `_`, the problem is `unavailable`.
+- A pool has each reason one time at most.
+- Apply the provider scope to every requested pool, including IDs absent from the output. Count data from either successful parse, including readings that the result does not have. Exclude pools with a final reading from `withheld`. If both attempts fail, `withheld` is empty.
 - Keep an old reading in `readings`. `select_route` applies `max_age`, and a `RED` pool must stay `RED`.
 
 `orca account list` returns stored readings and has no option to refresh them. Thus the second run helps only if Orca refreshed the usage in this time.
