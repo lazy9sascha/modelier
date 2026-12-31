@@ -174,8 +174,8 @@ The skills `poteto-mode` and `setup-pstack` give a model to each role. Modelier 
 
 - **Role names that a person knows.** The panel uses names such as new feature, bug fix, performance, text, small edit and review. Each name refers to a tier and a domain of the policy.
 - **Effort is a separate selection.** The mode selects the model. The budget (large, medium or small) moves the effort of all roles by zero, one or two steps. It never goes above the limit of the policy.
-- **Defaults for each role.** The file contains only the changes of the user. If the user deletes a change, the role uses the default again.
-- **Setup in one pass.** Modelier finds the models, asks for the mode and the budget, and shows the full table. The user accepts it or changes one role.
+- **Defaults for each role.** The file contains only the changes of the user. If the user removes a change, the role uses the default again.
+- **Setup in one pass.** Modelier finds the models and asks for the mode and the budget. It then shows the full table. The user accepts it or changes one role.
 - **One step at a time.** A difficult task gets one more step of effort. A routine task gets less. A more expensive model comes only after two failed attempts, and only if the user permits it.
 - **More than one reviewer.** A review role can have a list of models from different vendors.
 
