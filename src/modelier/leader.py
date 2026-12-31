@@ -45,7 +45,7 @@ def select_leader(policy: dict, current: Optional[str], readings: Iterable, now:
         pools = _pools(route)
         reason = _exclusion(name, pools, current, routes, exclude)
         reason = reason or _rejection(route, settings["pools"][route["pool"]], pool_grade, (), ())
-        reason = reason or _start_problem(item, [pool_grade(pool) for pool in pools])
+        reason = reason or _start_problem(item, {pool: pool_grade(pool) for pool in pools})
         if reason:
             rejected.append({"route": name, "agent": route["agent"], "model": route["model"],
                              "reason": reason})
@@ -85,15 +85,16 @@ def _exclusion(name, pools, current, routes, exclude):
 
 
 def _known(grades, window):
-    """The known percentages of one window name in the main and extra pools."""
-    windows = [grade["windows"][window] for grade in grades if window in grade["windows"]]
-    return [item["used_pct"] for item in windows if item["used_pct"] is not None]
+    """The pools with a known percentage for one window name, and these percentages."""
+    windows = [(pool, grade["windows"].get(window)) for pool, grade in grades.items()]
+    return [(pool, item["used_pct"]) for pool, item in windows
+            if item is not None and item["used_pct"] is not None]
 
 
 def _reached(limits, grades):
-    """The names of the windows that are at or above their limit."""
-    return [name for name, limit in limits.items()
-            if any(used >= limit for used in _known(grades, name))]
+    """The pool, name, percentage and limit of each window that is at or above its limit."""
+    return [(pool, name, used, limit) for name, limit in limits.items()
+            for pool, used in _known(grades, name) if used >= limit]
 
 
 def _unchecked(names, grades):
@@ -116,16 +117,17 @@ def _state(current, items, routes, pools, pool_grade):
         return {"route": None, "grade": None, "action": None, "reason": None}
     route = routes[current]
     limits = next((item for item in items if item["route"] == current), {})
-    grades = [pool_grade(pool) for pool in _pools(route)]
+    grades = {pool: pool_grade(pool) for pool in _pools(route)}
     grade = _route_grade(route, pool_grade)
     veto = pools[route["pool"]]["vetoed_by"]
     vetoed = veto is not None and pool_grade(veto)["grade"] == "RED"
     reasons = [grade["reason"]]
 
     def reached(field):
-        names = _reached(limits.get(field, {}), grades)
-        reasons.extend(f"{name} is at or above {field} {limits[field][name]:g}%" for name in names)
-        return bool(names)
+        found = _reached(limits.get(field, {}), grades)
+        reasons.extend(f"{pool} {name} {used:g}% is at or above {field} {limit:g}%"
+                       for pool, name, used, limit in found)
+        return bool(found)
 
     if vetoed:
         reasons.append(f"vetoed_by_{veto}: {pool_grade(veto)['reason']}")

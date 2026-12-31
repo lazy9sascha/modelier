@@ -183,6 +183,22 @@ class GradeTests(unittest.TestCase):
         self.assertEqual(result["grade"], "UNKNOWN")
         self.assertEqual(result["usage_grade"], "UNKNOWN")
 
+    def test_a_full_window_is_always_red(self):
+        self.settings["thresholds"]["red"] = 100
+        self.settings["expiring"]["max_pct"] = self.pool["expiring_max_pct"] = 100
+        for used, grade in ((99.9, "AMBER"), (100, "RED"), (100.1, "RED"), (250, "RED")):
+            for fields in ({}, {"window": "5h"}, {"window": "monthly"}):
+                with self.subTest(used=used, fields=fields):
+                    result = self.grade(reading(used, **fields))
+                    self.assertEqual((result["grade"], result["usage_grade"]), (grade, grade))
+        self.assertEqual(self.grade(reading(99.9, reset_ts=NOW + HOUR))["grade"], "GREEN")
+        self.assertEqual(self.grade(reading(100, reset_ts=NOW + HOUR))["grade"], "RED")
+        # After the reset, the old percentage does not count.
+        full = reading(100, reset_ts=NOW + HOUR)
+        self.assertEqual(self.grade(full, now=NOW + HOUR)["grade"], "UNKNOWN")
+        fresh = reading(1, observed_ts=NOW + HOUR, reset_ts=NOW + 100 * HOUR)
+        self.assertEqual(self.grade(full, fresh, now=NOW + HOUR)["grade"], "GREEN")
+
     def test_pending_requires_observation_at_or_after_boundary(self):
         pending = reading(99, observed_ts=NOW - 120, reset_ts=NOW)
         stale = reading(1, observed_ts=NOW - 1, reset_ts=NOW + 7 * DAY)

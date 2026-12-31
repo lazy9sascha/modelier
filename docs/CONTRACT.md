@@ -31,7 +31,7 @@
 
 - `timezone` is an IANA name. The default is `UTC`.
 - `quiet_hours` is `null`, or a start hour and an end hour from 0 to 24. The default is `null`. A start that is later than the end goes across midnight. A full day is not valid. An equal start and end is not valid. Use `null` for no quiet hours.
-- A percentage above `red` is `RED`. A percentage from `amber` to `red` is `AMBER`.
+- A percentage above `red` is `RED`. A percentage of 100 or more is always `RED`, also when `red` is 100, because no quota is left. Each other percentage from `amber` to `red` is `AMBER`.
 - `blind` is a boolean and defaults to `false`. A value of `true` is invalid with `balance`, enabled `overflow` or `unmetered`, or a nonempty `required_windows` list.
 - A pool's `max_age` is `null` by default or a finite number of seconds of 0 or more. Apply the lower of the pool and caller limits. If only one limit is set, use it.
 - `required_windows` defaults to `[]`. Each entry must be a distinct permitted bucket name from `Orca usage`. Compare the full normalized window names exactly.
@@ -136,7 +136,7 @@ The time zone `UTC` works without time zone data on the system. This applies to 
 ```json
 {
   "schema": 1,
-  "settings": {},
+  "settings": {"pools": {"example": {}}},
   "routes": {
     "cook": {"agent": "claude", "model": "example-large", "vendor": "example-vendor", "pool": "example"}
   },
@@ -308,7 +308,7 @@ The function calculates this for each action, also for `continue`.
 
 - `next` is `null` if no leader is available. `alternatives` has all other available leaders, in order. `rejected` is in the order of the list.
 - Without a current leader, the four fields of `current` are `null`.
-- The reason of `current` starts with the reason of its pools, as in `select_route`. Then it can have these parts, with `; ` between them: `vetoed_by_<pool>: <reason>`, `<window> is at or above stop_from <limit>%`, `window_UNKNOWN: <windows>` and `<window> is at or above warn_from <limit>%`.
+- The reason of `current` starts with the reason of its pools, as in `select_route`. Then it can have these parts, with `; ` between them: `vetoed_by_<pool>: <reason>`, `<pool> <window> <used>% is at or above stop_from <limit>%`, `window_UNKNOWN: <windows>` and the same text with `warn_from`. Each window that reached a limit has its own part, for example `root weekly 50% is at or above stop_from 40%`.
 
 ## Orca usage
 
@@ -400,7 +400,7 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 modelier leader [--policy FILE] [--current ROUTE] [--exclude ROUTE]... [--json]
 ```
 
-- The options `--usage`, `--usage-command`, `--max-age` and `--now` have the same rules as in `route`. Without `--policy`, read the default [hook configuration](#hook) as `status` does.
+- The options `--usage`, `--usage-command`, `--max-age` and `--now` have the same rules as in `route`. Without `--policy`, read the default [hook configuration](#hook) as `status` does. If this configuration is missing or not valid, the error tells the user to give `--policy`.
 - An unknown route in `--current` or `--exclude` is an error that names only the option.
 - Read the quota one time, for the metered main, extra and direct veto pools of all leaders and of the current route. Give `read_usage` the `required_windows` of these pools. For the main and extra pools of each leader, also give the window names in its `start_below`, `warn_from` and `stop_from`. Thus an absent window causes the second attempt and the problem `missing`. If only one of the pools of a leader has this window, the others also get this problem. It does not change the result.
 - The JSON output is the result of `select_leader` with `usage_problems`. The text output has one line for the current leader, the next leader, each alternative, each rejected leader and each usage problem.

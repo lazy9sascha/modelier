@@ -17,12 +17,13 @@ class InputError(Exception):
     """A fixed instruction that is safe to show to the caller."""
 
 
-def read_policy(config=None, policy=None):
+def read_policy(config=None, policy=None, *, option="--config"):
+    """Load the policy, or the policy of the configuration. option is the one that an error names."""
     if policy is None:
         try:
             policy, _ = _config(config)
         except Exception:
-            raise InputError("Check the hook configuration or give a valid --config file.") from None
+            raise InputError(f"Check the hook configuration or give a valid {option} file.") from None
     try:
         return load_policy(policy)
     except Exception:

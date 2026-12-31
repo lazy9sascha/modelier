@@ -65,13 +65,35 @@ class StateTests(LeaderCase):
                        extra={"ash": ["root"]}, pools={"root": {}})
         # RED or a known limit comes before UNKNOWN, and UNKNOWN comes before a warning.
         self.assert_state(self.select(policy, "ash", reading("root", 95)), "handoff", "RED",
-                          "no reading; root: weekly 95%; weekly is at or above stop_from 50%")
+                          "no reading; root: weekly 95%; root weekly 95% is at or above stop_from 50%")
         self.assert_state(self.select(policy, "ash", reading("ash", 50)), "handoff", "UNKNOWN",
-                          "weekly 50%; root: no reading; weekly is at or above stop_from 50%")
+                          "weekly 50%; root: no reading; ash weekly 50% is at or above stop_from 50%")
         self.assert_state(self.select(policy, "ash", reading("ash", 40)), "unknown", "UNKNOWN",
                           "weekly 40%; root: no reading")
         self.assert_state(self.select(policy, "ash", reading("ash", 30), reading("root", 1)), "warn",
-                          "GREEN", "weekly 30%; root: weekly 1%; weekly is at or above warn_from 30%")
+                          "GREEN", "weekly 30%; root: weekly 1%; ash weekly 30% is at or above warn_from 30%")
+
+    def test_the_reason_shows_each_pool_that_reached_a_limit(self):
+        for field, action in (("stop_from", "handoff"), ("warn_from", "warn")):
+            policy = build({"route": "ash", field: {"weekly": 40, "5h": 75}},
+                           extra={"ash": ["root"]}, pools={"root": {}})
+            rows = [reading("ash", 75, "5h"), reading("ash", 10), expiring("root", 50)]
+            self.assert_state(self.select(policy, "ash", *rows), action, "AMBER",
+                              f"5h 75%, weekly 10%; root weekly 50% is at or above {field} 40%; "
+                              f"ash 5h 75% is at or above {field} 75%")
+            rows[1] = reading("ash", 45.5)
+            self.assertIn(f"; ash weekly 45.5% is at or above {field} 40%; root weekly 50% is",
+                          self.select(policy, "ash", *rows)["current"]["reason"])
+
+    def test_a_full_pool_always_stops_a_leader(self):
+        for used, action, nexts in ((99.9, "warn", ["ash"]), (100, "handoff", []), (120, "handoff", [])):
+            for pool in ("ash", "root"):
+                policy = build("ash", pools={"ash": {"overflow": True}, "root": {}}, extra={"ash": ["root"]})
+                policy["settings"]["thresholds"]["red"] = 100
+                rows = [reading(name, used if name == pool else 1, "monthly") for name in ("ash", "root")]
+                with self.subTest(used=used, pool=pool):
+                    self.assertEqual(self.select(policy, "ash", *rows)["current"]["action"], action)
+                    self.assert_order(self.select(policy, None, *rows), *nexts)
 
     def test_limits_include_their_value(self):
         policy = build({"route": "ash", "warn_from": {"5h": 20}, "stop_from": {"5h": 40.5}})

@@ -233,7 +233,8 @@ def _seconds(text):
 
 def _leader(args):
     now = _usage_clock(args)
-    policy = status.read_policy() if args.policy is None else load_policy(args.policy)
+    policy = (status.read_policy(option="--policy") if args.policy is None
+              else load_policy(args.policy))
     if args.current is not None and args.current not in policy["routes"]:
         raise _InputError("--current: unknown route")
     if any(name not in policy["routes"] for name in args.exclude):

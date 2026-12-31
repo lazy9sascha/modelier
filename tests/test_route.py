@@ -822,6 +822,26 @@ class ScoreTests(RouteCase):
         self.assertEqual((result["grade"], result["overflow"], result["score"], result["reason"]),
                          ("RED", True, 233.5, "weekly 90%"))
 
+    def test_a_full_pool_needs_permission_when_red_is_100(self):
+        policy = build(("ash", 1), pools={"ash": {"overflow": True}})
+        policy["settings"]["thresholds"]["red"] = 100
+        for used in (99.9, 100, 120):
+            for permitted in ((), ("ash",)):
+                with self.subTest(used=used, permitted=permitted):
+                    result = self.select(policy, reading("ash", used), allow_overflow=permitted)
+                    if used < 100:
+                        self.assertEqual((result["primary"]["grade"], result["primary"]["overflow"]),
+                                         ("AMBER", False))
+                    elif permitted:
+                        self.assertEqual((result["primary"]["grade"], result["primary"]["overflow"]),
+                                         ("RED", True))
+                    else:
+                        self.assert_rejected(result, ("ash", "overflow_not_permitted"))
+        # After the reset, the usage is unknown, and permission does not help.
+        row = reading("ash", 100, reset_ts=NOW + HOUR)
+        result = self.select(policy, row, now=NOW + HOUR, allow_overflow=("ash",))
+        self.assert_rejected(result, ("ash", "pool_UNKNOWN"))
+
     def test_overflow_does_not_get_the_quota_penalty(self):
         result = self.score(reading("cook", 100, "5h"), allow_overflow=["cook"])
         self.assertEqual(result["score"], 225)

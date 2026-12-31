@@ -298,7 +298,7 @@ def _merge_readings(pool_id, readings, now, pool):
 def _usage_grade(used, thresholds):
     if used is None:
         return "UNKNOWN"
-    if used > thresholds["red"]:
+    if used > thresholds["red"] or used >= 100:  # nothing is left, also when red is 100
         return "RED"
     return "AMBER" if used >= thresholds["amber"] else "GREEN"
 

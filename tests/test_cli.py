@@ -143,7 +143,10 @@ class LeaderCliCase(CliCase):
             required_windows={"bistro": ["5h", "weekly"], "cellar": ["weekly"],
                               "market": [], "market_direct": []})
         with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.folder / "none")):
-            self.assert_error(self.main("leader"), "Check the hook configuration")
+            answer = self.main("leader")
+            self.assert_error(answer, "Check the hook configuration or give a valid --policy file.")
+            self.assertNotIn("--config", answer[2])
+            self.assert_error(self.main("status"), "--config")
 
     def test_windows_of_the_policy_and_the_limits_are_joined(self):
         def change(data):

@@ -17,7 +17,7 @@ A rejected line ends with its reason in brackets, for example `rejected: cook: b
 | `limited_by_cellar` | An extra pool of the route is `RED` or `UNKNOWN`. The name after `limited_by_` is that pool. | If the pool is `RED`, wait for the reset. If it is `UNKNOWN`, supply a reading. Change `extra_pools` only if the route does not use that quota. |
 | `overflow_not_permitted` | The pool is `RED` and has `overflow`, and you did not permit paid extra usage. | Wait for the reset. The option `--allow-overflow <pool>` exists if you want it. |
 | `pool_UNKNOWN` | The pool has no valid reading, a required window is missing, or a reading is too old. | Supply a new reading for the pool. If the provider never gives one, read about `blind` in [the policy page](POLICY.md). |
-| `pool_RED` | The used percentage is above `red`. The default is 85. | Wait for the reset, or use less of the pool. The option `--allow-overflow <pool>` exists for a pool with `overflow`, if you want it. |
+| `pool_RED` | The used percentage is above `red`, or it is 100 or more. The default of `red` is 85. | Wait for the reset, or use less of the pool. The option `--allow-overflow <pool>` exists for a pool with `overflow`, if you want it. |
 
 ## Reasons in `usage problem`
 

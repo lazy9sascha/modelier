@@ -27,7 +27,7 @@ The policy does not show if Orca can run a route. It also does not contain priva
 | `adjust` | No | Rank changes for a period or for some hours. The default is an empty list. |
 | `order` | No | Fixed positions between routes. The default is an empty list. |
 | `prefer` | No | Groups of routes to select by quota. The default is an empty list. |
-| `leaders` | No | The routes that can lead, in the order of preference. Only the command `leader` uses it. |
+| `leaders` | No | The routes that can lead, in the order of preference. Only the command `leader` and the MCP tool `leader` use it. |
 
 ## `settings`
 
@@ -44,7 +44,7 @@ The policy does not show if Orca can run a route. It also does not contain priva
 | Field | Default | Range | Meaning |
 |---|---|---|---|
 | `amber` | 60 | 0 to 100 | From this used percentage, a pool is `AMBER`. It must be lower than `red`. |
-| `red` | 85 | 0 to 100 | Above this used percentage, a pool is `RED`. |
+| `red` | 85 | 0 to 100 | Above this used percentage, a pool is `RED`. At 100% or more, a pool is always `RED`, also when `red` is 100. |
 | `pace_floor` | 0.75 | 0 to 1 | A `GREEN` window becomes `AMBER` when the percentage left is less than this value multiplied by the percentage of time left. |
 
 ## `settings.expiring`
@@ -250,7 +250,13 @@ Here, Modelier prefers the less used of `cook` and `sommelier` for standard codi
 
 ## `leaders[]`
 
-A leader is the route that gives work to the other routes. `modelier leader` tells if the current leader must hand off, and which route can lead next. It only recommends. If you write this list, it must have one item or more. The first item is the first choice.
+A leader is the route that gives work to the other routes. The command `modelier leader` and the MCP tool `leader` use this list. They tell if the current leader must hand off, and which route can lead next. They only recommend. If you write this list, it must have one item or more.
+
+The order of the list decides only between leaders that are equal in all of these steps:
+
+1. A leader without `emergency` comes before one with `emergency`.
+2. A `GREEN` leader comes before an `AMBER` one.
+3. A leader on its daily pace comes before one with an `OVER_DAILY` pool.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -267,7 +273,7 @@ A leader is the route that gives work to the other routes. `modelier leader` tel
 
 - Each limit is a number from 0 to 100. The window names have the same rules as `limits` of a pool. The window `balance` has no percentage, so it is an error here.
 - The limits only make the grade of the pool stricter. They also apply to an expiring window, which is `GREEN` up to its maximum. They never make a `RED` pool available.
-- A limit applies to each window with this name in the main and extra pools of the route.
+- A limit applies to each window with this name in the main and extra pools of the route. For the check that the percentage is known, one of these pools is sufficient. If each pool must report the window, add the name to `required_windows` of each pool.
 - A new leader must also be below its `stop_from`. If not, it could have to hand off immediately.
 - Give a limit only for a window that the subscription always reports. If a window in `warn_from` or `stop_from` has no known percentage, the action for the current leader is `unknown`. If a window in `start_below` or `stop_from` has no known percentage, a new leader cannot start.
 - Two leaders that use the same pool cannot replace each other, because one limit would stop the two of them.
