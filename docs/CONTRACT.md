@@ -434,7 +434,60 @@ If there is a file, the JSON results of `status`, `route`, `leader` and `failove
 
 - The configuration gives the file: the path in its field `choices`, or `choices.json` in its folder. Only the default file can be absent.
 - With `--policy FILE`, use only the file in `--choices FILE`. `--choices` without `--policy` is an error.
-- A file that is not valid gives exit 2, or an MCP result with `isError: true`. For the file of the configuration, and always for `status`, the error is a fixed text. For `--choices` in the other commands, it names the field.
+- A file that is not valid gives exit 2, or an MCP result with `isError: true`. For the file of the configuration, and always for `status`, the error is a fixed text. For `--choices` in the other commands, it names the field. The command `choices` always names the field.
+
+### Choices command
+
+```sh
+modelier choices
+modelier choices pin ROUTE [--tier T]... [--domain D]... [--effort E] [--note TEXT]
+modelier choices avoid (--route ROUTE | --vendor NAME | --pool ID) [--tier T]... [--domain D]... [--note TEXT]
+modelier choices limit POOL --window W --stop-at N [--note TEXT]
+modelier choices note TEXT
+modelier choices remove ID
+```
+
+Each form also takes `[--policy FILE --choices FILE]` and `[--json]`, before or after the name of the action. `--tier` and `--domain` also take more than one value. `choice_commands.py` does the work of this command. Only the command line changes the file. The MCP server and the hook never do. No action reads quota, or changes the policy, the configuration or the usage.
+
+**Files.** Without `--policy`, use the policy and the choices file of the [hook configuration](#hook). `--policy` and `--choices` must occur together. `choices` without an action does not read the policy. It shows no choices if the default file does not exist. A different file that does not exist is an error, as in other commands. `pin`, `avoid`, `limit` and `note` make the file and its folder. `remove` does not.
+
+**Checks.** An action that changes the file needs a valid policy, and a present file that is valid. It does not change a file that is not valid, and the error names the field. The route, vendor or pool of a new item must be in the policy. Compare vendors as `select_route` does. The error has a maximum of five similar names of the policy, and never the text of the user. An effort and a window name are not checked, and a warning says this. A route, vendor, pool, window, effort or ID with a character that is not printable is an error. A note or a text can have such a character. The file keeps it, and the text output shows it as an escape.
+
+**Items.** A new item gets the date of today in local time, and the ID `p`, `a`, `l` or `n` with the lowest number from 1 that no item has. The file keeps `tiers` and `domains` only if the user gives them, because an `avoid` without them also applies to leaders.
+
+| New item | Present item | Result |
+|---|---|---|
+| `pin` | Same route, tiers and domains, also the same effort and note | `unchanged` |
+| `pin` | Same route, tiers and domains, a different effort or note | `replaced`. The item keeps its ID. |
+| `limit` | Same pool and window, and the limit that applies has the same `stop_at` and note | `unchanged` |
+| `limit` | Same pool and window, a different `stop_at` or note | `replaced`. All limits of this pool and window become one, with the ID of the first. |
+| `avoid` | Same target, tiers, domains, effect on leaders and note | `unchanged` |
+| `note` | Same text | `unchanged` |
+
+An item that is not in this table is `added`. Two sets of tiers or domains are the same if they have the same values. No field `tiers` or `domains` means all values. Of two pins of one place, only the first one can change. A list with 50 items cannot get one more.
+
+**Writing.** Lock `<file>.lock` with `flock`, or on Windows with `msvcrt.locking`. The system releases the lock of a process that stops. Wait a maximum of 30 seconds for it. A system without these locks gets an error. In the lock, read the file, write a temporary file in the same folder, call `fsync` and then `os.replace`. Before the file changes, write its previous content to `<file>.bak` in the same way. A new file has the mode `0600`. A change keeps the mode, and `<file>.bak` gets it too. For a symbolic link, use the target and its folder. A link without a target is an error. A path that is not a regular file is an error.
+
+**Output.** The JSON output of `choices` without an action is:
+
+```json
+{"schema": 1, "action": "show", "file": "choices.json", "pins": [], "avoid": [], "limits": [], "notes": []}
+```
+
+The items are as the file has them. The other actions give:
+
+```json
+{"schema": 1, "action": "added", "file": "choices.json", "list": "avoid",
+ "item": {"id": "a1", "vendor": "cafe", "date": "2030-01-01"}, "old": [],
+ "effect": {"cells": 44, "leaders": 1}, "warnings": []}
+```
+
+- `action` is `added`, `replaced`, `unchanged` or `removed`. With `removed`, `item` is the removed item.
+- `old` has the items that a `replaced` item had before.
+- For a pin, `effect` is `{"cells": N}`. N is the number of pairs of tier and domain, from 44, that the item matches, as in `applied`. An avoid item also has `leaders`, the number of leaders that it removes. A limit has `{"active": B}`, which is `false` for a pool that is unmetered or not in the policy. A note has `null`. For a removed item, this is the effect before the removal.
+- After a change, `warnings` names each pair of tier and domain that has a route in the policy and none with the choices. It also tells if no leader is left.
+
+Exit 0: the command did its work, also with `unchanged`. Exit 2: an option, the configuration, the policy or the choices file is not valid, or the file cannot change.
 
 ## Orca usage
 

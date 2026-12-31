@@ -2,11 +2,49 @@
 
 The file `choices.json` keeps your preferred models, forbidden models, limits and notes. The policy is a different file. Thus a new policy never removes your choices.
 
-[The contract](CONTRACT.md#choices) has the exact rules. This page shows how to write the file.
+[The contract](CONTRACT.md#choices) has the exact rules. This page shows the commands that change the file, and the fields of the file.
 
-## Make the file
+## Change the file with commands
 
-Put `choices.json` in the folder of the hook configuration. The default folder is `~/.config/modelier/`.
+```sh
+modelier choices                      # show all choices
+modelier choices pin ROUTE [--tier T ...] [--domain D ...] [--effort E] [--note TEXT]
+modelier choices avoid (--route ROUTE | --vendor NAME | --pool ID) [--tier T ...] [--domain D ...] [--note TEXT]
+modelier choices limit POOL --window W --stop-at N [--note TEXT]
+modelier choices note TEXT
+modelier choices remove ID
+```
+
+For example:
+
+```text
+$ modelier choices avoid --vendor cafe --tier frontier --note "Slow"
+added: a1: avoid vendor cafe, tiers frontier, date 2030-01-01, note: Slow
+effect: 11 of 44 cells match
+```
+
+- The commands change the file of the hook configuration. To change a different file, give `--policy FILE --choices FILE`.
+- Each new item gets an ID and the date of today. Use the ID to remove the item.
+- Give `ROUTE` before `--tier` and `--domain`, because these options can take more than one value.
+- A command checks the route, vendor or pool against your policy. An error shows similar names, and the file does not change.
+- The policy has no list of efforts or of window names. Thus a command cannot check them, and it tells you. A wrong window name makes the pool not available, because no reading has this window.
+- A new `pin` for the same route, tiers and domains replaces the old one. A new `limit` for the same pool and window also replaces the old one. The output shows both values.
+- If an equal item exists, nothing changes. An `avoid` item with a different note is not equal.
+- `effect` shows how many of the 44 tasks (4 tiers and 11 domains) a `pin` or an `avoid` applies to.
+- A warning names each task that has no route left.
+- `--json` gives one object.
+
+## For a leader
+
+When the user states a lasting preference, save it with one of these commands. Then tell the user the item and its ID. Read each warning and tell the user.
+
+A preference for only the present task does not go into the file. If you do not know if a preference is lasting, ask the user.
+
+Do not edit the JSON by hand. The MCP server has no tool that changes the file.
+
+## Write the file by hand
+
+The commands make the file and its folder. If you write the file yourself, put `choices.json` in the folder of the hook configuration. The default folder is `~/.config/modelier/`.
 
 ```json
 {
@@ -83,12 +121,12 @@ Modelier cannot calculate a note. It only shows the text in each result. The MCP
 
 | Use | Choices |
 |---|---|
-| `status`, `leader` and `failover` without `--policy` | The file of the configuration |
+| `choices`, `status`, `leader` and `failover` without `--policy` | The file of the configuration |
 | The hook and all MCP tools | The file of the configuration |
 | Each command with `--policy FILE` | None |
 | Each command with `--policy FILE --choices FILE` | The file in `--choices` |
 
-The command `route` always needs `--policy`. Thus give it `--choices` too, or use the MCP tool `route`.
+The command `route` always needs `--policy`. Thus give it `--choices` too, or use the MCP tool `route`. The command `choices` does not accept `--policy` without `--choices`.
 
 The hook knows the task of a worker only from `MODELIER_TASK`. Without it, these rules apply:
 
@@ -114,5 +152,14 @@ With `--json`, the field `choices` has the same data.
 Each command stops with an error, because without your choices it could select a forbidden model. The hook reports `not checked: cannot process choices`. To see the field with the error, run this command:
 
 ```sh
-modelier route --policy policy.json --choices choices.json --tier standard --domain coding
+modelier choices
 ```
+
+A command never changes a file that is not valid. Correct the field by hand, or copy `choices.json.bak` over the file. This copy is the file before the last change.
+
+## Files next to the choices file
+
+- `choices.json.bak` is the previous file.
+- `choices.json.lock` prevents that two commands change the file at the same time. It is empty. Do not remove it while a command runs.
+
+A new file has the mode `0600`. A change keeps the mode. If the file is a symbolic link, the command changes its target, and these two files are next to the target.

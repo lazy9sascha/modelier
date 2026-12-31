@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from datetime import datetime
 
-from . import hook, mcp, status
+from . import choice_commands, hook, mcp, status
 from .choices import apply_choices, load_choices
 from .failover import select_failover
 from .leader import select_leader
@@ -61,8 +61,11 @@ def main(argv=None) -> int:
             return _score(args)
         if args.command == "plan":
             return _plan(args)
+        if args.command == "choices":
+            return _choices(args)
         result = _route(args)
-    except (_InputError, PolicyError, ScanError, ScoreError, status.InputError) as error:
+    except (_InputError, PolicyError, ScanError, ScoreError, status.InputError,
+            choice_commands.EditError) as error:
         if argv[:2] == ["hook", "claude-code"]:
             print(json.dumps(hook._output(["not checked: invalid hook options"])))
             return 0
@@ -83,7 +86,8 @@ def _parse_args(argv):
     except argparse.ArgumentError as error:
         # A misplaced option's value can become the command. Flags can also
         # echo an unexpected attached value, for example --json=TEXT.
-        if error.argument_name in ("command", "host", "--json", "--refresh", "--limit-reached", "-h/--help"):
+        if error.argument_name in ("command", "action", "host", "--json", "--refresh", "--limit-reached",
+                                   "-h/--help"):
             raise _InputError(_UNKNOWN_ARGUMENT) from None
         raise _InputError(str(error)) from None
     if extra:
@@ -151,6 +155,7 @@ def _parser():
     source.add_argument("--policy", metavar="FILE", help="the policy file instead of the configuration")
     _add_choices_option(summary)
     summary.add_argument("--json", action="store_true", help="write one JSON object")
+    _add_choices_commands(commands)
     server = commands.add_parser("mcp", allow_abbrev=False, exit_on_error=False,
                                  help="serve read-only route, status, leader and failover tools over standard streams")
     server.add_argument("--config", metavar="FILE", help="the hook configuration file")
@@ -164,6 +169,50 @@ def _parser():
 def _add_choices_option(command):
     command.add_argument("--choices", metavar="FILE",
                          help="the choices of the user for --policy (default: no choices)")
+
+
+def _add_choices_commands(commands):
+    edit = commands.add_parser("choices", allow_abbrev=False, exit_on_error=False,
+                               help="show or change the choices of the user")
+    _add_edit_options(edit, None)
+    actions = edit.add_subparsers(dest="action")
+
+    def action(name, text):
+        command = actions.add_parser(name, allow_abbrev=False, exit_on_error=False, help=text)
+        # SUPPRESS keeps a value that comes before the name of the action.
+        _add_edit_options(command, argparse.SUPPRESS)
+        return command
+
+    pin = action("pin", "prefer a route")
+    pin.add_argument("route", metavar="ROUTE")
+    avoid = action("avoid", "forbid a route, a vendor or a pool")
+    target = avoid.add_mutually_exclusive_group(required=True)
+    target.add_argument("--route", action="append", metavar="ROUTE")
+    target.add_argument("--vendor", action="append", metavar="NAME")
+    target.add_argument("--pool", action="append", metavar="ID")
+    limit = action("limit", "keep some quota of a pool")
+    limit.add_argument("pool", metavar="POOL")
+    limit.add_argument("--window", required=True, metavar="W", help="for example weekly or 5h")
+    limit.add_argument("--stop-at", required=True, type=_percentage, metavar="N",
+                       help="the percentage from which the pool is not available")
+    for command in (pin, avoid):
+        for option, values in (("--tier", TIERS), ("--domain", DOMAINS)):
+            command.add_argument(option, action="extend", nargs="+", choices=values, default=[],
+                                 help="can be given more than one time (default: all)")
+    pin.add_argument("--effort", metavar="E", help="the effort instead of the one of the policy")
+    for command in (pin, avoid, limit):
+        command.add_argument("--note", metavar="TEXT", help="your reason")
+    action("note", "tell something to the agent").add_argument("text", metavar="TEXT")
+    action("remove", "remove one item").add_argument("id", metavar="ID")
+
+
+def _add_edit_options(command, default):
+    command.add_argument("--policy", default=default, metavar="FILE",
+                         help="the policy file (default: the policy of the hook configuration)")
+    command.add_argument("--choices", default=default, metavar="FILE",
+                         help="the choices file for --policy")
+    command.add_argument("--json", action="store_true", default=False if default is None else default,
+                         help="write one JSON object")
 
 
 def _add_task_options(command):
@@ -196,6 +245,60 @@ def _status(args):
         for line in status.lines(result):
             _print(line, sys.stdout)
     return 0 if any(cell["primary"] for cell in result["cells"]) else 3
+
+
+def _choices(args):
+    _check_choices(args)
+    if args.policy is not None and args.choices is None:
+        raise _InputError("--choices: is necessary with --policy")
+    if args.policy is None:
+        try:
+            config = hook._config(None)
+        except Exception:
+            raise _InputError("Check the hook configuration or give --policy and --choices.") from None
+        path, optional = config.choices, config.default_choices
+    else:
+        path, optional = args.choices, False
+    if args.action is None:
+        result = choice_commands.show(path, optional=optional)
+    else:
+        policy = (load_policy(args.policy) if args.policy is not None
+                  else status.read_policy(policy=config.policy))
+        if args.action == "remove":
+            result = choice_commands.remove(policy, path, args.id)
+        else:
+            result = choice_commands.add(policy, path, *_new_item(args, policy))
+    if args.json:
+        print(json.dumps(result))
+    else:
+        for line in choice_commands.lines(result):
+            _print(line, sys.stdout)
+    return 0
+
+
+def _new_item(args, policy):
+    """Return the list and the new item of an action, after the check against the policy."""
+    if args.action == "note":
+        return choice_commands.new_note(args.text)
+    if args.action == "limit":
+        return choice_commands.new_limit(policy, args.pool, args.window, args.stop_at, args.note)
+    if args.action == "pin":
+        return choice_commands.new_pin(policy, args.route, args.tier, args.domain, args.effort, args.note)
+    target, names = next((key, value) for key, value in
+                         (("route", args.route), ("vendor", args.vendor), ("pool", args.pool)) if value)
+    if len(names) > 1:
+        raise _InputError(f"--{target}: give it one time")
+    return choice_commands.new_avoid(policy, target, names[0], args.tier, args.domain, args.note)
+
+
+def _percentage(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = math.nan
+    if not 0 <= value <= 100:
+        raise argparse.ArgumentTypeError("must be a number from 0 to 100")
+    return int(value) if value.is_integer() else value
 
 
 def _score(args):
