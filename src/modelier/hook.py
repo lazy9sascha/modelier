@@ -275,6 +275,10 @@ def _prepare(values, policy, warnings, violations):
         if avoided_by(policy, name, TIERS, DOMAINS):
             violations.append("route avoided by the choices of the user")
             return
+        partial = avoided_by(policy, name, (), ())  # each item for the route, for any task
+        if partial:
+            warnings.append("the choices of the user avoid this route for some tasks: "
+                            f"{', '.join(partial)}, set MODELIER_TASK to check them")
         scope = "quota and author exclusions" if authors else "quota only"
         warnings.append(f"set MODELIER_TASK=standard/coding before the program, checking {scope}")
         slot = dict(route=name, rank=0, emergency=False, rank_when_expiring=None, effort=None)

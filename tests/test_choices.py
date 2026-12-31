@@ -656,8 +656,34 @@ class CommandTests(CliCase):
                       self.start("bistro-cli", "bistro-petit", effort=" --effort high"))
         self.assertIn("pool_RED", self.start("bistro-cli", "bistro-petit", task=""))
         self.assertIn("outside the task cell", self.start("market-cli", "market-basket"))
-        # Without a task, an avoid for some tasks cannot apply. The usual warning asks for the task.
-        self.save({"schema": 1, "avoid": [{"id": "a1", "vendor": "garden", "tiers": ["fast"]}]})
-        self.assertIn("set MODELIER_TASK", self.start("garden-cli", "garden-sprout", task=""))
-        self.assertEqual(self.start("garden-cli", "garden-sprout", task="fast/coding "), avoided)
-        self.assertIsNone(self.start("garden-cli", "garden-sprout"))
+
+    def test_hook_without_a_task(self):
+        """An avoid for some tasks gives a warning. Only an avoid for all tasks denies the start."""
+        command = "tool orchestration worker-start --agent garden-cli --model garden-sprout"
+        event = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+        avoided = "modelier: route avoided by the choices of the user"
+        partial = [{"id": "a1", "vendor": "garden", "tiers": ["fast"]},
+                   {"id": "a2", "route": "gardener", "domains": ["review"]},
+                   {"id": "a3", "vendor": "bistro", "tiers": ["fast"]}]
+        for mode in ("warn", "block"):
+            with self.subTest(mode=mode):
+                self.file({"schema": 1, "policy": str(EXAMPLE), "mode": mode}, "modelier/config.json")
+
+                def output():
+                    return hook.run(io.StringIO(event), None, cli._metered_pools)["hookSpecificOutput"]
+
+                self.save({"schema": 1})
+                self.assertNotIn("choices", output()["additionalContext"])
+                self.save({"schema": 1, "avoid": partial})
+                result = output()
+                self.assertNotIn("permissionDecision", result)
+                self.assertIn("the choices of the user avoid this route for some tasks: a1, a2, "
+                              "set MODELIER_TASK to check them", result["additionalContext"])
+                self.assertIn("checking quota only", result["additionalContext"])
+                # With a task, only the choices for this task count.
+                self.assertEqual(self.start("garden-cli", "garden-sprout", task="fast/coding "), avoided)
+                self.assertIsNone(self.start("garden-cli", "garden-sprout"))
+                self.save({"schema": 1, "avoid": [*partial, {"id": "a4", "pool": "garden"}]})
+                result = output()
+                self.assertEqual(result.get("permissionDecision"), "deny" if mode == "block" else None)
+                self.assertEqual(result.get("permissionDecisionReason", result.get("additionalContext")), avoided)

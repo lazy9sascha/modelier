@@ -90,6 +90,11 @@ Modelier cannot calculate a note. It only shows the text in each result. The MCP
 
 The command `route` always needs `--policy`. Thus give it `--choices` too, or use the MCP tool `route`.
 
+The hook knows the task of a worker only from `MODELIER_TASK`. Without it, these rules apply:
+
+- If you forbid the route for all tasks, the start is a violation. In `block` mode, the hook stops it.
+- If you forbid the route only for some tasks, the hook gives a warning with the IDs. It does not stop the start.
+
 ## Read the result
 
 The text output has one line for the choices and one line for each note.
