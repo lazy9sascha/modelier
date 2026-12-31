@@ -308,9 +308,8 @@ def _result(policy, data, path, action, name, item, old=(), *, before=None):
             effect["leaders"] = sum(item["id"] in leader_avoided_by(was, leader["route"])
                                     for leader in policy["leaders"])
     elif name == "limits":
-        pool = policy["settings"]["pools"].get(item["pool"])
-        effect = {"active": pool is not None and not pool["unmetered"]}
-        if action != "removed" and not effect["active"]:
+        effect = _applying_limit(applied, now["limits"], item["pool"], item["window"])
+        if action != "removed" and effect["stop_at"] is None:
             warnings.append("the policy has no quota for this pool, so the limit has no effect")
     if action in ("added", "replaced"):
         if name == "pins" and "effort" in item:
@@ -327,6 +326,17 @@ def _result(policy, data, path, action, name, item, old=(), *, before=None):
             warnings.append("no leader is left")
     return {"schema": 1, "action": action, "file": str(path), "list": name, "item": item,
             "old": list(old), "effect": effect, "warnings": warnings}
+
+
+def _applying_limit(applied, limits, pool, window):
+    """Return the percentage that applies to a window of a pool, and the ID of its limit.
+
+    This can be a different item than the one of the command, because a file can have two limits.
+    """
+    stop_at = applied["settings"]["pools"].get(pool, {}).get("stop_at", {}).get(window)
+    ident = next((row["id"] for row in limits
+                  if (row["pool"], row["window"], row["stop_at"]) == (pool, window, stop_at)), None)
+    return {"stop_at": stop_at, "id": ident}
 
 
 # Text output
@@ -348,8 +358,10 @@ def lines(result):
         yield f"unchanged, an equal item exists: {_describe(name, item)}"
     else:
         yield f"{action}: {_describe(name, item)}"
-    effect = "effect before the removal" if action == "removed" else "effect"
-    yield f"{effect}: {_effect(name, item, result['effect'])}"
+    label = "effect"
+    if action == "removed":  # the effect of a limit is the one that applies now
+        label = "effect now" if name == "limits" else "effect before the removal"
+    yield f"{label}: {_effect(name, item, result['effect'])}"
     for warning in result["warnings"]:
         yield f"warning: {warning}"
 
@@ -358,9 +370,10 @@ def _effect(name, item, effect):
     if name == "notes":
         return "each result shows this note"
     if name == "limits":
-        if not effect["active"]:
-            return "none"
-        return f"the pool {item['pool']} is RED from {item['stop_at']}% of the window {item['window']}"
+        if effect["stop_at"] is None:
+            return f"no limit applies to the window {item['window']} of the pool {item['pool']}"
+        return (f"the pool {item['pool']} is RED from {effect['stop_at']}% of the window {item['window']} "
+                f"(limit {effect['id']})")
     total = len(TIERS) * len(DOMAINS)
     leaders = effect.get("leaders")
     return f"{effect['cells']} of {total} cells match" + (f", leaders removed: {leaders}" if leaders else "")

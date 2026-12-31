@@ -484,7 +484,7 @@ The items are as the file has them. The other actions give:
 
 - `action` is `added`, `replaced`, `unchanged` or `removed`. With `removed`, `item` is the removed item.
 - `old` has the items that a `replaced` item had before.
-- For a pin, `effect` is `{"cells": N}`. N is the number of pairs of tier and domain, from 44, that the item matches, as in `applied`. An avoid item also has `leaders`, the number of leaders that it removes. A limit has `{"active": B}`, which is `false` for a pool that is unmetered or not in the policy. A note has `null`. For a removed item, this is the effect before the removal.
+- For a pin, `effect` is `{"cells": N}`. N is the number of pairs of tier and domain, from 44, that the item matches, as in `applied`. An avoid item also has `leaders`, the number of leaders that it removes. A limit has `{"stop_at": N, "id": ID}`: the percentage that applies to its pool and window after `apply_choices`, and the ID of the limit that gives it. A file that a person wrote can have two limits of one window, so this can be a different item. Both values are `null` if no limit applies, also for a pool that is unmetered or not in the policy. A note has `null`. For a removed pin or avoid item, this is the effect before the removal. For a removed limit, it is the limit that applies now.
 - After a change, `warnings` names each pair of tier and domain that has a route in the policy and none with the choices. It also tells if no leader is left.
 
 Exit 0: the command did its work, also with `unchanged`. Exit 2: an option, the configuration, the policy or the choices file is not valid, or the file cannot change.

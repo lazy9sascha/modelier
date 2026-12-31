@@ -31,6 +31,7 @@ effect: 11 of 44 cells match
 - A new `pin` for the same route, tiers and domains replaces the old one. A new `limit` for the same pool and window also replaces the old one. The output shows both values.
 - If an equal item exists, nothing changes. An `avoid` item with a different note is not equal.
 - `effect` shows how many of the 44 tasks (4 tiers and 11 domains) a `pin` or an `avoid` applies to.
+- For a `limit`, `effect` shows the percentage that applies and the ID of its limit. After `remove`, it shows the limit that applies now, or that no limit applies.
 - A warning names each task that has no route left.
 - `--json` gives one object.
 

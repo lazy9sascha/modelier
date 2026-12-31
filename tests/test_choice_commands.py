@@ -81,7 +81,7 @@ class AddTests(EditCase):
                  {"cells": 3, "leaders": 0}),
                 (("limit", "bistro", "--window", "weekly", "--stop-at", "80", "--note", "Keep"), "limits",
                  {"id": "l1", "pool": "bistro", "window": "weekly", "stop_at": 80, "note": "Keep"},
-                 {"active": True}),
+                 {"stop_at": 80, "id": "l1"}),
                 (("note", "Ask first\nthen go"), "notes", {"id": "n1", "text": "Ask first\nthen go"}, None)):
             with self.subTest(arguments=arguments):
                 result = self.change(*arguments)
@@ -105,7 +105,7 @@ class AddTests(EditCase):
             f"added: a1: avoid vendor bistro, tiers fast, date {TODAY}", "effect: 11 of 44 cells match"])
         self.assertEqual(self.choices("limit", "cellar", "--window", "5h", "--stop-at", "70.5")[1].splitlines(), [
             f"added: l1: limit pool cellar, window 5h, stop at 70.5%, date {TODAY}",
-            "effect: the pool cellar is RED from 70.5% of the window 5h",
+            "effect: the pool cellar is RED from 70.5% of the window 5h (limit l1)",
             "warning: the window name was not checked; a pool without a reading of its window is not available"])
         self.assertEqual(self.choices("note", "a\x1bb")[1].splitlines(), [
             f"added: n1: note, date {TODAY}, text: a\\x1bb", "effect: each result shows this note"])
@@ -168,6 +168,44 @@ class AddTests(EditCase):
         self.assertEqual((result["action"], [item["id"] for item in result["old"]]), ("replaced", ["x", "y"]))
         self.assertEqual(self.data()["limits"], [new, {"id": "other", **limit, "window": "5h", "stop_at": 1}])
 
+    def two_limits(self):
+        limit = {"pool": "bistro", "window": "weekly"}
+        self.write({"schema": 1, "limits": [
+            {"id": "high", **limit, "stop_at": 90}, {"id": "low", **limit, "stop_at": 50},
+            {"id": "other", **limit, "window": "5h", "stop_at": 10}]})
+
+    def test_the_effect_of_two_limits_of_one_window(self):
+        for removed, stop_at, left in (("high", 50, "low"), ("low", 90, "high")):
+            with self.subTest(removed=removed):
+                self.two_limits()
+                self.assertEqual(self.change("remove", removed)["effect"], {"stop_at": stop_at, "id": left})
+                self.two_limits()
+                self.assertEqual(self.choices("remove", removed)[1].splitlines()[1:], [
+                    f"effect now: the pool bistro is RED from {stop_at}% of the window weekly (limit {left})"])
+                # The other window keeps its own limit and does not count.
+                result = self.change("remove", left)
+                self.assertEqual(result["effect"], {"stop_at": None, "id": None})
+        self.two_limits()
+        self.change("remove", "high")
+        self.assertEqual(self.choices("remove", "low")[1].splitlines()[1],
+                         "effect now: no limit applies to the window weekly of the pool bistro")
+
+    def test_a_third_limit_of_one_window(self):
+        for stop_at in (30, 70, 95):
+            with self.subTest(stop_at=stop_at):
+                self.two_limits()
+                result = self.change("limit", "bistro", "--window", "weekly", "--stop-at", str(stop_at))
+                self.assertEqual((result["action"], result["effect"]),
+                                 ("replaced", {"stop_at": stop_at, "id": "high"}))
+        self.two_limits()
+        # An equal value of the higher limit is not the one that applies.
+        result = self.change("limit", "bistro", "--window", "weekly", "--stop-at", "90")
+        self.assertEqual(result["effect"], {"stop_at": 90, "id": "high"})
+        self.assertEqual(len(self.data()["limits"]), 2)
+        self.two_limits()
+        result = self.change("limit", "bistro", "--window", "weekly", "--stop-at", "50")
+        self.assertEqual((result["action"], result["effect"]), ("unchanged", {"stop_at": 50, "id": "low"}))
+
     def test_ids(self):
         self.write({"schema": 1, "notes": [{"id": "p1", "text": "a"}, {"id": "n2", "text": "b"}]})
         self.assertEqual(self.change("pin", "cook")["item"]["id"], "p2")
@@ -189,9 +227,10 @@ class AddTests(EditCase):
 
     def test_an_unmetered_pool(self):
         result = self.change("limit", "garden", "--window", "weekly", "--stop-at", "1")
-        self.assertEqual(result["effect"], {"active": False})
+        self.assertEqual(result["effect"], {"stop_at": None, "id": None})
         self.assertIn("the limit has no effect", result["warnings"][0])
-        self.assertIn("\neffect: none\n", self.choices("limit", "garden", "--window", "5h", "--stop-at", "1")[1])
+        self.assertIn("\neffect: no limit applies to the window 5h of the pool garden\n",
+                      self.choices("limit", "garden", "--window", "5h", "--stop-at", "1")[1])
 
     def test_no_quota_is_read(self):
         with mock.patch("modelier.usage_orca.read_usage", side_effect=AssertionError), \
