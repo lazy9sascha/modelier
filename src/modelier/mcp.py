@@ -13,7 +13,8 @@ _VERSIONS = ("2025-11-25", "2025-06-18")
 _INSTRUCTIONS = ("Call route before starting a worker. For a review, pass the route IDs of "
                  "all authors in author to exclude their vendors. If primary is null, "
                  "no route is available. Call status to inspect quota and all policy cells. "
-                 "Call leader to see if a leader must hand off. It only recommends.")
+                 "Call leader to see if a leader must hand off. Call failover when a worker "
+                 "stopped. These two only recommend.")
 _TOOLS = [
     {
         "name": "route", "description": "Select a model and effort for one task.",
@@ -48,6 +49,27 @@ _TOOLS = [
         },
         "annotations": {"readOnlyHint": True},
     },
+    {
+        "name": "failover",
+        "description": ("Tell if quota stopped a worker, and which route can continue its task. "
+                        "This tool recommends only. It never starts or stops an agent. With the action "
+                        "not_quota or unknown, find the cause before you start the task again. Set "
+                        "limit_reached only if you saw a clear usage limit message from the provider. "
+                        "A 429 response, a timeout, a login error or a lost process is not such a message."),
+        "inputSchema": {
+            "type": "object", "additionalProperties": False, "required": ["tier", "domain", "failed"],
+            "properties": {
+                "tier": {"type": "string", "enum": TIERS},
+                "domain": {"type": "string", "enum": DOMAINS},
+                "failed": {"type": "string", "description": "The route ID of the stopped worker."},
+                "limit_reached": {"type": "boolean",
+                                  "description": "The provider showed a clear usage limit message."},
+                "author": {"type": "array", "items": {"type": "string"},
+                           "description": "Author route IDs to exclude by vendor."},
+            },
+        },
+        "annotations": {"readOnlyHint": True},
+    },
 ]
 
 
@@ -71,6 +93,17 @@ def _call(config, name, args):
                     or not isinstance(exclude, list) or not all(isinstance(r, str) for r in exclude)):
                 return _tool_error("Optionally use a route ID in current and an array of route IDs in exclude.")
             result = status.leader(status.read_policy(config), args.get("current"), exclude)
+        elif name == "failover":
+            tier, domain, failed = args.get("tier"), args.get("domain"), args.get("failed")
+            limit_reached, authors = args.get("limit_reached", False), args.get("author", [])
+            if (args.keys() - {"tier", "domain", "failed", "limit_reached", "author"}
+                    or tier not in TIERS or domain not in DOMAINS or not isinstance(failed, str)
+                    or not isinstance(limit_reached, bool)
+                    or not isinstance(authors, list) or not all(isinstance(a, str) for a in authors)):
+                return _tool_error("Use a tier and domain from tools/list, a route ID in failed and "
+                                   "optionally a boolean limit_reached and an author array of route IDs.")
+            result = status.failover(status.read_policy(config), tier, domain, failed,
+                                     limit_reached, authors)
         else:
             tier, domain = args.get("tier"), args.get("domain")
             authors = args.get("author", [])
@@ -145,8 +178,8 @@ class _Session:
             result = {"tools": _TOOLS}
         elif method == "tools/call":
             name = params.get("name")
-            if name not in ("route", "status", "leader"):
-                return _error(-32602, "Use route, status or leader.", request_id)
+            if name not in ("route", "status", "leader", "failover"):
+                return _error(-32602, "Use route, status, leader or failover.", request_id)
             result = _call(self.config, name, params.get("arguments"))
         else:
             return _error(-32601, "Method not found", request_id)

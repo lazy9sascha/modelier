@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from modelier import mcp, status
+from modelier.failover import select_failover
 from modelier.leader import select_leader
 from modelier.policy import load_policy
 from modelier.route import select_route
@@ -88,13 +89,20 @@ class McpCase(unittest.TestCase):
             for word in ("route", "worker", "author", "review"):
                 self.assertIn(word, result["instructions"])
             self.assertEqual((ping["id"], ping["result"]), ("fruit", {}))
-            route, summary, leader = listing["result"]["tools"]
-            self.assertEqual([route["name"], summary["name"], leader["name"]], ["route", "status", "leader"])
+            route, summary, leader, failover = listing["result"]["tools"]
+            self.assertEqual([route["name"], summary["name"], leader["name"], failover["name"]],
+                             ["route", "status", "leader", "failover"])
+            self.assertIn("recommends only", failover["description"])
+            self.assertIn("A 429 response, a timeout, a login error or a lost process is not such a message.",
+                          failover["description"])
+            self.assertEqual(set(failover["inputSchema"]["properties"]),
+                             {"tier", "domain", "failed", "limit_reached", "author"})
+            self.assertEqual(set(failover["inputSchema"]["required"]), {"tier", "domain", "failed"})
             self.assertIn("recommends only", leader["description"])
             self.assertIn("unknown is not a reason to hand off", leader["description"])
             self.assertEqual(set(leader["inputSchema"]["properties"]), {"current", "exclude"})
             self.assertNotIn("required", leader["inputSchema"])
-            for item in (route, summary, leader):
+            for item in (route, summary, leader, failover):
                 self.assertTrue(item["annotations"]["readOnlyHint"])
                 self.assertFalse(item["inputSchema"]["additionalProperties"])
             self.assertEqual(set(route["inputSchema"]["properties"]), {"tier", "domain", "author"})
@@ -140,6 +148,34 @@ class McpCase(unittest.TestCase):
         reply = self.session(initialize(), tool("leader", {}))[1]
         self.assertTrue(reply["result"]["isError"])
         self.assertTrue(reply["result"]["content"][0]["text"].startswith("leaders: "))
+        self.read.assert_not_called()
+
+    def test_failover_reads_the_cell_and_the_failed_route_once(self):
+        args = dict(ARGS, failed="grocer", limit_reached=True, author=["sommelier"])
+        reply = self.session(initialize(), tool("failover", args))[1]
+        self.read.assert_called_once_with(
+            ["bistro", "cellar", "market", "market_direct"], max_age=1800,
+            required_windows={"bistro": [], "cellar": [], "market": [], "market_direct": []})
+        result = self.data(reply)
+        expected = select_failover(load_policy(EXAMPLE), "standard", "coding", "grocer",
+                                   self.usage["readings"], NOW, limit_reached=True, max_age=1800,
+                                   authors=["sommelier"], withheld=["cellar"])
+        self.assertEqual(result, dict(expected, usage_problems=self.usage["problems"]))
+        self.assertEqual(result["failed"]["action"], "replace")
+        result = self.data(self.session(initialize(), tool("failover", dict(ARGS, failed="grocer")))[1])
+        self.assertEqual(result["failed"]["action"], "unknown")
+
+    def test_failover_errors(self):
+        args = dict(ARGS, failed="cook")
+        bad = [None, {}, ARGS, dict(args, failed=PRIVATE), dict(args, failed=None), dict(args, failed=[]),
+               dict(args, tier=PRIVATE), dict(args, domain=[]), dict(args, limit_reached="false"),
+               dict(args, limit_reached=1), dict(args, limit_reached=None), dict(args, author="cook"),
+               dict(args, author=[PRIVATE]), dict(args, author=[{}]), dict(args, allow_overflow=["bistro"]),
+               dict(args, policy=PRIVATE)]
+        replies = self.session(initialize(), *[tool("failover", item, i) for i, item in enumerate(bad, 1)])
+        self.assertEqual(len(replies), len(bad) + 1)
+        for reply in replies[1:]:
+            self.assertTrue(reply["result"]["isError"])
         self.read.assert_not_called()
 
     def test_protocol_errors_and_notifications(self):

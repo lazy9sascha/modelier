@@ -15,6 +15,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 from modelier import arena, cli, openrouter, usage_command
+from modelier.failover import select_failover
 from modelier.leader import select_leader
 from modelier.policy import load_policy
 from modelier.route import select_route
@@ -158,6 +159,85 @@ class LeaderCliCase(CliCase):
         self.assertEqual(read.call_args[1]["required_windows"],
                          {"bistro": ["monthly", "weekly", "5h"], "cellar": ["weekly"], "market": [],
                           "market_direct": ["weekly"]})
+
+
+class FailoverCliCase(CliCase):
+    USAGE = [reading("bistro", 91), reading("cellar", 20)]
+
+    def failover(self, usage, *arguments, policy=EXAMPLE, tier="standard", failed="cook"):
+        return self.main("failover", "--policy", str(policy), "--tier", tier, "--domain", "coding",
+                         "--failed", failed, "--usage", self.file(usage), "--now", TIME, *arguments)
+
+    def test_text_and_json(self):
+        code, out, err = self.failover(self.USAGE)
+        self.assertEqual((code, err), (0, ""))
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "failed: cook: replace, RED (weekly 91%)")
+        self.assertTrue(lines[1].startswith("primary: gardener: "), out)
+        self.assertTrue(lines[2].startswith("alternative: sommelier: "), out)
+        self.assertEqual(lines[3:], ["rejected: cook: bistro-cli bistro-petit (failed_route)"])
+        code, out, err = self.failover(self.USAGE, "--json")
+        expected = select_failover(load_policy(EXAMPLE), "standard", "coding", "cook", self.USAGE, NOW,
+                                   max_age=1800)
+        self.assertEqual((code, json.loads(out), err), (0, dict(expected, usage_problems=[]), ""))
+
+    def test_reset_time_and_limit_message_in_text(self):
+        rows = [reading("bistro", 100, reset_ts=NOW + 86400), reading("cellar", 20)]
+        _, out, _ = self.failover(rows)
+        self.assertTrue(out.startswith("failed: cook: replace, RED, resets 2030-01-02T00:00:00Z ("), out)
+        _, out, _ = self.failover([reading("bistro", 5)], "--limit-reached")
+        self.assertTrue(out.startswith("failed: cook: replace, GREEN (weekly 5%; limit_reached)\n"), out)
+
+    def test_the_action_does_not_change_the_exit_code(self):
+        green = [reading("bistro", 5), reading("cellar", 20)]
+        for rows, arguments, action in (
+                (green, (), "not_quota"), (green, ("--limit-reached",), "replace"),
+                ([reading("cellar", 20)], (), "unknown")):
+            code, out, err = self.failover(rows, "--json", *arguments)
+            self.assertEqual((code, err, json.loads(out)["failed"]["action"]), (0, "", action))
+        _, out, _ = self.failover(green)
+        self.assertEqual(out.splitlines()[1], "quota did not stop the worker; find the cause first, "
+                                              "a different model does not help")
+
+    def test_no_new_route(self):
+        code, out, err = self.failover(self.USAGE, tier="frontier", failed="chef")
+        self.assertEqual((code, err), (0, ""))
+        for rows, arguments in ((self.USAGE, ("--exclude-vendor", "cellar")),
+                                (self.USAGE, ("--author", "sommelier"))):
+            code, out, err = self.failover(rows, *arguments, tier="frontier", failed="chef")
+            self.assertEqual((code, err), (3, ""))
+            self.assertIn("\nno route is available\n", out)
+        code, out, _ = self.failover(self.USAGE, "--author", "sommelier", "--json", tier="frontier",
+                                     failed="chef")
+        self.assertEqual((code, json.loads(out)["primary"]), (3, None))
+
+    def test_errors(self):
+        self.assert_error(self.failover([], failed=MARKER), "--failed: unknown route")
+        self.assert_error(self.failover([], "--author", MARKER), "--author: unknown route")
+        self.assert_error(self.failover([], "--allow-overflow", "bistro"), "unknown option")
+        self.assert_error(self.failover([], f"--limit-reached={MARKER}"), "unknown option")
+        self.assert_error(self.failover([], "--limit", ), "unknown option")
+        self.assert_error(self.failover([{"window": "weekly"}, 1]), "--usage: readings[1]")
+        self.assert_error(self.main("failover", "--tier", "standard", "--domain", "coding"), "--failed")
+
+    def test_default_configuration_and_one_read(self):
+        (self.folder / "modelier").mkdir()
+        self.file({"schema": 1, "policy": str(EXAMPLE)}, "modelier/config.json")
+        usage = {"readings": [reading("cellar", 20)], "problems": [{"pool": "bistro", "reason": "missing"}]}
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.folder)), \
+                mock.patch.object(cli, "read_usage", return_value=usage) as read, \
+                mock.patch.object(cli.time, "time", return_value=NOW):
+            code, out, err = self.main("failover", "--tier", "frontier", "--domain", "coding",
+                                       "--failed", "grocer", "--max-age", "60")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines()[-1], "usage problem: bistro: missing")
+        # The pools of the cell, and of the failed route and its veto.
+        read.assert_called_once_with(
+            ["bistro", "cellar", "market", "market_direct"], max_age=60,
+            required_windows={"bistro": [], "cellar": [], "market": [], "market_direct": []})
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.folder / "none")):
+            answer = self.main("failover", "--tier", "frontier", "--domain", "coding", "--failed", "chef")
+            self.assert_error(answer, "Check the hook configuration or give a valid --policy file.")
 
 
 class StatusCliCase(CliCase):

@@ -188,7 +188,7 @@ The caller filters routes for availability, privacy, capabilities and catalog st
 ```python
 select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: float, *,
              exclude_vendors=(), allow_overflow=(), sessions=None, max_age=None,
-             withheld=(), authors=()) -> dict
+             withheld=(), authors=(), blocked=None) -> dict
 ```
 
 `policy` is the object from `parse_policy`. `readings` has the readings of all pools. The function is pure and does not change its arguments. An older policy without `prefer` behaves as if it had `prefer: []`.
@@ -201,6 +201,7 @@ select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: floa
 - `now` is a number from 86400 to 253402214400. Each other value raises `ValueError`, because a local time outside this range can be impossible.
 - An unknown tier, domain or pool ID in `allow_overflow` raises `ValueError`.
 - `withheld` contains pool IDs for which the source withheld usage data. A listed pool cannot use the blind exception. Without a reading its grade is `UNKNOWN` and its reason is `no reading`. If it has a reading, the usual rules apply.
+- `blocked` is `null`, or an object from a route ID to a rejection reason. Each of these routes in the cell is rejected with this reason, before the checks of step 3. It has no effect by default. [`select_failover`](#failover-function) uses it.
 - `authors`, `exclude_vendors`, `allow_overflow` and `withheld` are a list, a tuple or a set of strings. One string, or an item that is not a string, raises `ValueError`. If not, the function could ignore an exclusion.
 
 ### Result
@@ -227,7 +228,7 @@ select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: floa
 
 1. **Cell.** Take the cell of the domain. If the tier has no such cell, take `*`. If neither exists, no route is available.
 2. **Pool grade.** Use `grade_pool` for the main pool and each extra pool. If a required window is missing or the age from a window's `observed_ts` exceeds either `max_age` limit, the pool is `UNKNOWN`. A pool that is `RED` stays `RED`.
-3. **Rejection.** Skip the `UNKNOWN` rejection for each main or extra pool that qualifies for the blind exception. Use the first reason that applies:
+3. **Rejection.** A route in `blocked` has its reason from this object. For the other routes, skip the `UNKNOWN` rejection for each main or extra pool that qualifies for the blind exception. Use the first reason that applies:
    - `excluded_vendor` if the vendor matches an explicit exclusion or any author vendor
    - `vetoed_by_<pool>`: the pool in `vetoed_by` is `RED`. Only the grade of that one pool counts. This reason also applies when the caller permits overflow.
    - `limited_by_<pool>` for the first extra pool that is `RED` or `UNKNOWN`, even with permission for paid usage. Only the main pool can use overflow. Only its direct `vetoed_by` applies.
@@ -309,6 +310,63 @@ The function calculates this for each action, also for `continue`.
 - `next` is `null` if no leader is available. `alternatives` has all other available leaders, in order. `rejected` is in the order of the list.
 - Without a current leader, the four fields of `current` are `null`.
 - The reason of `current` starts with the reason of its pools, as in `select_route`. Then it can have these parts, with `; ` between them: `vetoed_by_<pool>: <reason>`, `<pool> <window> <used>% is at or above stop_from <limit>%`, `window_UNKNOWN: <windows>` and the same text with `warn_from`. Each window that reached a limit has its own part, for example `root weekly 50% is at or above stop_from 40%`.
+
+## Failover function
+
+```python
+select_failover(policy: dict, tier: str, domain: str, failed: str, readings: Iterable, now: float, *,
+                limit_reached=False, authors=(), exclude_vendors=(), max_age=None,
+                withheld=()) -> dict
+```
+
+`failover.py` has this function. It is pure. It tells if quota stopped a worker, and which route can continue its task. It only recommends and never starts or stops an agent.
+
+- `failed` is the route ID of the stopped worker. It can be a route that is not in the cell. An unknown route ID raises `ValueError`.
+- `limit_reached` means that the caller saw a clear usage limit message from the provider. A 429 response, a timeout, a login error or a lost process is not such a message. A value that is not a boolean raises `ValueError`.
+- `tier`, `domain`, `readings`, `now`, `authors`, `exclude_vendors`, `max_age` and `withheld` have the same meaning and checks as in `select_route`.
+
+### State of the stopped route
+
+Use the first line that applies.
+
+| Condition | `action` |
+|---|---|
+| `limit_reached` is true, or a main, extra or veto pool of the failed route is `RED` | `replace` |
+| A main or extra pool of the failed route is `UNKNOWN` | `unknown` |
+| All other cases | `not_quota` |
+
+- The veto pool is the pool in `vetoed_by` of the main pool.
+- `not_quota` means that quota did not stop the worker. The caller must find the cause first. A different model does not help.
+- `unknown` means that the function cannot tell if quota stopped the worker. It is not proof of a limit.
+- The blind exception never applies here. A pool without a reading is `UNKNOWN`.
+- An unmetered pool is `GREEN`. Only `limit_reached` can give `replace` for a route that has only unmetered pools and no `RED` veto pool.
+
+### Selection of the new route
+
+The function calculates this for each action.
+
+1. **Failed route.** The failed route has the rejection `failed_route`.
+2. **Shared pools.** A different route that shares a main or extra pool with the failed route has the rejection `shares_pool_<pool>`, for the first such pool of this route. An unmetered pool has no quota that ends, so it rejects a route only if `limit_reached` is true. A route that uses only other pools stays available, also with the same vendor.
+3. **Usual selection.** Apply the [route function](#route-function) for the same tier and domain to the other routes. Its order, preferences, authors and vendor rules do not change. Paid extra usage is never permitted.
+
+### Result
+
+```json
+{
+  "schema": 1, "tier": "standard", "domain": "coding",
+  "failed": {"route": "cook", "grade": "RED", "action": "replace", "reason": "weekly 91%",
+             "resets_at": "2030-01-05T00:00:00Z"},
+  "primary": null,
+  "alternatives": [],
+  "rejected": [{"route": "cook", "agent": "bistro-cli", "model": "bistro-petit", "reason": "failed_route"}],
+  "warnings": []
+}
+```
+
+- `primary`, `alternatives`, `rejected` and `warnings` have the shapes of the [route result](#result). The failed route occurs in `rejected` only if it is in the cell.
+- `grade` is the worst grade of the main and extra pools of the failed route. A veto pool does not change it.
+- `reason` starts with the reason of these pools, as in `select_route`. Then it can have `vetoed_by_<pool>: <reason>` and `limit_reached`, with `; ` between them.
+- `resets_at` is the latest reset time of the `RED` windows in the `RED` main, extra and veto pools, in UTC to the second. It is `null` without such a window, or if one of these windows has no reset time, for example a balance. Thus it is also `null` when only `limit_reached` gives `replace`.
 
 ## Orca usage
 
@@ -405,6 +463,35 @@ modelier leader [--policy FILE] [--current ROUTE] [--exclude ROUTE]... [--json]
 - Read the quota one time, for the metered main, extra and direct veto pools of all leaders and of the current route. Give `read_usage` the `required_windows` of these pools. For the main and extra pools of each leader, also give the window names in its `start_below`, `warn_from` and `stop_from`. Thus an absent window causes the second attempt and the problem `missing`. If only one of the pools of a leader has this window, the others also get this problem. It does not change the result.
 - The JSON output is the result of `select_leader` with `usage_problems`. The text output has one line for the current leader, the next leader, each alternative, each rejected leader and each usage problem.
 - Exit 0: the result is complete, also when the action is `handoff`. Exit 3: no next leader is available, and the text has the line `no next leader is available`. Exit 2: an option, the policy or the usage file is not valid, or the policy has no `leaders`.
+
+### Failover command
+
+```sh
+modelier failover --tier T --domain D --failed ROUTE [--limit-reached] [--author ROUTE]...
+                  [--policy FILE] [--json]
+```
+
+- Use `--limit-reached` only if the provider showed a clear usage limit message. A 429 response, a timeout, a login error or a lost process is not such a message.
+- The options `--author`, `--exclude-vendor`, `--usage`, `--usage-command`, `--max-age` and `--now` have the same rules as in `route`. `--allow-overflow` does not exist here. Without `--policy`, read the default [hook configuration](#hook) as `leader` does.
+- An unknown route in `--failed` or `--author` is an error that names only the option.
+- Read the quota one time, for the metered main, extra and direct veto pools of all routes of the cell and of the failed route. Give `read_usage` the `required_windows` of these pools. Thus the usual second attempt applies.
+- The JSON output is the result of `select_failover` with `usage_problems`. The text output starts with the line of the failed route. With `not_quota`, the next line says to find the cause first. The other lines are those of `route`.
+- Exit 0: a new route is available. Exit 3: no new route is available. Exit 2: an option, the policy or the usage file is not valid. The action does not change the exit code. Read the action before you use the new route.
+
+### Failover procedure for a leader in Orca
+
+1. Make sure that the worker stopped. Examine its files, so that you know which work is complete.
+2. Never retry work that the user cancelled.
+3. Run `modelier failover`. With `not_quota` or `unknown`, do not start the task again for quota reasons. Find the cause first.
+4. With `replace` and a `primary` route, start the same task again. Add the agent, model and effort of this route:
+
+   ```sh
+   orca orchestration worker-start --task <task> --retry-of <dispatch> \
+     --agent <agent> --model <model> --effort <effort>
+   ```
+
+   This keeps the workspace. Do not add `--effort` if the effort of the route is `null`.
+5. If `primary` is `null`, do not start a worker. Tell the user, with `resets_at` if it is not `null`.
 
 ## Scan
 
@@ -808,7 +895,7 @@ Text output has one line per pool with its grade and reason, then one line per c
 
 Send one UTF-8 JSON-RPC 2.0 message per line. The maximum input line is 1 MiB (1,048,576 bytes), including its line ending. The server discards an overlong line in bounded chunks and resumes at the next line. It flushes each reply and writes only replies to standard output. Notifications get no reply. End of input, an interrupt or a closed output ends the server quietly.
 
-`ping` returns an empty object before and after initialization. A ping does not initialize the session. After initialization, `tools/list` returns three [read-only tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) in one page. For `tools/call`, set `params.name` to the tool name and `params.arguments` to the input object.
+`ping` returns an empty object before and after initialization. A ping does not initialize the session. After initialization, `tools/list` returns four [read-only tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) in one page. For `tools/call`, set `params.name` to the tool name and `params.arguments` to the input object.
 
 The server treats `null` as an omitted field for `params`, the `tools/list` cursor and the `tools/call` arguments. Required fields still apply. For example, `route` needs a tier and domain even if `arguments` is `null`.
 
@@ -817,7 +904,8 @@ The server treats `null` as an omitted field for `params`, the `tools/list` curs
 | `route` | Required `tier` and `domain`, optional `author` array of policy route IDs | The `route --json` object, including `usage_problems`. Read only the pools for that cell. Exclude the vendors of all authors. |
 | `status` | Empty object or omitted arguments | The `status --json` object |
 | `leader` | Optional `current` route ID and optional `exclude` array of route IDs | The `leader --json` object, including `usage_problems`. Read quota only from Orca, with a maximum age of 1800 seconds. |
+| `failover` | Required `tier`, `domain` and `failed` route ID, optional `limit_reached` boolean and `author` array of policy route IDs | The `failover --json` object, including `usage_problems`. Read only the pools for that cell and the failed route, from Orca, with a maximum age of 1800 seconds. |
 
-Each call reads the hook configuration and policy again. A success gives the same object in `structuredContent` and as JSON text in `content`. A null primary or a null next leader is a successful result. The tool `leader` recommends only, and its action `unknown` is not a reason to hand off. An invalid argument, configuration or policy gives an actionable text result with `isError: true`. The next call can succeed in the same session.
+Each call reads the hook configuration and policy again. A success gives the same object in `structuredContent` and as JSON text in `content`. A null primary or a null next leader is a successful result. The tool `leader` recommends only, and its action `unknown` is not a reason to hand off. The tool `failover` also recommends only. Set `limit_reached` only for a clear usage limit message from the provider. A 429 response, a timeout, a login error or a lost process is not such a message. An invalid argument, configuration or policy gives an actionable text result with `isError: true`. The next call can succeed in the same session.
 
 Use integer or string request IDs. A malformed or overlong JSON line gives error `-32700`. An invalid request gives `-32600`, an unknown method gives `-32601` and invalid protocol parameters or an unknown tool give `-32602`. Before initialization, requests other than `initialize` and `ping` give `-32002`.

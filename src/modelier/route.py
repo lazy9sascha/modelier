@@ -24,7 +24,7 @@ _MAX_NOW = 253402214400
 
 def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: float, *,
                  exclude_vendors=(), allow_overflow=(), sessions=None, max_age=None,
-                 withheld=(), authors=()) -> dict:
+                 withheld=(), authors=(), blocked=None) -> dict:
     """Return the best route, a maximum of two alternatives, and each rejected route."""
     if tier not in TIERS:
         raise ValueError(f"unknown tier: {tier!r}")
@@ -45,6 +45,7 @@ def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: 
         excluded.add(vendor_key(policy["routes"][name]["vendor"]))
 
     withheld = set(_names(withheld, "withheld"))
+    blocked = blocked or {}
     readings = list(readings)
     grades = {}
 
@@ -60,7 +61,7 @@ def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: 
     for slot in _cell(policy, tier, domain):
         route = policy["routes"][slot["route"]]
         pool = pools[route["pool"]]
-        reason = _rejection(route, pool, pool_grade, excluded, allow_overflow)
+        reason = blocked.get(slot["route"]) or _rejection(route, pool, pool_grade, excluded, allow_overflow)
         if reason:
             rejected.append({"route": slot["route"], "agent": route["agent"],
                              "model": route["model"], "reason": reason})

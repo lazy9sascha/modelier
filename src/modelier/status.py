@@ -1,8 +1,8 @@
-"""Read one Orca snapshot for a policy or a single route."""
+"""Read one Orca snapshot for a policy, a route, a leader or a failover."""
 
 import time
-from datetime import datetime, timezone
 
+from .failover import _utc, select_failover
 from .hook import _config
 from .leader import leaders, select_leader
 from .policy import DOMAINS, load_policy
@@ -74,6 +74,12 @@ def _leader_windows(policy, current):
     return result
 
 
+def _failover_pools(policy, tier, domain, failed):
+    """The metered pools of the cell and of the stopped route."""
+    names = [slot["route"] for slot in _cell(policy, tier, domain)]
+    return _metered(policy, _route_pools(policy, [*names, failed]))
+
+
 def _usage(required):
     """Read the pools in required, a dictionary from a pool to its necessary windows."""
     if not required:
@@ -106,10 +112,14 @@ def leader(policy, current, exclude):
     return {**result, "usage_problems": usage["problems"]}
 
 
-def _utc(timestamp):
-    if timestamp is None:
-        return None
-    return datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+def failover(policy, tier, domain, failed, limit_reached, authors):
+    if any(name not in policy["routes"] for name in [failed, *authors]):
+        raise InputError("Use route IDs from the current policy in failed and author.")
+    usage = _usage(_required(policy, _failover_pools(policy, tier, domain, failed)))
+    result = select_failover(policy, tier, domain, failed, usage["readings"], time.time(),
+                             limit_reached=limit_reached, authors=authors, max_age=_MAX_AGE,
+                             withheld=usage.get("withheld", ()))
+    return {**result, "usage_problems": usage["problems"]}
 
 
 def _pool(settings, name, usage, now):

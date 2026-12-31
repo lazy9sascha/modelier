@@ -110,7 +110,7 @@ A vendor is the company that made the model. A pool is one quota. The two are di
 This version has three steps:
 
 1. `modelier leader` tells if a leader must hand off, and to which route. It only reads and recommends. [The contract](CONTRACT.md#leader-function) has the rules. This step is complete.
-2. For a worker that stopped at its limit, Modelier selects a new route without that pool.
+2. For a worker that stopped at its limit, `modelier failover` selects a new route without that pool. It only reads and recommends. A clear usage limit message or a `RED` pool shows a limit. [The contract](CONTRACT.md#failover-function) has the rules and the [procedure for a leader](CONTRACT.md#failover-procedure-for-a-leader-in-orca). This step is complete.
 3. Modelier does the handoff in Orca. The rules below apply to this step.
 
 | Event | Action |
