@@ -102,8 +102,8 @@ test('never gives the same name to two different models', () => {
   ])
   // A raw ID that is the readable name of a different ID.
   assert.deepEqual(names('Claude Opus 9.1', 'claude-opus-9-1'), [
-    'Claude Opus 9.1',
-    'claude-opus-9-1'
+    '"Claude Opus 9.1"',
+    'Claude Opus 9.1'
   ])
   // One ID two times is one model.
   assert.deepEqual(names('claude-opus-9-1', 'claude-opus-9-1'), [
@@ -137,4 +137,12 @@ test('names the services in the reason of a route', () => {
     '5h 8%, weekly 17%; OpenCode Go: weekly 3%; cellar: no reading'
   )
   assert.equal(reasonText('unmetered'), 'unmetered')
+})
+
+test('keeps an ID with a space different from the ID auto with its agent', () => {
+  const models = [
+    { model: 'auto', agent: 'cafe-cli' },
+    { model: 'auto (cafe-cli)', agent: 'bistro-cli' }
+  ]
+  assert.deepEqual(models.map(modelNames(models, 'free')), ['auto (cafe-cli)', '"auto (cafe-cli)"'])
 })

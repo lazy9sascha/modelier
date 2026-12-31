@@ -35,13 +35,15 @@ const bareId = (id: string): string => id.slice(id.lastIndexOf('/') + 1).replace
 
 /** The ID in full. The ID `auto` says nothing without its agent. */
 export function fullName({ model, agent }: Model): string {
+  // Quotes keep an ID such as `auto (bistro-cli)` different from `auto` with its agent.
+  if (/\s/.test(model)) return `"${model}"`
   return bareId(model) === 'auto' ? `${model} (${agent})` : model
 }
 
 /** The name without the provider prefix, and with `free` as a word after it. */
 function shortName({ model, agent }: Model, free: string): string {
   const bare = bareId(model)
-  if (!bare) return model
+  if (!bare || /\s/.test(model)) return fullName({ model, agent })
   const name = bare === 'auto' ? `${bare} (${agent})` : readable(bare)
   return FREE.test(model) ? `${name} (${free})` : name
 }
