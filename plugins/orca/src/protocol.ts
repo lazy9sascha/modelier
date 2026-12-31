@@ -1,4 +1,4 @@
-// The panel <-> worker contract, and the parts of `modelier status --json` that both read.
+// The panel <-> worker contract, and the parts of the `modelier` output that both read.
 
 export type Route = {
   route: string
@@ -35,15 +35,24 @@ export type Problem = { name: string; reason: string }
 
 export type Status = { pools: Pool[]; cells: Cell[]; problems: Problem[] }
 
+/** A route that can lead. It does not say who leads now. */
+export type Leader = { route: string; model: string; effort: string | null; grade: string }
+
 /** `kind` selects the advice in the panel. `message` is fixed text: it never copies output. */
 export type ReadError = {
   kind: 'not_found' | 'not_runnable' | 'timeout' | 'failed' | 'bad_data'
   message: string
+  /** The number in `message`: an exit code, or the seconds of a timeout. */
+  value?: number
+  /** Why `bad_data` is bad, if the cause is known. */
+  cause?: 'too_much' | 'unknown_schema'
 }
 
 export type State = {
   /** The last good data, kept when a later read fails. */
   data: Status | null
+  /** The next leader and its alternatives, from the read of `data`. Null if that read had none. */
+  leaders: Leader[] | null
   /** When `data` was read, in milliseconds. */
   readAt: number | null
   error: ReadError | null

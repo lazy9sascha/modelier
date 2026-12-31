@@ -1,12 +1,14 @@
-// Runs `<command> status --json` without a shell, in its own process group. Standard error is
-// discarded, because it can contain a path or an account.
+// Runs `<command> status --json` or `<command> leader --json` without a shell, in its own process
+// group. Standard error is discarded, because it can contain a path or an account.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { ReadError, Status } from './protocol.ts'
-import { parseStatus, TooMuch, UnknownSchema } from './status.ts'
+import type { Leader, ReadError, Status } from './protocol.ts'
+import { parseLeaders, parseStatus, TooMuch, UnknownSchema } from './status.ts'
 
-export type ReadResult = { data: Status } | { error: ReadError }
+export type ReadResult<T = Status> = { data: T } | { error: ReadError }
+type Failed = { error: ReadError }
+type Options = { timeoutMs?: number; signal?: AbortSignal }
 
 export const TIMEOUT_MS = 60_000
 /** Orca refuses a larger answer to a panel. */
@@ -14,18 +16,22 @@ const MAX_BYTES = 1024 * 1024
 /** Windows has no process group. There only the first process stops. */
 const GROUP = process.platform !== 'win32'
 
-function fail(kind: ReadError['kind'], message: string): ReadResult {
-  return { error: { kind, message } }
+function fail(
+  kind: ReadError['kind'],
+  message: string,
+  more: Pick<ReadError, 'value' | 'cause'> = {}
+): Failed {
+  return { error: { kind, message, ...more } }
 }
 
-const TOO_MUCH = fail('bad_data', 'modelier returned too much data.')
+const TOO_MUCH = fail('bad_data', 'modelier returned too much data.', { cause: 'too_much' })
 
 /** `spawn` does not expand `~`, and people type it in a path. */
 function expandHome(command: string): string {
   return command.startsWith('~/') ? join(homedir(), command.slice(2)) : command
 }
 
-function startError(error: unknown): ReadResult {
+function startError(error: unknown): Failed {
   return (error as { code?: unknown }).code === 'ENOENT'
     ? fail('not_found', 'The modelier command was not found.')
     : fail('not_runnable', 'Orca cannot run the modelier command.')
@@ -54,30 +60,43 @@ async function groupStopped(pid: number): Promise<void> {
   }
 }
 
-function outcome(code: number | null, stdout: Buffer): ReadResult {
-  // Exit 3 means that no cell has a route. Its object is still good data.
+function outcome<T>(
+  code: number | null,
+  stdout: Buffer,
+  parse: (output: string) => T
+): ReadResult<T> {
+  // Exit 3 means that no cell has a route, or no leader is next. The object is still good data.
   if (code === 0 || (code === 3 && stdout.length > 0)) {
     try {
       // A wrong byte must not become a replacement character in a name.
-      return { data: parseStatus(new TextDecoder('utf-8', { fatal: true }).decode(stdout)) }
+      return { data: parse(new TextDecoder('utf-8', { fatal: true }).decode(stdout)) }
     } catch (problem) {
       if (problem instanceof TooMuch) return TOO_MUCH
-      return fail(
-        'bad_data',
-        problem instanceof UnknownSchema
-          ? 'modelier returned a data format that this plugin does not know.'
-          : 'modelier did not return valid data.'
-      )
+      if (problem instanceof UnknownSchema) {
+        const message = 'modelier returned a data format that this plugin does not know.'
+        return fail('bad_data', message, { cause: 'unknown_schema' })
+      }
+      return fail('bad_data', 'modelier did not return valid data.')
     }
   }
-  const exit = code === null ? '' : ` with exit code ${code}`
-  return fail('failed', `modelier stopped${exit}.`)
+  if (code === null) return fail('failed', 'modelier stopped.')
+  return fail('failed', `modelier stopped with exit code ${code}.`, { value: code })
 }
 
-export function readStatus(
+export function readStatus(command: string, options: Options = {}): Promise<ReadResult> {
+  return run(command, 'status', parseStatus, options)
+}
+
+export function readLeaders(command: string, options: Options = {}): Promise<ReadResult<Leader[]>> {
+  return run(command, 'leader', parseLeaders, options)
+}
+
+function run<T>(
   command: string,
-  options: { timeoutMs?: number; signal?: AbortSignal } = {}
-): Promise<ReadResult> {
+  name: 'status' | 'leader',
+  parse: (output: string) => T,
+  options: Options
+): Promise<ReadResult<T>> {
   const { timeoutMs = TIMEOUT_MS, signal } = options
   const aborted = fail('failed', 'The read was stopped.')
   if (signal?.aborted) return Promise.resolve(aborted)
@@ -85,7 +104,7 @@ export function readStatus(
   return new Promise((resolve) => {
     let child: ChildProcess
     try {
-      child = spawn(expandHome(command), ['status', '--json'], {
+      child = spawn(expandHome(command), [name, '--json'], {
         cwd: homedir(),
         detached: GROUP,
         stdio: ['ignore', 'pipe', 'ignore'],
@@ -97,9 +116,9 @@ export function readStatus(
 
     const chunks: Buffer[] = []
     let bytes = 0
-    let stopped: ReadResult | undefined
+    let stopped: Failed | undefined
 
-    const stop = (result: ReadResult) => {
+    const stop = (result: Failed) => {
       if (stopped) return
       stopped = result
       kill(child)
@@ -107,12 +126,12 @@ export function readStatus(
     }
     const onAbort = () => stop(aborted)
     const seconds = Math.round(timeoutMs / 1000)
-    const timer = setTimeout(
-      () => stop(fail('timeout', `modelier did not answer in ${seconds} seconds.`)),
-      timeoutMs
-    )
+    const late = fail('timeout', `modelier did not answer in ${seconds} seconds.`, {
+      value: seconds
+    })
+    const timer = setTimeout(() => stop(late), timeoutMs)
     signal?.addEventListener('abort', onAbort)
-    const finish = (result: ReadResult) => {
+    const finish = (result: ReadResult<T>) => {
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
       resolve(result)
@@ -132,7 +151,7 @@ export function readStatus(
       const { pid } = child
       if (pid === undefined) return
       void groupStopped(pid).then(() =>
-        finish(stopped ?? outcome(code, Buffer.concat(chunks)))
+        finish(stopped ?? outcome(code, Buffer.concat(chunks), parse))
       )
     })
   })

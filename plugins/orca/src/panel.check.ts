@@ -1,49 +1,60 @@
 // `orca plugin check` renders the panel once per scenario. Each one answers `status.get` itself.
 // The command does not exist, so the worker that check mounts never runs a real modelier.
+// A scenario cannot set the language of Orca, so check draws only English. `panel.test.tsx` draws
+// the Korean panel.
 import { defineCheck } from 'orca/testing'
-import { output } from './fixture.ts'
+import { leaderOutput, output } from './fixture.ts'
 import type { Cell, Route, State, Status } from './protocol.ts'
-import { parseStatus } from './status.ts'
+import { parseLeaders, parseStatus } from './status.ts'
 
 const example = parseStatus(JSON.stringify(output))
+const leaders = parseLeaders(JSON.stringify(leaderOutput))
 const READ_AT = Date.now()
 const inHours = (hours: number) => READ_AT + hours * 3_600_000
 
-function cell(domain: string, route: Partial<Route>): Cell {
+function cell(tier: string, domain: string, route: Partial<Route>): Cell {
   const [first] = example.cells
-  return { ...first, domain, primary: { ...first.primary!, ...route } }
+  return { ...first, tier, domain, primary: { ...first.primary!, ...route } }
 }
 
-// More rows than the contract example, to see the tables in a narrow side bar.
+// Long names and each form of a card, to see them in a narrow side bar.
 const data: Status = {
   ...example,
   pools: [
     {
+      pool: 'cafe',
+      grade: 'RED',
+      expiring: false,
+      unmetered: false,
+      windows: [{ window: 'weekly', usedPct: 91, resetsAt: inHours(40) }]
+    },
+    {
       pool: 'bistro',
       grade: 'GREEN',
-      expiring: false,
+      expiring: true,
       unmetered: false,
       windows: [
         { window: '5h', usedPct: 8, resetsAt: inHours(3) },
-        { window: 'weekly', usedPct: 17, resetsAt: inHours(120) }
+        { window: 'weekly', usedPct: 17, resetsAt: inHours(12) },
+        { window: 'monthly', usedPct: null, resetsAt: null }
       ]
-    },
-    {
-      pool: 'cafe',
-      grade: 'RED',
-      expiring: true,
-      unmetered: false,
-      windows: [{ window: 'weekly', usedPct: 91, resetsAt: inHours(40) }]
     },
     { pool: 'grocer', grade: 'GREEN', expiring: false, unmetered: true, windows: [] }
   ],
   cells: [
-    // One row for these five domains.
-    ...['*', 'coding', 'reasoning', 'planning', 'writing'].map((domain) => cell(domain, {})),
+    cell('frontier', 'coding', { model: 'claude-opus-9-1' }),
+    // One group for these domains.
+    ...['*', 'coding', 'reasoning', 'planning', 'writing'].map((domain) =>
+      cell('standard', domain, {})
+    ),
     // A free model and a paid model with the same long name.
-    cell('korean', { route: 'grocer/free', model: 'grocer/greengrocer-v4.1-flash-free' }),
-    cell('visual', { route: 'grocer/paid', model: 'grocer-go/greengrocer-v4.1-flash' }),
-    { ...example.cells[0], domain: 'review', primary: null }
+    cell('fast', 'coding', {
+      route: 'grocer/free',
+      model: 'grocer/greengrocer-v4.1-flash-free',
+      grade: 'AMBER'
+    }),
+    cell('fast', 'visual', { route: 'grocer/paid', model: 'grocer-go/greengrocer-v4.1-flash' }),
+    { ...example.cells[0], tier: 'trivial', domain: '*', primary: null }
   ]
 }
 
@@ -51,20 +62,29 @@ function scenario(state: Partial<State>) {
   return {
     settings: { command: 'modelier-absent-in-check' },
     requests: {
-      'status.get': { data: null, readAt: null, error: null, loading: false, ...state }
+      'status.get': {
+        data: null,
+        leaders: null,
+        readAt: null,
+        error: null,
+        loading: false,
+        ...state
+      }
     }
   }
 }
 
 export default defineCheck({
   reading: scenario({ loading: true }),
-  read: scenario({ data, readAt: READ_AT }),
+  read: scenario({ data, leaders, readAt: READ_AT }),
+  withoutLeaders: scenario({ data, readAt: READ_AT }),
   missing: scenario({
     error: { kind: 'not_found', message: 'The modelier command was not found.' }
   }),
   stale: scenario({
     data: { ...data, problems: [{ name: 'bistro', reason: 'too_old' }] },
+    leaders,
     readAt: READ_AT,
-    error: { kind: 'failed', message: 'modelier stopped with exit code 2.' }
+    error: { kind: 'failed', message: 'modelier stopped with exit code 2.', value: 2 }
   })
 })

@@ -1,28 +1,204 @@
-// The codes of modelier in plain English. An unknown code shows as it is.
+// All text of the panel, in English and Korean. The status bar uses the English `why`.
+// `ko` has the type of `en`, so the type check finds a missing translation. A code of modelier
+// that is not in a table shows as it is.
+import type { ReadError } from './protocol.ts'
 
-/** Why a route is rejected. */
-export function why(reason: string): string {
-  const after = (prefix: string) => reason.slice(prefix.length)
-  if (reason === 'pool_RED') return 'The pool is RED.'
-  if (reason === 'pool_UNKNOWN') return 'The pool is UNKNOWN.'
-  if (reason === 'excluded_vendor') return 'The vendor is excluded.'
-  if (reason === 'overflow_not_permitted') {
-    return 'The pool is RED, and paid extra use is not permitted.'
+function pick<T extends Record<string, string>>(table: T, code: string): string {
+  return Object.hasOwn(table, code) ? table[code] : code
+}
+
+/** The pool in `vetoed_by_<pool>` or `limited_by_<pool>`. */
+const after = (reason: string, prefix: string) => reason.slice(prefix.length)
+
+const en = {
+  reading: 'Reading…',
+  noData: 'No data.',
+  /** The text before and after a time. */
+  read: ['Read ', ''] as [string, string],
+  oldData: ['Old data, read ', ''] as [string, string],
+  readAgain: 'Read again',
+  noAnswer: 'The plugin worker did not answer',
+  pressAgain: 'Press "Read again".',
+  readFailed: 'Read failed',
+  error: (error: ReadError): string => error.message,
+  install: 'To install it, run this in a copy of the modelier repository:',
+  findPath: 'Orca can have a shorter PATH than your terminal. To find the full path, run:',
+  setPath: 'Put the full path in this plugin\'s setting "modelier command".',
+  seeCause: 'To see the cause, run "modelier status" in a terminal.',
+  usageProblems: 'Usage problems',
+  problems: {
+    too_old: 'The quota reading is too old.',
+    bad_value: 'The quota data is not valid.',
+    unavailable: 'Orca cannot read this quota.',
+    missing: 'Orca has no reading.',
+    command_failed: 'The quota command failed.'
+  },
+  noDataYet: 'No data yet',
+
+  sections: 'Sections',
+  models: 'Models',
+  usage: 'Usage',
+
+  leader: 'Leader',
+  noLeader: 'No leader is available.',
+  nextLeader: 'Next: ',
+  tiers: { frontier: 'Hard', standard: 'Normal', fast: 'Quick', trivial: 'Tiny' },
+  effort: 'Effort ',
+  ifBlocked: 'If blocked: ',
+  noBackup: 'none',
+  notUsed: 'Not used: ',
+  noRoute: 'No route is available.',
+  noCoding: 'This level has no model for coding.',
+  noTasks: 'No tasks.',
+  details: 'Details',
+  tasks: 'Tasks',
+  domain: 'Domain',
+  /** The domain `*`. */
+  other: 'other',
+  noRouteShort: 'no route',
+  selected: 'Selected',
+  alternatives: 'Alternatives',
+  rejected: 'Rejected',
+  none: 'None.',
+  free: 'Free',
+
+  grades: {
+    GREEN: 'Plenty',
+    AMBER: 'Go easy',
+    RED: 'Stop',
+    DEGRADED: 'Problem',
+    UNKNOWN: 'Unknown'
+  },
+  useSoon: 'Use soon',
+  resetsSoon: 'Resets soon',
+  noPools: 'No pools.',
+  noLimit: 'No limit',
+  unknown: 'unknown',
+  left: (percent: number): string => `${percent}% left`,
+  resets: ['resets ', ''] as [string, string],
+  windows: { '5h': '5-hour', weekly: 'Weekly', monthly: 'Monthly' },
+
+  /** Why a route is rejected. */
+  why: (reason: string): string => {
+    if (reason === 'pool_RED') return 'The pool is RED.'
+    if (reason === 'pool_UNKNOWN') return 'The pool is UNKNOWN.'
+    if (reason === 'excluded_vendor') return 'The vendor is excluded.'
+    if (reason === 'overflow_not_permitted') {
+      return 'The pool is RED, and paid extra use is not permitted.'
+    }
+    if (reason.startsWith('vetoed_by_')) {
+      return `Pool ${after(reason, 'vetoed_by_')} is RED and blocks it.`
+    }
+    if (reason.startsWith('limited_by_')) return `Pool ${after(reason, 'limited_by_')} limits it.`
+    return reason
   }
-  if (reason.startsWith('vetoed_by_')) return `Pool ${after('vetoed_by_')} is RED and blocks it.`
-  if (reason.startsWith('limited_by_')) return `Pool ${after('limited_by_')} limits it.`
-  return reason
 }
 
-const PROBLEMS = new Map([
-  ['too_old', 'The quota reading is too old.'],
-  ['bad_value', 'The quota data is not valid.'],
-  ['unavailable', 'Orca cannot read this quota.'],
-  ['missing', 'Orca has no reading.'],
-  ['command_failed', 'The quota command failed.']
-])
+export type Words = typeof en
 
-/** Why modelier could not use a quota reading. */
-export function problemText(reason: string): string {
-  return PROBLEMS.get(reason) ?? reason
+const ko: Words = {
+  reading: '읽는 중…',
+  noData: '데이터가 없습니다.',
+  read: ['', ' 읽음'],
+  oldData: ['이전 데이터, ', ' 읽음'],
+  readAgain: '다시 읽기',
+  noAnswer: '플러그인 작업자가 응답하지 않았습니다',
+  pressAgain: '"다시 읽기"를 누르세요.',
+  readFailed: '읽기 실패',
+  error: ({ kind, value, cause }) => {
+    if (kind === 'not_found') return 'modelier 명령을 찾지 못했습니다.'
+    if (kind === 'not_runnable') return 'Orca가 modelier 명령을 실행할 수 없습니다.'
+    if (kind === 'timeout') return `modelier가 ${value}초 안에 응답하지 않았습니다.`
+    if (kind === 'failed') {
+      return value === undefined
+        ? 'modelier가 중단되었습니다.'
+        : `modelier가 중단되었습니다. 종료 코드: ${value}`
+    }
+    if (cause === 'too_much') return 'modelier가 너무 많은 데이터를 보냈습니다.'
+    if (cause === 'unknown_schema') return '이 플러그인이 모르는 데이터 형식입니다.'
+    return 'modelier의 데이터가 올바르지 않습니다.'
+  },
+  install: '설치하려면 modelier 저장소 복사본에서 다음 명령을 실행하세요:',
+  findPath: 'Orca의 PATH는 터미널보다 짧을 수 있습니다. 전체 경로를 찾으려면 실행하세요:',
+  setPath: '이 플러그인의 "modelier command" 설정에 전체 경로를 넣으세요.',
+  seeCause: '원인을 보려면 터미널에서 "modelier status"를 실행하세요.',
+  usageProblems: '사용량 문제',
+  problems: {
+    too_old: '사용량 정보가 너무 오래되었습니다.',
+    bad_value: '사용량 데이터가 올바르지 않습니다.',
+    unavailable: 'Orca가 이 사용량을 읽을 수 없습니다.',
+    missing: 'Orca에 읽은 값이 없습니다.',
+    command_failed: '사용량 명령이 실패했습니다.'
+  },
+  noDataYet: '아직 데이터가 없습니다',
+
+  sections: '구분',
+  models: '배정',
+  usage: '사용량',
+
+  leader: '리더',
+  noLeader: '지금 쓸 수 있는 리더가 없습니다.',
+  nextLeader: '다음 순서: ',
+  tiers: { frontier: '어려운 일', standard: '보통 일', fast: '빠른 일', trivial: '아주 간단한 일' },
+  effort: '추론 강도 ',
+  ifBlocked: '막히면 ',
+  noBackup: '없음',
+  notUsed: '제외: ',
+  noRoute: '쓸 수 있는 경로가 없습니다.',
+  noCoding: '이 단계에는 코딩용 모델이 없습니다.',
+  noTasks: '작업이 없습니다.',
+  details: '자세히',
+  tasks: '작업',
+  domain: '분야',
+  other: '그 밖',
+  noRouteShort: '경로 없음',
+  selected: '선택됨',
+  alternatives: '대안',
+  rejected: '제외됨',
+  none: '없음',
+  free: '무료',
+
+  grades: {
+    GREEN: '여유',
+    AMBER: '아껴 쓰기',
+    RED: '멈춤',
+    DEGRADED: '문제 있음',
+    UNKNOWN: '모름'
+  },
+  useSoon: '곧 리셋, 먼저 쓰기',
+  resetsSoon: '곧 리셋',
+  noPools: '서비스가 없습니다.',
+  noLimit: '제한 없음',
+  unknown: '모름',
+  left: (percent) => `${percent}% 남음`,
+  resets: ['리셋 ', ''],
+  windows: { '5h': '5시간', weekly: '주간', monthly: '월간' },
+
+  why: (reason) => {
+    if (reason === 'pool_RED') return '한도가 멈춤 상태입니다.'
+    if (reason === 'pool_UNKNOWN') return '한도 상태를 알 수 없습니다.'
+    if (reason === 'excluded_vendor') return '제외한 공급사입니다.'
+    if (reason === 'overflow_not_permitted') {
+      return '한도가 멈춤 상태이고, 유료 추가 사용은 허용되지 않습니다.'
+    }
+    if (reason.startsWith('vetoed_by_')) {
+      return `${after(reason, 'vetoed_by_')} 한도가 멈춤 상태라서 막혔습니다.`
+    }
+    if (reason.startsWith('limited_by_')) {
+      return `${after(reason, 'limited_by_')} 한도의 제한을 받습니다.`
+    }
+    return reason
+  }
 }
+
+/** The text for one locale of Orca: Korean for `ko` and `ko-*`, or else English. */
+export function words(locale: string): Words {
+  return /^ko(-|$)/i.test(locale) ? ko : en
+}
+
+export const why = en.why
+
+export const gradeText = (t: Words, grade: string): string => pick(t.grades, grade)
+export const windowText = (t: Words, window: string): string => pick(t.windows, window)
+export const problemText = (t: Words, reason: string): string => pick(t.problems, reason)
+export const tierText = (t: Words, tier: string): string => pick(t.tiers, tier)

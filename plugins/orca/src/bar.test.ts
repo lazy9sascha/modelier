@@ -7,6 +7,7 @@ import { parseStatus } from './status.ts'
 const data = parseStatus(JSON.stringify(output))
 const state = (change: Partial<Cell>, pools = data.pools): State => ({
   data: { ...data, pools, cells: [{ ...data.cells[0], ...change }] } satisfies Status,
+  leaders: null,
   readAt: 0,
   error: null,
   loading: false

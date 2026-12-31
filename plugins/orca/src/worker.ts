@@ -1,8 +1,8 @@
-// Reads `modelier status --json` on a timer and on request. It keeps the result in memory only.
+// Reads the status and the leaders on a timer and on request. It keeps the result in memory only.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { BAR_ITEM, barItem } from './bar.ts'
 import type { State } from './protocol.ts'
-import { readStatus } from './read.ts'
+import { readLeaders, readStatus } from './read.ts'
 
 const DEFAULT_MINUTES = 10
 const MIN_MINUTES = 5
@@ -11,7 +11,7 @@ const MAX_MINUTES = 1440
 let stop = (): void => {}
 
 export default function activate(orca: OrcaWorkerApi): void {
-  const state: State = { data: null, readAt: null, error: null, loading: false }
+  const state: State = { data: null, leaders: null, readAt: null, error: null, loading: false }
   const abort = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   let running = false
@@ -58,10 +58,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     clearTimeout(timer)
     do {
       again = false
-      const result = await readStatus(await command(), { signal: abort.signal })
+      const path = await command()
+      const [result, leaders] = await Promise.all([
+        readStatus(path, { signal: abort.signal }),
+        readLeaders(path, { signal: abort.signal })
+      ])
       if (abort.signal.aborted) return
       if ('data' in result) {
         state.data = result.data
+        // A failed leader read is not an error: an older modelier or policy has no leaders. The
+        // old leaders do not go with the new data.
+        state.leaders = 'data' in leaders ? leaders.data : null
         state.readAt = Date.now()
         state.error = null
       } else {

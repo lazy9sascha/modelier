@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
-import { output } from './fixture.ts'
-import { LIMITS, parseStatus, TooMuch } from './status.ts'
+import { leaderOutput, output } from './fixture.ts'
+import { LIMITS, parseLeaders, parseStatus, TooMuch, UnknownSchema } from './status.ts'
 
 type Loose = any
 
@@ -118,4 +118,77 @@ test('takes data at each limit and refuses one more', () => {
   }
   // A quote is two characters in what Orca draws.
   assert.ok(isTooMuch(changed((v) => (primary(v).model = '"'.repeat(129)))))
+})
+
+function changedLeaders(change: (value: Loose) => void): string {
+  const value: Loose = structuredClone(leaderOutput)
+  change(value)
+  return JSON.stringify(value)
+}
+
+test('gives the next leader and then the alternatives, with the fields that show', () => {
+  assert.deepEqual(parseLeaders(JSON.stringify(leaderOutput)), [
+    { route: 'bistro/chef', model: 'bistro-grand', effort: 'high', grade: 'GREEN' },
+    { route: 'cellar/sommelier', model: 'cellar-reserve', effort: 'high', grade: 'AMBER' }
+  ])
+  const none = changedLeaders((v) => {
+    v.next = null
+    v.alternatives = []
+  })
+  assert.deepEqual(parseLeaders(none), [])
+})
+
+test('refuses a leader object with a wrong type, an unknown grade or an unknown schema', () => {
+  const changes: Record<string, (v: Loose) => void> = {
+    'current is missing': (v) => delete v.current,
+    'current route is a number': (v) => (v.current.route = 1),
+    'current grade is unknown': (v) => (v.current.grade = 'BLUE'),
+    'current action is missing': (v) => delete v.current.action,
+    'current reason is a number': (v) => (v.current.reason = 1),
+    'next is missing': (v) => delete v.next,
+    'alternatives is null': (v) => (v.alternatives = null),
+    'rejected is missing': (v) => delete v.rejected,
+    'usage_problems is missing': (v) => delete v.usage_problems,
+    'model is a number': (v) => (v.next.model = 1),
+    'agent is missing': (v) => delete v.next.agent,
+    'effort is missing': (v) => delete v.next.effort,
+    'emergency is a text': (v) => (v.next.emergency = 'no'),
+    'grade is unknown': (v) => (v.alternatives[0].grade = 'BLUE')
+  }
+  const taken = Object.entries(changes).filter(([, change]) => {
+    try {
+      parseLeaders(changedLeaders(change))
+      return true
+    } catch {
+      return false
+    }
+  })
+  assert.deepEqual(
+    taken.map(([name]) => name),
+    []
+  )
+  assert.throws(
+    () => parseLeaders(changedLeaders((v) => (v.schema = 2))),
+    (error) => error instanceof UnknownSchema
+  )
+})
+
+test('takes a leader object at each limit and refuses one more', () => {
+  const turned = { route: 'cafe/grand', agent: 'cafe-cli', model: 'cafe-grand', reason: 'pool_RED' }
+  const lists: Record<string, [number, (v: Loose, count: number) => void]> = {
+    alternatives: [LIMITS.routes, (v, n) => (v.alternatives = times(n, v.next))],
+    rejected: [LIMITS.routes, (v, n) => (v.rejected = times(n, turned))],
+    problems: [
+      LIMITS.problems,
+      (v, n) => (v.usage_problems = times(n, { pool: 'bistro', reason: 'too_old' }))
+    ],
+    text: [LIMITS.text, (v, n) => (v.next.model = 'm'.repeat(n))]
+  }
+  for (const [limit, change] of Object.values(lists)) {
+    parseLeaders(changedLeaders((v) => change(v, limit)))
+    assert.throws(
+      () => parseLeaders(changedLeaders((v) => change(v, limit + 1))),
+      (error) => error instanceof TooMuch
+    )
+  }
 })

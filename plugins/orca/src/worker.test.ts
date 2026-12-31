@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
-import { output } from './fixture.ts'
+import { leaderOutput, output } from './fixture.ts'
 import * as main from './worker.ts'
 
 async function until(done: () => boolean): Promise<void> {
@@ -22,7 +22,10 @@ async function run(
   const folder = mkdtempSync(join(tmpdir(), 'modelier-fake-'))
   const file = join(folder, 'modelier')
   writeFileSync(join(folder, 'status.json'), JSON.stringify(output))
-  writeFileSync(file, `#!/bin/sh\n${body(folder)}\n`)
+  writeFileSync(join(folder, 'leader.json'), JSON.stringify(leaderOutput))
+  // `body` is the status command. The leader command fails without its file.
+  const leader = `[ "$1" = leader ] && { cat "${folder}/leader.json" || exit 2; exit 0; }`
+  writeFileSync(file, `#!/bin/sh\n${leader}\n${body(folder)}\n`)
   chmodSync(file, 0o755)
   const worker = await mountWorker(main, { host: mockHost({ settings: { command: file } }) })
   try {
@@ -74,11 +77,15 @@ if (process.platform !== 'win32') {
         await until(() => updates(worker).length === 1)
         const first = await worker.request('status.get')
         writeFileSync(join(folder, 'broken'), '')
+        // The leader command still works. Its new answer must not go with the old data.
+        const other = JSON.stringify(leaderOutput).replaceAll('bistro-grand', 'bistro-other')
+        writeFileSync(join(folder, 'leader.json'), other)
         await worker.request('status.read')
         await until(() => updates(worker).length === 2)
         const state = await worker.request('status.get')
         assert.equal(state.error?.kind, 'failed')
         assert.deepEqual(state.data, first.data)
+        assert.deepEqual(state.leaders, first.leaders)
         assert.equal(state.readAt, first.readAt)
       }
     )
@@ -98,6 +105,51 @@ if (process.platform !== 'win32') {
         assert.equal(state.error?.kind, 'bad_data')
         assert.deepEqual(state.data, first.data)
         assert.equal(state.readAt, first.readAt)
+      }
+    )
+  })
+
+  void test('gives the leaders, and drops them without an error when their read fails', async () => {
+    await run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await until(() => updates(worker).length === 1)
+        const first = await worker.request('status.get')
+        assert.deepEqual(
+          first.leaders?.map((leader) => leader.model),
+          ['bistro-grand', 'cellar-reserve']
+        )
+        rmSync(join(folder, 'leader.json'))
+        await worker.request('status.read')
+        await until(() => updates(worker).length === 2)
+        const state = await worker.request('status.get')
+        assert.equal(state.leaders, null)
+        assert.equal(state.error, null)
+        assert.deepEqual(state.data, first.data)
+        assert.equal(updates(worker)[1].tone, updates(worker)[0].tone)
+      }
+    )
+  })
+
+  void test('runs the two commands at the same time', async () => {
+    await run(
+      // The status waits for the mark of the leader command, so one after the other never ends.
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await until(() => updates(worker).length === 1)
+        const script = [
+          '#!/bin/sh',
+          `: > "${folder}/$1.started"`,
+          'other=status; [ "$1" = status ] && other=leader',
+          `while [ ! -e "${folder}/$other.started" ]; do sleep 0.01; done`,
+          `cat "${folder}/$1.json"`
+        ]
+        writeFileSync(join(folder, 'modelier'), script.join('\n'))
+        await worker.request('status.read')
+        await until(() => updates(worker).length === 2)
+        const state = await worker.request('status.get')
+        assert.equal(state.error, null)
+        assert.equal(state.leaders?.length, 2)
       }
     )
   })

@@ -2,8 +2,8 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, test } from 'orca/testing'
-import { output } from './fixture.ts'
-import { readStatus, type ReadResult } from './read.ts'
+import { leaderOutput, output } from './fixture.ts'
+import { readLeaders, readStatus, type ReadResult } from './read.ts'
 
 const folders: string[] = []
 afterEach(() => {
@@ -11,11 +11,11 @@ afterEach(() => {
 })
 
 /** A fake command: a shell script, after a check of its two arguments. */
-function fake(body: string): string {
+function fake(body: string, name = 'status'): string {
   const folder = mkdtempSync(join(tmpdir(), 'modelier-fake-'))
   folders.push(folder)
   const file = join(folder, 'fake modelier')
-  writeFileSync(file, `#!/bin/sh\n[ "$*" = "status --json" ] || exit 9\n${body}\n`)
+  writeFileSync(file, `#!/bin/sh\n[ "$*" = "${name} --json" ] || exit 9\n${body}\n`)
   chmodSync(file, 0o755)
   return file
 }
@@ -23,7 +23,7 @@ function fake(body: string): string {
 const print = (value: unknown, exit = 0): string =>
   `cat <<'END'\n${JSON.stringify(value)}\nEND\nexit ${exit}`
 
-const errorOf = (result: ReadResult) => ('error' in result ? result.error : undefined)
+const errorOf = (result: ReadResult<unknown>) => ('error' in result ? result.error : undefined)
 
 /** A shell script cannot be the fake command on Windows. */
 const shellTest = (name: string, fn: () => Promise<void>) => {
@@ -67,13 +67,15 @@ shellTest('never copies standard error', async () => {
   const body = 'echo "/home/chef/policy.json chef@example.com" >&2\nexit 2'
   assert.deepEqual(errorOf(await readStatus(fake(body))), {
     kind: 'failed',
-    message: 'modelier stopped with exit code 2.'
+    message: 'modelier stopped with exit code 2.',
+    value: 2
   })
 })
 
 shellTest('refuses an unknown schema and bad data', async () => {
   const unknown = errorOf(await readStatus(fake(print({ ...output, schema: 2 }))))
   assert.match(unknown?.message ?? '', /does not know/)
+  assert.equal(unknown?.cause, 'unknown_schema')
   assert.equal(errorOf(await readStatus(fake('echo not-json')))?.kind, 'bad_data')
   assert.equal(errorOf(await readStatus(fake(print({ schema: 1 }))))?.kind, 'bad_data')
   assert.equal(errorOf(await readStatus(fake('exit 3')))?.kind, 'failed')
@@ -84,6 +86,7 @@ shellTest('stops a command that takes too long, also with a child that keeps the
   const started = Date.now()
   const result = await readStatus(fake('sleep 5 &\nsleep 5'), { timeoutMs: 200 })
   assert.equal(errorOf(result)?.kind, 'timeout')
+  assert.equal(errorOf(result)?.value, 0)
   assert.ok(Date.now() - started < 4000)
 })
 
@@ -188,6 +191,25 @@ shellTest('says that there is too much data above a limit', async () => {
   const value = { ...output, cells: Array(49).fill(output.cells[0]) }
   assert.deepEqual(errorOf(await readStatus(fake(print(value)))), {
     kind: 'bad_data',
-    message: 'modelier returned too much data.'
+    message: 'modelier returned too much data.',
+    cause: 'too_much'
   })
+})
+
+shellTest('reads the leaders, also with exit 3', async () => {
+  const good = await readLeaders(fake(print(leaderOutput), 'leader'))
+  assert.ok('data' in good)
+  assert.deepEqual(
+    good.data.map((leader) => leader.model),
+    ['bistro-grand', 'cellar-reserve']
+  )
+  const none = { ...leaderOutput, next: null, alternatives: [] }
+  const result = await readLeaders(fake(print(none, 3), 'leader'))
+  assert.ok('data' in result)
+  assert.deepEqual(result.data, [])
+})
+
+shellTest('gives an error for a modelier or a policy without leaders', async () => {
+  assert.equal(errorOf(await readLeaders(fake('exit 2', 'leader')))?.kind, 'failed')
+  assert.equal(errorOf(await readLeaders(fake(print(output), 'leader')))?.kind, 'bad_data')
 })

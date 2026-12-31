@@ -2,17 +2,22 @@
 
 This plugin shows your quota and the model that modelier selects for each task.
 
-- **Panel `modelier`:** the pools and the tasks. The cells of one tier share a row when they have the same route and effort. `other` is the domain `*`, and `free · name` is a model with the name `name-free`. Select a row, then a domain, to see its other routes.
+- **Panel `modelier`:** two tabs of cards, in Korean when the language of Orca is Korean, or else in English.
+  - **Models:** one card for the next leader, and one card for each tier: `Hard` (`frontier`), `Normal` (`standard`), `Quick` (`fast`) and `Tiny` (`trivial`). A card shows the model for `coding`, or for `*` without it, and the next route. **Details** has the other routes, rejections and warnings of each cell of the tier. `other` is the domain `*`.
+  - **Usage:** one card for each pool, with the percentage that is left in each window. `RED` pools are last.
+  - The grades show as `Plenty` (`GREEN`), `Go easy` (`AMBER`), `Stop` (`RED`), `Problem` (`DEGRADED`) and `Unknown` (`UNKNOWN`).
 - **Status bar:** the model for `standard/coding`. Press it to read again.
 - **MCP server `modelier`:** for the agents that Orca starts.
 
-The plugin runs `modelier status --json`. It has no selection rule or quota rule of its own, and it saves no data.
+The plugin runs `modelier status --json` and `modelier leader --json` at the same time. It has no selection rule or quota rule of its own, and it saves no data. It does not know which agent leads now.
 
-Orca can draw only a limited panel. The plugin refuses more than 100 pools, 100 windows in all pools, 48 cells, 100 usage problems, 50 routes in one list of a cell, 20 warnings in a cell or 256 characters in a text. A quote or a backslash counts as two characters.
+The panel has no leader card if the leader command fails, for example with an older modelier or with a policy without `leaders`.
+
+Orca can draw only a limited panel. The plugin refuses more than 100 pools, 100 windows in all pools, 48 cells, 100 usage problems, 50 routes in one list of a cell or of the leader object, 20 warnings in a cell or 256 characters in a text. A quote or a backslash counts as two characters. For the same reason, the details of only one tier are open at a time.
 
 ## Setup
 
-1. In a copy of this repository, run `pip install .`. The version must have the `status` and `mcp` commands.
+1. In a copy of this repository, run `pip install .`. The version must have the `status` and `mcp` commands. The leader card also needs the `leader` command.
 2. modelier finds your policy in `~/.config/modelier/config.json`, the file that the Claude Code hook also uses. The panel and the MCP server need it.
 3. Add this folder in Orca and approve it.
 4. Orca can have a shorter `PATH` than your terminal. If the panel cannot find modelier, run `command -v modelier` (Windows: `where modelier`). Put the result in the plugin setting **modelier command**.
@@ -28,3 +33,5 @@ orca plugin check plugins/orca
 ```
 
 The tests use a shell script as a fake command. Tests that need it do not run on Windows.
+
+All panel text is in `src/words.ts`. `orca plugin check` draws the panel only in English, so the tests in `src/panel.test.tsx` draw the Korean panel.

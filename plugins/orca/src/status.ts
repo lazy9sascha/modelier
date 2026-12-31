@@ -1,6 +1,7 @@
-// Reads the object of `modelier status --json`. It refuses a wrong type, also in a field that the
-// plugin does not show, and copies only the fields that the plugin shows.
-import type { Cell, Pool, Problem, Rejected, Route, Status, Window } from './protocol.ts'
+// Reads the objects of `modelier status --json` and `modelier leader --json`. It refuses a wrong
+// type, also in a field that the plugin does not show, and copies only the fields that the plugin
+// shows.
+import type { Cell, Leader, Pool, Problem, Rejected, Route, Status, Window } from './protocol.ts'
 
 export class UnknownSchema extends Error {}
 export class TooMuch extends Error {}
@@ -12,7 +13,7 @@ export const LIMITS = {
   windows: 100,
   /** 4 tiers and 12 domains. */
   cells: 48,
-  /** In each list of a cell. */
+  /** In each list of a cell or of the leader object. */
   routes: 50,
   /** In each cell. */
   warnings: 20,
@@ -141,13 +142,48 @@ function problem(value: unknown): Problem {
   return { name: text(item.pool ?? item.source), reason: text(item.reason) }
 }
 
+function leader(value: unknown): Leader {
+  const item = object(value)
+  text(item.agent)
+  text(item.vendor)
+  text(item.pool)
+  flag(item.emergency)
+  text(item.reason)
+  return {
+    route: text(item.route),
+    model: text(item.model),
+    effort: orNull(item.effort, text),
+    grade: grade(item.grade)
+  }
+}
+
+function output(json: string): Json {
+  const data = object(JSON.parse(json))
+  if (data.schema !== 1) throw new UnknownSchema()
+  return data
+}
+
+/** The next leader, then its alternatives. It throws as `parseStatus` does. */
+export function parseLeaders(json: string): Leader[] {
+  const data = output(json)
+  const current = object(data.current)
+  orNull(current.route, text)
+  orNull(current.grade, grade)
+  orNull(current.action, text)
+  orNull(current.reason, text)
+  list(data.rejected, LIMITS.routes).map(rejected)
+  list(data.usage_problems, LIMITS.problems).map(problem)
+  const next = orNull(data.next, leader)
+  const others = list(data.alternatives, LIMITS.routes).map(leader)
+  return next ? [next, ...others] : []
+}
+
 /**
  * Throws `UnknownSchema` for another schema, `TooMuch` above a limit, and `Error` for data that
  * is not in the contract.
  */
-export function parseStatus(output: string): Status {
-  const data = object(JSON.parse(output))
-  if (data.schema !== 1) throw new UnknownSchema()
+export function parseStatus(json: string): Status {
+  const data = output(json)
   time(data.time)
   const pools = list(data.pools, LIMITS.pools).map(pool)
   if (pools.reduce((sum, { windows }) => sum + windows.length, 0) > LIMITS.windows) {

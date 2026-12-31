@@ -1,33 +1,44 @@
 // The panel shows the last read. State is in memory only.
 import {
   atom,
+  Badge,
   Box,
   Button,
   Callout,
+  Card,
   Code,
+  Collapsible,
   EmptyState,
+  env,
   Heading,
   List,
   ListItem,
   plugin,
+  Progress,
   RadioGroup,
   read,
   RelativeTime,
   Row,
   set,
   Stack,
-  Table,
+  Tab,
+  Tabs,
   Text,
   type PanelContext,
-  type TableRow
+  type Tone
 } from 'orca'
-import type { Cell, ReadError, Route, State, Status } from './protocol.ts'
-import { problemText, why } from './words.ts'
+import { isFree, modelNames } from './names.ts'
+import type { Cell, Leader, Pool, ReadError, Route, State, Status, Window } from './protocol.ts'
+import { gradeText, problemText, tierText, windowText, words, type Words } from './words.ts'
 
 const state = atom<State | null>(null)
 /** The message of a request to the worker that failed. */
 const lost = atom(false)
-/** The key of a cell, not of a row: a new read can move the cell to a different row. */
+/** Panel state, so that a new callout above the tabs cannot move the person to the first tab. */
+const tab = atom('models')
+/** The tier with open details. Only one opens, so that all data stays below the limits of Orca. */
+const opened = atom<string | null>(null)
+/** The key of a cell, not of a group: a new read can move the cell to a different group. */
 const selected = atom<string | null>(null)
 
 async function ask(name: 'status.get' | 'status.read'): Promise<void> {
@@ -45,15 +56,15 @@ export function setup(ctx: PanelContext): void {
 }
 
 const cellKey = (cell: Cell): string => `${cell.tier}/${cell.domain}`
-const domainName = (cell: Cell): string => (cell.domain === '*' ? 'other' : cell.domain)
+const domainName = (t: Words, cell: Cell): string => (cell.domain === '*' ? t.other : cell.domain)
 
-/** The cells of one row: one tier, one primary route and one effort. `cells` is never empty. */
+/** The cells of one tier, one primary route and one effort. `cells` is never empty. */
 type Group = { key: string; cells: Cell[] }
 
 function group(cells: Cell[]): Group[] {
   const members = new Map<string, Cell[]>()
   for (const cell of cells) {
-    // Without quota data in the key, a selected row stays selected when only the quota changes.
+    // Without quota data in the key, a group stays the same when only the quota changes.
     const key = JSON.stringify([cell.tier, cell.primary?.route, cell.primary?.effort])
     const found = members.get(key)
     if (found) found.push(cell)
@@ -66,111 +77,147 @@ function group(cells: Cell[]): Group[] {
   }))
 }
 
-function poolRows(data: Status): TableRow[] {
-  return data.pools.flatMap((pool) => {
-    const grade = pool.expiring ? `${pool.grade} expiring` : pool.grade
-    const base = { pool: pool.pool, grade }
-    if (pool.windows.length === 0) {
-      const use = pool.unmetered ? 'unmetered' : '—'
-      // A pool can have the name `bistro/weekly`. A window never has an empty name or a slash.
-      return [{ key: `${pool.pool}/`, cells: { ...base, use, reset: '—' } }]
-    }
-    return pool.windows.map((window) => ({
-      key: `${pool.pool}/${window.window}`,
-      cells: {
-        ...base,
-        use: `${window.usedPct === null ? '?' : `${Math.round(window.usedPct)}%`} ${window.window}`,
-        reset:
-          window.resetsAt === null
-            ? '—'
-            : ({ type: 'relative', at: window.resetsAt, format: 'short' } as const)
-      }
-    }))
-  })
+const TIERS = ['frontier', 'standard', 'fast', 'trivial']
+
+/** Only the tiers with cells. A tier that the plugin does not know goes after the four. */
+function tiers(cells: Cell[]): [string, Cell[]][] {
+  const found = new Map<string, Cell[]>(TIERS.map((tier) => [tier, []]))
+  for (const cell of cells) {
+    const members = found.get(cell.tier)
+    if (members) members.push(cell)
+    else found.set(cell.tier, [cell])
+  }
+  return [...found].filter(([, members]) => members.length > 0)
 }
 
-/** A narrow column cuts the end of a name, so `free` goes first. */
-function shortName(model: string): string {
-  // The provider prefix would hide the name in a narrow side bar. The details show it.
-  return model.slice(model.lastIndexOf('/') + 1).replace(/^(.+)[-:]free$/, 'free · $1')
+type Names = (id: string) => string
+
+function names(data: Status, leaders: Leader[]): Names {
+  const routes = data.cells.flatMap((cell) => [
+    ...(cell.primary ? [cell.primary] : []),
+    ...cell.alternatives,
+    ...cell.rejected
+  ])
+  return modelNames([...routes, ...leaders].map((route) => route.model))
 }
 
-function taskRows(groups: Group[]): TableRow[] {
-  return groups.map(({ key, cells }) => {
-    const [first] = cells
-    const names = cells.map(domainName)
-    return {
-      key,
-      cells: {
-        tier: first.tier,
-        domains: names.length > 2 ? `${names[0]} +${names.length - 1}` : names.join(', '),
-        model: first.primary ? shortName(first.primary.model) : 'no route',
-        effort: first.primary?.effort ?? '—'
-      }
-    }
-  })
+const TONES: Record<string, Tone> = {
+  GREEN: 'success',
+  AMBER: 'warning',
+  RED: 'danger',
+  DEGRADED: 'warning',
+  UNKNOWN: 'neutral'
 }
 
-function describe(route: Route): string {
-  const effort = route.effort ? `effort ${route.effort} · ` : ''
-  return `${route.route} · ${effort}${route.grade} · ${route.reason}`
+function Grade({ t, grade, text }: { t: Words; grade: string; text?: string }) {
+  return <Badge tone={TONES[grade]}>{text ?? gradeText(t, grade)}</Badge>
 }
 
-/** `cell` is the cell of `cells` whose routes show. */
-function Details({ cell, cells }: { cell: Cell; cells: Cell[] }) {
+const free = (t: Words, model: string) => isFree(model) && <Badge>{t.free}</Badge>
+
+/** A model, its effort and its grade. */
+function Chosen({
+  t,
+  name,
+  route
+}: {
+  t: Words
+  name: Names
+  route: { model: string; effort: string | null; grade: string }
+}) {
+  return (
+    <Stack gap="xs">
+      <Row gap="sm" align="center" wrap>
+        <Text weight="semibold">{name(route.model)}</Text>
+        <Grade t={t} grade={route.grade} />
+        {free(t, route.model)}
+      </Row>
+      {route.effort && (
+        <Text muted size="sm">
+          {`${t.effort}${route.effort}`}
+        </Text>
+      )}
+    </Stack>
+  )
+}
+
+function LeaderCard({ t, name, leaders }: { t: Words; name: Names; leaders: Leader[] }) {
+  const [first, next] = leaders
+  return (
+    <Card title={t.leader}>
+      {first ? (
+        <Stack gap="xs">
+          <Chosen t={t} name={name} route={first} />
+          {next && (
+            <Text size="sm">
+              {`${t.nextLeader}${name(next.model)} `}
+              {free(t, next.model)}
+            </Text>
+          )}
+        </Stack>
+      ) : (
+        <Text tone="warning" size="sm">
+          {t.noLeader}
+        </Text>
+      )}
+    </Card>
+  )
+}
+
+function describe(t: Words, route: Route): string {
+  const effort = route.effort ? `${t.effort}${route.effort} · ` : ''
+  return `${route.route} · ${effort}${gradeText(t, route.grade)} · ${route.reason}`
+}
+
+/** All that modelier said about one cell. */
+function CellDetails({ t, cell }: { t: Words; cell: Cell }) {
   return (
     <Stack gap="sm">
-      <Heading level={3}>
-        {cell.tier}/{domainName(cell)}
-      </Heading>
-      {cells.length > 1 && (
-        <RadioGroup
-          label="Domain"
-          orientation="horizontal"
-          value={cellKey(cell)}
-          options={cells.map((each) => ({ value: cellKey(each), label: domainName(each) }))}
-          onChange={(value) => set(selected, value)}
-        />
-      )}
       {cell.warnings.map((warning) => (
         <Text tone="warning" size="sm">
           {warning}
         </Text>
       ))}
       {cell.primary ? (
-        <List label="Selected">
-          <ListItem title={cell.primary.model} description={describe(cell.primary)} />
+        <List label={t.selected}>
+          <ListItem title={cell.primary.model} description={describe(t, cell.primary)}>
+            {free(t, cell.primary.model)}
+          </ListItem>
         </List>
       ) : (
         <Text tone="warning" size="sm">
-          No route is available.
+          {t.noRoute}
         </Text>
       )}
       <Text weight="semibold" size="sm">
-        Alternatives
+        {t.alternatives}
       </Text>
       {cell.alternatives.length === 0 ? (
         <Text muted size="sm">
-          None.
+          {t.none}
         </Text>
       ) : (
-        <List label="Alternatives">
+        <List label={t.alternatives}>
           {cell.alternatives.map((route) => (
-            <ListItem title={route.model} description={describe(route)} />
+            <ListItem title={route.model} description={describe(t, route)}>
+              {free(t, route.model)}
+            </ListItem>
           ))}
         </List>
       )}
       <Text weight="semibold" size="sm">
-        Rejected
+        {t.rejected}
       </Text>
       {cell.rejected.length === 0 ? (
         <Text muted size="sm">
-          None.
+          {t.none}
         </Text>
       ) : (
-        <List label="Rejected">
+        <List label={t.rejected}>
           {cell.rejected.map((route) => (
-            <ListItem title={route.model} description={`${route.route} · ${why(route.reason)}`} />
+            <ListItem title={route.model} description={`${route.route} · ${t.why(route.reason)}`}>
+              {free(t, route.model)}
+            </ListItem>
           ))}
         </List>
       )}
@@ -178,57 +225,220 @@ function Details({ cell, cells }: { cell: Cell; cells: Cell[] }) {
   )
 }
 
-function Failure({ error }: { error: ReadError }) {
+/** The groups of one tier, and the cell that the user selects in them. */
+function TierDetails({
+  t,
+  name,
+  cells,
+  main
+}: {
+  t: Words
+  name: Names
+  cells: Cell[]
+  main: Cell | undefined
+}) {
+  const has = (each: Group) => main !== undefined && each.cells.includes(main)
+  // The group of the card goes first.
+  const groups = group([...cells]).sort((a, b) => Number(has(b)) - Number(has(a)))
+  const cell =
+    cells.find((each) => cellKey(each) === read(selected)) ?? main ?? groups[0].cells[0]
+  const shown = groups.find((each) => each.cells.includes(cell))!
+
+  const label = ({ cells: [first, ...others] }: Group) =>
+    others.length > 1
+      ? `${domainName(t, first)} +${others.length}`
+      : [first, ...others].map((each) => domainName(t, each)).join(', ')
+  const summary = ({ cells: [{ primary }] }: Group) => {
+    if (!primary) return t.noRouteShort
+    const effort = primary.effort ? ` · ${t.effort}${primary.effort}` : ''
+    return `${name(primary.model)}${effort}${isFree(primary.model) ? ` · ${t.free}` : ''}`
+  }
+
   return (
-    <Callout tone="warning" title="Read failed">
+    <Stack gap="sm">
+      <List label={t.tasks}>
+        {groups.map((each) => (
+          <ListItem
+            title={label(each)}
+            description={summary(each)}
+            current={each === shown}
+            onPress={() => set(selected, cellKey(each.cells[0]))}
+          />
+        ))}
+      </List>
+      <Heading level={3}>{`${cell.tier}/${domainName(t, cell)}`}</Heading>
+      {shown.cells.length > 1 && (
+        <RadioGroup
+          label={t.domain}
+          orientation="horizontal"
+          value={cellKey(cell)}
+          options={shown.cells.map((each) => ({
+            value: cellKey(each),
+            label: domainName(t, each)
+          }))}
+          onChange={(value) => set(selected, value)}
+        />
+      )}
+      <CellDetails t={t} cell={cell} />
+    </Stack>
+  )
+}
+
+/** A rejection that comes from the quota, not from the request. */
+const fromQuota = (reason: string): boolean =>
+  reason === 'pool_RED' ||
+  reason === 'pool_UNKNOWN' ||
+  reason === 'overflow_not_permitted' ||
+  reason.startsWith('vetoed_by_') ||
+  reason.startsWith('limited_by_')
+
+function TierCard({ t, name, tier, cells }: { t: Words; name: Names; tier: string; cells: Cell[] }) {
+  const find = (domain: string) => cells.find((cell) => cell.domain === domain)
+  const main = find('coding') ?? find('*')
+  const next = main?.alternatives[0]
+  const skipped = main?.rejected.find((route) => fromQuota(route.reason))
+  const open = read(opened) === tier
+  return (
+    <Card key={tier} title={tierText(t, tier)}>
       <Stack gap="xs">
-        <Text size="sm">{error.message}</Text>
+        {!main && (
+          <Text muted size="sm">
+            {t.noCoding}
+          </Text>
+        )}
+        {main?.primary && <Chosen t={t} name={name} route={main.primary} />}
+        {main && !main.primary && (
+          <Text tone="warning" size="sm">
+            {t.noRoute}
+          </Text>
+        )}
+        {main?.primary && (
+          <Text size="sm">
+            {`${t.ifBlocked}${next ? name(next.model) : t.noBackup} `}
+            {next && free(t, next.model)}
+          </Text>
+        )}
+        {skipped && (
+          <Text muted size="sm">
+            {`${t.notUsed}${name(skipped.model)}. ${t.why(skipped.reason)} `}
+            {free(t, skipped.model)}
+          </Text>
+        )}
+        <Collapsible
+          title={t.details}
+          open={open}
+          onChange={(next) => set(opened, next ? tier : null)}
+        >
+          {open && <TierDetails t={t} name={name} cells={cells} main={main} />}
+        </Collapsible>
+      </Stack>
+    </Card>
+  )
+}
+
+function WindowUse({ t, pool, window }: { t: Words; pool: string; window: Window }) {
+  const label = windowText(t, window.window)
+  // The bar and the text show the same number: the percentage that is left.
+  const left =
+    window.usedPct === null
+      ? null
+      : Math.round(Math.min(100, Math.max(0, 100 - window.usedPct)))
+  return (
+    <Stack gap="xs">
+      <Text size="sm">
+        {`${label}: ${left === null ? t.unknown : t.left(left)}`}
+        {window.resetsAt !== null && ` · ${t.resets[0]}`}
+        {window.resetsAt !== null && <RelativeTime at={window.resetsAt} />}
+        {window.resetsAt !== null && t.resets[1]}
+      </Text>
+      {left !== null && <Progress label={`${pool} ${label}`} labelHidden value={left} />}
+    </Stack>
+  )
+}
+
+function PoolCard({ t, pool }: { t: Words; pool: Pool }) {
+  return (
+    <Card key={pool.pool} title={pool.pool}>
+      <Stack gap="sm">
+        <Row gap="sm" align="center" wrap>
+          <Grade
+            t={t}
+            grade={pool.grade}
+            text={pool.expiring && pool.grade === 'GREEN' ? t.useSoon : undefined}
+          />
+          {pool.expiring && pool.grade !== 'GREEN' && (
+            <Text muted size="sm">
+              {t.resetsSoon}
+            </Text>
+          )}
+        </Row>
+        {pool.unmetered && <Text size="sm">{t.noLimit}</Text>}
+        {!pool.unmetered && pool.windows.length === 0 && (
+          <Text muted size="sm">
+            {t.unknown}
+          </Text>
+        )}
+        {pool.windows.map((window) => (
+          <WindowUse t={t} pool={pool.pool} window={window} />
+        ))}
+      </Stack>
+    </Card>
+  )
+}
+
+/** RED pools go last. The sort keeps the order of the data for all others. */
+const redLast = (pools: Pool[]): Pool[] =>
+  [...pools].sort((a, b) => Number(a.grade === 'RED') - Number(b.grade === 'RED'))
+
+function Failure({ t, error }: { t: Words; error: ReadError }) {
+  return (
+    <Callout tone="warning" title={t.readFailed}>
+      <Stack gap="xs">
+        <Text size="sm">{t.error(error)}</Text>
         {error.kind === 'not_found' && (
           <Stack gap="xs">
-            <Text size="sm">To install it, run this in a copy of the modelier repository:</Text>
+            <Text size="sm">{t.install}</Text>
             <Code block>pip install .</Code>
-            <Text size="sm">
-              Orca can have a shorter PATH than your terminal. To find the full path, run:
-            </Text>
+            <Text size="sm">{t.findPath}</Text>
             <Code block>command -v modelier</Code>
           </Stack>
         )}
         {(error.kind === 'not_found' || error.kind === 'not_runnable') && (
-          <Text size="sm">Put the full path in this plugin's setting "modelier command".</Text>
+          <Text size="sm">{t.setPath}</Text>
         )}
-        {error.kind === 'failed' && (
-          <Text size="sm">To see the cause, run "modelier status" in a terminal.</Text>
-        )}
+        {error.kind === 'failed' && <Text size="sm">{t.seeCause}</Text>}
       </Stack>
     </Callout>
   )
 }
 
 export default function Panel() {
+  const t = words(env.locale)
   const current = read(state)
   const data = current?.data ?? null
+  const leaders = current?.leaders ?? null
   // A worker that did not answer ends the wait, so that the button works again.
   const failed = read(lost)
   const loading = !failed && (current?.loading ?? true)
-  const groups = group(data?.cells ?? [])
-  const chosen = data?.cells.find((cell) => cellKey(cell) === read(selected))
-  const row = chosen && groups.find((each) => each.cells.includes(chosen))
+  const name = data ? names(data, leaders ?? []) : (id: string) => id
+  const age = failed || current?.error ? t.oldData : t.read
 
   return (
     <Stack gap="md">
       <Row justify="between" align="center" gap="sm" wrap>
         {loading ? (
           <Text muted size="sm">
-            Reading…
+            {t.reading}
           </Text>
         ) : current?.readAt ? (
           <Text muted size="sm">
-            {failed || current.error ? 'Old data, read ' : 'Read '}
+            {age[0]}
             <RelativeTime at={current.readAt} />
+            {age[1]}
           </Text>
         ) : (
           <Text muted size="sm">
-            No data.
+            {t.noData}
           </Text>
         )}
         <Button
@@ -238,75 +448,57 @@ export default function Panel() {
           disabled={loading}
           onPress={() => ask('status.read')}
         >
-          Read again
+          {t.readAgain}
         </Button>
       </Row>
 
       {failed && (
-        <Callout tone="warning" title="The plugin worker did not answer">
-          <Text size="sm">Press "Read again".</Text>
+        <Callout tone="warning" title={t.noAnswer}>
+          <Text size="sm">{t.pressAgain}</Text>
         </Callout>
       )}
-      {current?.error && <Failure error={current.error} />}
+      {current?.error && <Failure t={t} error={current.error} />}
       {data && data.problems.length > 0 && (
-        <Callout tone="warning" title="Usage problems">
+        <Callout tone="warning" title={t.usageProblems}>
           <Box direction="column" gap="xs">
             {data.problems.map((problem) => (
-              <Text size="sm">
-                {problem.name}: {problemText(problem.reason)}
-              </Text>
+              <Text size="sm">{`${problem.name}: ${problemText(t, problem.reason)}`}</Text>
             ))}
           </Box>
         </Callout>
       )}
 
       {data && (
-        <Stack gap="md">
-          <Stack gap="xs">
-            <Heading level={2}>Pools</Heading>
-            <Table
-              label="Pools"
-              columns={[
-                { key: 'pool', label: 'Name', minWidth: 'sm' },
-                { key: 'grade', label: 'Grade', width: 'xs' },
-                { key: 'use', label: 'Use', width: 'sm' },
-                { key: 'reset', label: 'Reset', width: 'xs', hideBelow: 'sm' }
-              ]}
-              rows={poolRows(data)}
-              emptyText="No pools."
-            />
-          </Stack>
-          <Stack gap="xs">
-            <Heading level={2}>Tasks</Heading>
-            <Table
-              label="Tasks"
-              columns={[
-                { key: 'tier', label: 'Tier', width: 'xs' },
-                { key: 'domains', label: 'Domains', minWidth: 'sm' },
-                { key: 'model', label: 'Model', minWidth: 'md' },
-                { key: 'effort', label: 'Effort', width: 'xs', hideBelow: 'sm' }
-              ]}
-              rows={taskRows(groups)}
-              selectionMode="single"
-              selected={row ? [row.key] : []}
-              onSelectionChange={({ keys }) => {
-                const next = groups.find((each) => each.key === keys[0])
-                set(selected, next ? cellKey(next.cells[0]) : null)
-              }}
-              emptyText="No tasks."
-            />
-          </Stack>
-          {row ? (
-            <Details cell={chosen} cells={row.cells} />
-          ) : (
-            <Text muted size="sm">
-              Select a task to see its other routes.
-            </Text>
-          )}
-        </Stack>
+        <Tabs label={t.sections} value={read(tab)} onChange={(value) => set(tab, value)}>
+          <Tab value="models" label={t.models}>
+            <Stack gap="sm">
+              {leaders && <LeaderCard t={t} name={name} leaders={leaders} />}
+              {tiers(data.cells).map(([tier, cells]) => (
+                <TierCard t={t} name={name} tier={tier} cells={cells} />
+              ))}
+              {data.cells.length === 0 && (
+                <Text muted size="sm">
+                  {t.noTasks}
+                </Text>
+              )}
+            </Stack>
+          </Tab>
+          <Tab value="usage" label={t.usage}>
+            <Stack gap="sm">
+              {redLast(data.pools).map((pool) => (
+                <PoolCard t={t} pool={pool} />
+              ))}
+              {data.pools.length === 0 && (
+                <Text muted size="sm">
+                  {t.noPools}
+                </Text>
+              )}
+            </Stack>
+          </Tab>
+        </Tabs>
       )}
 
-      {!data && !loading && !current?.error && <EmptyState title="No data yet" icon="gauge" />}
+      {!data && !loading && !current?.error && <EmptyState title={t.noDataYet} icon="gauge" />}
     </Stack>
   )
 }

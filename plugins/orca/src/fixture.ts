@@ -46,3 +46,25 @@ export const output = {
   ],
   usage_problems: [] as unknown[]
 }
+
+const lead = (route: string, model: string, grade: string) => ({
+  route,
+  agent: 'bistro-cli',
+  model,
+  effort: 'high',
+  vendor: 'bistro',
+  pool: 'bistro',
+  grade,
+  emergency: false,
+  reason: 'weekly 17%'
+})
+
+/** The object that `modelier leader --json` writes. */
+export const leaderOutput = {
+  schema: 1,
+  current: { route: null, grade: null, action: null, reason: null },
+  next: lead('bistro/chef', 'bistro-grand', 'GREEN'),
+  alternatives: [lead('cellar/sommelier', 'cellar-reserve', 'AMBER')],
+  rejected: [] as unknown[],
+  usage_problems: [] as unknown[]
+}
