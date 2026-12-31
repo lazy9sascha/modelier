@@ -2,7 +2,7 @@
 
 This plugin shows your quota and the model that modelier selects for each task.
 
-- **Panel `modelier`:** the pools and the task cells. Select a cell to see its other routes.
+- **Panel `modelier`:** the pools and the tasks. The cells of one tier share a row when they have the same route and effort. `other` is the domain `*`, and `free · name` is a model with the name `name-free`. Select a row, then a domain, to see its other routes.
 - **Status bar:** the model for `standard/coding`. Press it to read again.
 - **MCP server `modelier`:** for the agents that Orca starts.
 
