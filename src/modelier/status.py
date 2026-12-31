@@ -2,6 +2,7 @@
 
 import time
 
+from . import reservations
 from .choices import add_choices, apply_choices, leader_avoided_by, load_choices, matches
 from .failover import _utc, select_failover
 from .hook import _config
@@ -118,17 +119,15 @@ def _usage(policy, required):
         raise InputError("Check that Orca can read quota and retry.") from None
 
 
-def _select(policy, tier, domain, usage, now, authors=()):
-    return select_route(policy, tier, domain, usage["readings"], now, max_age=_MAX_AGE,
-                        withheld=usage.get("withheld", ()), authors=authors)
-
-
-def route(policy, tier, domain, authors):
+def route(policy, tier, domain, authors, *, reserve=False):
     if any(name not in policy["routes"] for name in authors):
         raise InputError("Use route IDs from the current policy in author.")
-    usage = _usage(policy, _required(policy, _metered_pools(policy, tier, domain)))
-    result = _select(policy, tier, domain, usage, time.time(), authors)
-    return add_choices({**result, "usage_problems": usage["problems"]}, cell_choices(policy, tier, domain))
+
+    def read():
+        return _usage(policy, _required(policy, _metered_pools(policy, tier, domain)))
+
+    result = reservations.route(policy, tier, domain, read, reserve=reserve, max_age=_MAX_AGE, authors=authors)
+    return add_choices(result, cell_choices(policy, tier, domain))
 
 
 def leader(policy, current, exclude):
@@ -172,7 +171,8 @@ def _status_cell(policy, tier, domain, usage, now):
         if target is None:  # Even a fully shadowed fallback gets its own row.
             policy = dict(policy, cells={tier: {"*": cells["*"]}})
             target = "general"
-    result = _select(policy, tier, target, usage, now)
+    result = select_route(policy, tier, target, usage["readings"], now, max_age=_MAX_AGE,
+                          withheld=usage.get("withheld", ()))
     del result["schema"]
     result["domain"] = domain
     return result

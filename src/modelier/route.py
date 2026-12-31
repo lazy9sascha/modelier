@@ -24,7 +24,7 @@ _MAX_NOW = 253402214400
 
 def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: float, *,
                  exclude_vendors=(), allow_overflow=(), sessions=None, max_age=None,
-                 withheld=(), authors=(), blocked=None) -> dict:
+                 withheld=(), authors=(), blocked=None, reserved=None) -> dict:
     """Return the best route, a maximum of two alternatives, and each rejected route."""
     if tier not in TIERS:
         raise ValueError(f"unknown tier: {tier!r}")
@@ -52,6 +52,11 @@ def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: 
     def pool_grade(pool):
         if pool not in grades:
             grade = _grade(pool, readings, policy["settings"], now, max_age)
+            if reserved and reserved.get(pool) and grade["grade"] != "UNKNOWN":
+                # Only a real RED reading can qualify for paid overflow.
+                real_red = grade["grade"] == "RED"
+                grade = _grade(pool, readings, policy["settings"], now, max_age, reserved[pool])
+                grade["reserved_red"] = grade["grade"] == "RED" and not real_red
             if grade["blind"] and pool in withheld:
                 grade.update(blind=False, reason="no reading")
             grades[pool] = grade
@@ -134,8 +139,8 @@ def _cell(policy, tier, domain):
     return domains.get(domain, domains.get("*", []))
 
 
-def _grade(pool, readings, settings, now, max_age):
-    grade = grade_pool(pool, readings, settings, now)
+def _grade(pool, readings, settings, now, max_age, reserved=None):
+    grade = grade_pool(pool, readings, settings, now, reserved=reserved)
     grade["amber"] = grade["grade"] == "AMBER"
     grade["blind"] = _is_blind(pool, settings["pools"][pool], readings, grade["windows"])
     windows = grade["windows"].values()
@@ -163,7 +168,7 @@ def _rejection(route, pool, pool_grade, excluded, allow_overflow):
     if grade["blind"]:
         return None
     stopped = any("stop_at" in window for window in grade["windows"].values())
-    if grade["grade"] == "RED" and pool["overflow"] and not stopped:
+    if grade["grade"] == "RED" and pool["overflow"] and not stopped and not grade.get("reserved_red"):
         if route["pool"] not in allow_overflow:
             return "overflow_not_permitted"
         return None if grade["full"] else "pool_UNKNOWN"  # paid usage needs a full reading

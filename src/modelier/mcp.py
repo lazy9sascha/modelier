@@ -4,7 +4,7 @@ import json
 import sys
 from contextlib import suppress
 
-from . import status
+from . import reservations, status
 from .policy import DOMAINS, TIERS, PolicyError
 
 
@@ -24,11 +24,13 @@ _TOOLS = [
             "properties": {
                 "tier": {"type": "string", "enum": TIERS},
                 "domain": {"type": "string", "enum": DOMAINS},
+                "reserve": {"type": "boolean", "default": False,
+                            "description": "Reserve quota for the primary route. End with modelier release ID."},
                 "author": {"type": "array", "items": {"type": "string"},
                            "description": "Author route IDs to exclude by vendor."},
             },
         },
-        "annotations": {"readOnlyHint": True},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False},
     },
     {
         "name": "status", "description": "Show quota and all policy cells.",
@@ -108,14 +110,16 @@ def _call(config, name, args):
         else:
             tier, domain = args.get("tier"), args.get("domain")
             authors = args.get("author", [])
-            if (args.keys() - {"tier", "domain", "author"} or tier not in TIERS or domain not in DOMAINS
+            reserve = args.get("reserve", False)
+            if (args.keys() - {"tier", "domain", "author", "reserve"}
+                    or tier not in TIERS or domain not in DOMAINS or not isinstance(reserve, bool)
                     or not isinstance(authors, list) or not all(isinstance(a, str) for a in authors)):
                 return _tool_error("Use a tier and domain from tools/list and optionally "
-                                   "an author array of route IDs.")
-            result = status.route(status.read_policy(config), tier, domain, authors)
+                                   "an author array of route IDs and a boolean reserve.")
+            result = status.route(status.read_policy(config), tier, domain, authors, reserve=reserve)
         return {"isError": False, "structuredContent": result,
                 "content": [{"type": "text", "text": json.dumps(result)}]}
-    except (status.InputError, PolicyError) as error:
+    except (status.InputError, PolicyError, reservations.ReservationError) as error:
         return _tool_error(str(error))
     except Exception:
         return _tool_error("Check the policy and Orca usage, then retry the call.")

@@ -39,12 +39,13 @@
 - The optional pool setting `balance` requires `warning` and `minimum`. Both use the range and type of a `limits` value. The minimum can also be zero. The warning must exceed the minimum. There is no default setting or amount. A pool with `balance` must have both `overflow` and `unmetered` set to `false` or omitted. Either flag set to `true` makes the policy invalid.
 - A pool can also have a `reader` with exactly `provider` and `key_env`. For `openrouter`, the variable name must start with `OPENROUTER_`. For `deepseek`, it must start with `DEEPSEEK_`. No other provider is valid. The whole name must have at most 64 uppercase ASCII letters, digits and underscores and end in a letter or digit. Errors never repeat reader input.
 - A reader requires `balance`. Only with a reader, `balance` has a third required field, `currency`. Its permitted values are `USD` for OpenRouter and `USD` or `CNY` for DeepSeek. No other balance fields are valid.
+- Optional [`reservations`](#reservations) has no default. Omit the key in the parsed settings when absent.
 - A pool without `expiring_max_pct` gets the value of `expiring.max_pct`.
 
 ## Grade function
 
 ```python
-grade_pool(pool_id: str, readings: Iterable, settings: dict, now: float) -> dict
+grade_pool(pool_id: str, readings: Iterable, settings: dict, now: float, *, reserved=None) -> dict
 ```
 
 `readings` contains normalized readings from the design. Both `grade_pool` and `select_route` accept an iterable and materialize it once so a generator works across checks and pools. `now` is an epoch time in seconds. The result has these fields:
@@ -190,7 +191,7 @@ The caller filters routes for availability, privacy, capabilities and catalog st
 ```python
 select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: float, *,
              exclude_vendors=(), allow_overflow=(), sessions=None, max_age=None,
-             withheld=(), authors=(), blocked=None) -> dict
+             withheld=(), authors=(), blocked=None, reserved=None) -> dict
 ```
 
 `policy` is the object from `parse_policy`. `readings` has the readings of all pools. The function is pure and does not change its arguments. An older policy without `prefer` behaves as if it had `prefer: []`.
@@ -203,6 +204,7 @@ select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: floa
 - `now` is a number from 86400 to 253402214400. Each other value raises `ValueError`, because a local time outside this range can be impossible.
 - An unknown tier, domain or pool ID in `allow_overflow` raises `ValueError`.
 - `withheld` contains pool IDs for which the source withheld usage data. A listed pool cannot use the blind exception. Without a reading its grade is `UNKNOWN` and its reason is `no reading`. If it has a reading, the usual rules apply.
+- `reserved` is the optional map of [open percentage points](#reservations) per pool and window.
 - `blocked` is `null`, or an object from a route ID to a rejection reason. Each of these routes in the cell is rejected with this reason, before the checks of step 3. It has no effect by default. [`select_failover`](#failover-function) uses it.
 - `authors`, `exclude_vendors`, `allow_overflow` and `withheld` are a list, a tuple or a set of strings. One string, or an item that is not a string, raises `ValueError`. If not, the function could ignore an exclusion.
 
@@ -251,6 +253,52 @@ select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: floa
    - Use the highest percentage across the main and extra pools. Ignore expiring windows. Unmetered pools and pools with only expiring windows count as zero. A pool with only a balance puts the route after those with a known percentage for every pool within the same expiry class and group.
    - Keep all other available scores unchanged. Start with their lowest score as the limit, or no limit if all qualify. Visit qualifying routes from last to first. If a score is at or above the limit, set it to `0.01` below the limit. Round to two decimals and use the resulting score as the next limit.
 8. **Selection.** Complete both passes for non-blind routes before using blind routes for any remaining positions. This applies to the primary and alternatives, including paid overflow and emergency routes. Within each group, sort by the score. If two scores are the same, the lower rank from step 4 comes first, and then the order of the cell. The first pass takes one route for each agent and ignores emergency routes. The second pass fills the free positions from all available routes, in the same order.
+
+## Reservations
+
+```sh
+modelier route --policy policy.json --tier standard --domain coding --reserve --json
+modelier reservations [--json]
+modelier release ID [--json]
+```
+
+**Policy.** The optional `settings.reservations` object needs both fields below and accepts no others.
+
+| Field | Value |
+|---|---|
+| `ttl_seconds` | Integer from 1 to 31536000 inclusive. Use elapsed seconds, including quiet hours. |
+| `tiers` | Nonempty object keyed by policy tier. Each value is a nonempty object from exact window name to percentage points above 0 and at most 100. Use the names of `limits` except `balance`. |
+
+Without this object, ordinary route calls skip the state file and keep their original output. A reservation request requires the object and an entry for the requested tier. Each known percentage window in the primary route needs a value, including windows of extra pools. A missing value gives exit 2 or an MCP tool error and leaves the state file unchanged. There is no estimate for an absent value.
+
+**Selection.** The CLI and MCP tool `route` use open reservations when the policy enables them, even on a query without `--reserve` or for a tier without its own estimate. Use the stored amounts across tiers and policies with the same pool IDs. The pure `select_route` takes these totals in `reserved`, a map from pool ID to a map from window name to positive percentage points. The pure `grade_pool` takes the inner map. Neither function reads the state file.
+
+1. Read usage once as usual. For a reservation request, lock the state before reading it. Take the live time inside the lock, or use the supplied `--now`. Ignore expired and fully accounted reservations as described below.
+2. Sum the remaining amounts per pool and window. Join real readings and convert counts as usual. Add each total once to its known percentage before grading, pace, expiry, choice limits and scoring. Keep timestamps, reset evidence and unknown usage unchanged. Never synthesize a window. A pool graded `UNKNOWN` on real evidence stays unknown in selection. The blind exception and withheld checks still apply. An unmetered pool, a balance window and a blind pool without readings have no percentage to change.
+3. Apply these grades to main, extra and veto pools. A pool that becomes `RED` only because of a reservation has rejection `pool_RED` as a main pool, even with permission for overflow. Paid usage still needs a real `RED` reading, explicit permission and every usual check. Neither `leader` nor `failover` reads reservations for any decision. The hook and `status` also use real readings alone.
+4. Select using existing reservations. Only then, for a request with a primary, save one new ID covering its main and extra pools. Store amounts for the known percentage windows of each pool. Use an empty map for a pool with no such windows. An alternative or a veto alone gets no reservation. Return the top-level field `reservation_id` and show the ID in text. A query or a null primary gives no ID and never writes reservation data. The MCP input `reserve` is strictly boolean and defaults to `false`. Only `route` has `readOnlyHint: false`.
+
+**End of a reservation.** Release the ID when the worker stops or fails to start. Otherwise the ID expires at `now >= expires_ts`. A usage source that can confirm final accounting may also put `"included_reservations": ["0123456789abcdef01234567"]` on a normalized reading. This asserts that the named workers have finished and this window includes all their use. The array must contain only well-formed reservation IDs. An absent or malformed array gives no evidence.
+
+- Require this confirmation in the same input snapshot for **every** saved percentage window in every pool. Require at least one such window. Each confirming row must have known usage and match the joined observation time, reset and percentage for that window. The observation must be strictly later than creation. The pool must have complete, current evidence under both age limits.
+- Time, an increase in aggregate use and a reset alone cannot identify finished work. Another worker can cause the increase. Ordinary Orca readings have no confirmation, so these reservations need release or expiry. This can temporarily count some use twice.
+- A query ignores confirmed items only for that snapshot. The next successful reservation write with this evidence removes them permanently. Keep reporting the IDs until then, or release them. A list or release reads no usage and cannot infer completion.
+
+**State and commands.** Use `$XDG_STATE_HOME/modelier/reservations.json`, or `~/.local/state/modelier/reservations.json` when the variable is empty or unset. The UTF-8 file contains only a JSON array. An example entry follows.
+
+```json
+{"id": "0123456789abcdef01234567", "tier": "standard",
+ "created_ts": 1893456000, "expires_ts": 1893456600,
+ "pools": {"orchard": {"weekly": 2, "5h": 7.5}, "orchard_large": {"weekly": 2}}}
+```
+
+Use a unique random ID of 24 lowercase hexadecimal characters, a policy tier, epoch seconds and a nonempty object of pool IDs with the saved percentages. Store no agent, model, prompt, account or raw usage data. Create the Modelier state directory with mode `0700` and the file and lock with `0600`. Use the separate `.lock` file and the locking and atomic replacement procedure of the choices command, without a backup. Keep the lock through selection and save, or through the release. Remove expired items on every write. Readers see a complete snapshot and create no files.
+
+A missing file means no reservations. Reject a symbolic link, nonregular file, invalid JSON, duplicate key or ID, unknown field or invalid entry. Validate even expired entries. On damage, a query adds a fixed warning to `warnings` and uses real readings only. A reservation request, list or release fails without replacing the file. A lock or write failure also gives an error.
+
+- `reservations --json` gives `{"schema": 1, "reservations": []}` with the unexpired entries in file order.
+- `release ID --json` gives `{"schema": 1, "reservation_id": "0123456789abcdef01234567", "released": true}`. A well-formed ID that is already absent or expired gives `false`.
+- List and release use the system clock and need no policy or configuration. Both exit 0 on success and 2 on error. Route exit codes are unchanged.
 
 ## Leader function
 
@@ -572,6 +620,7 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 | `--tier`, `--domain` | The type of the task. Necessary. |
 | `--author <route>` | Exclude the vendor of this author route. Repeatable with other authors and `--exclude-vendor`. An unknown route gives exit 2 and an error naming only the option, without its value. |
 | `--exclude-vendor <name>` | A vendor to exclude. The caller can give it more than one time. |
+| `--reserve` | Save a [reservation](#reservations) for the selected primary route. Off by default. |
 | `--allow-overflow <pool>` | Permits paid extra usage for one pool. The caller can give it more than one time. |
 | `--usage <source>` | `orca`, a file, or `-` for standard input. Repeatable. |
 | `--usage-command <text>` | A program and its arguments. Repeatable. |
@@ -1000,7 +1049,7 @@ Escape nonprintable characters as in the command line output. Limit the message 
 
 `modelier status [--config FILE | --policy FILE [--choices FILE]] [--json]` reads the [hook configuration](#hook). The mode has no effect here. With `--policy`, skip the configuration and read the named policy directly.
 
-Read the union of the metered main pools, their direct metered veto pools and the metered extra pools once. Include a metered veto even if its main pool is unmetered. Skip the read if the union is empty. Take one time after the read. Use [provider readers](#provider-balances) where configured. Give `read_usage` the other pools and their required windows. Apply the usual retry, age and withheld rules, with a maximum age of 1800 seconds. Use `select_route` for each cell. Status and MCP use only provider readers and Orca for quota. They never permit paid extra usage, start an agent or write a file.
+Read the union of the metered main pools, their direct metered veto pools and the metered extra pools once. Include a metered veto even if its main pool is unmetered. Skip the read if the union is empty. Take one time after the read. Use [provider readers](#provider-balances) where configured. Give `read_usage` the other pools and their required windows. Apply the usual retry, age and withheld rules, with a maximum age of 1800 seconds. Use `select_route` for each cell. Status and MCP use only provider readers and Orca for quota. They never permit paid extra usage or start an agent. Only MCP `route` with `reserve: true` can write reservation state.
 
 Text output has one line per pool with its grade and reason, then one line per cell with the primary route or `no route is available`. Append one `usage problem: <pool>: <reason>` line for each usage problem, in the same order and format as `route`. With `--json`, write one object.
 
@@ -1036,13 +1085,13 @@ Text output has one line per pool with its grade and reason, then one line per c
 
 Send one UTF-8 JSON-RPC 2.0 message per line. The maximum input line is 1 MiB (1,048,576 bytes), including its line ending. The server discards an overlong line in bounded chunks and resumes at the next line. It flushes each reply and writes only replies to standard output. Notifications get no reply. End of input, an interrupt or a closed output ends the server quietly.
 
-`ping` returns an empty object before and after initialization. A ping does not initialize the session. After initialization, `tools/list` returns four [read-only tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) in one page. For `tools/call`, set `params.name` to the tool name and `params.arguments` to the input object.
+`ping` returns an empty object before and after initialization. A ping does not initialize the session. After initialization, `tools/list` returns four [tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) in one page. For `tools/call`, set `params.name` to the tool name and `params.arguments` to the input object.
 
 The server treats `null` as an omitted field for `params`, the `tools/list` cursor and the `tools/call` arguments. Required fields still apply. For example, `route` needs a tier and domain even if `arguments` is `null`.
 
 | Tool | Input | Result |
 |---|---|---|
-| `route` | Required `tier` and `domain`, optional `author` array of policy route IDs | The `route --json` object, including `usage_problems`. Read only the pools for that cell. Exclude the vendors of all authors. |
+| `route` | Required `tier` and `domain`, optional `author` array of policy route IDs and optional boolean `reserve` (default `false`) | The `route --json` object, including `usage_problems`. Read only the pools for that cell. Exclude the vendors of all authors. |
 | `status` | Empty object or omitted arguments | The `status --json` object |
 | `leader` | Optional `current` route ID and optional `exclude` array of route IDs | The `leader --json` object, including `usage_problems`. Read quota from provider readers and Orca, with a maximum age of 1800 seconds. |
 | `failover` | Required `tier`, `domain` and `failed` route ID, optional `limit_reached` boolean and `author` array of policy route IDs | The `failover --json` object, including `usage_problems`. Read only the pools for that cell and the failed route, from provider readers and Orca, with a maximum age of 1800 seconds. |

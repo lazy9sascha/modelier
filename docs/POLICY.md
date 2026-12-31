@@ -38,6 +38,28 @@ The policy does not show if Orca can run a route. It also does not contain priva
 | `thresholds` | See below | The limits between the grades. |
 | `expiring` | See below | The rules for quota that is near its reset. |
 | `pools` | `{}` | One object for each quota. |
+| `reservations` | Absent | Estimated percentage points for work that has just started. |
+
+## `settings.reservations`
+
+Use this setting when you start multiple workers before the quota readings update. For example, add this object as `reservations` in `settings`.
+
+```json
+{
+  "ttl_seconds": 900,
+  "tiers": {
+    "fast": {"5h": 2, "weekly": 0.5},
+    "standard": {"5h": 7.5, "weekly": 2}
+  }
+}
+```
+
+- Give both fields. The time limit is a whole number of elapsed seconds from 1 through 31536000, including quiet hours. Choose a limit long enough for the expected work.
+- Give at least one tier from `trivial`, `fast`, `standard` and `frontier`. For each listed tier, give at least one exact normalized window name and a number above 0 and at most 100 for each name. Use the window names of `limits` except `balance`. A value is in percentage points. For example, a 5h reading of 40% and one standard reservation above count as 47.5%.
+- Call `modelier route --reserve` with the usual route options or set `reserve` to `true` in the MCP tool `route`. The requested tier and every percentage window of the selected main and extra pools need estimates. Missing estimates give an error. Windows without a percentage have no effect.
+- The result gives one `reservation_id` for the primary route. Run `modelier reservations` to list open IDs and `modelier release ID` when a worker stops or fails to start. Both commands take `--json`. Repeating a release is safe. A reservation expires after the time limit. A trusted usage source can [confirm final usage](CONTRACT.md#reservations) for every reserved window. A newer Orca reading alone cannot confirm it.
+- With this setting, a route query counts existing reservations across tiers but saves nothing. Policies that share pool IDs and a state folder share reservations. Without the setting, a query ignores reservations and a reservation request fails. A damaged state file gives a warning on a query and blocks writes.
+- Reservations can make a pool less favorable or unavailable. They never enable paid usage, supply missing readings or cause a handoff or failover. `leader`, `failover`, `status` and the hook use only real usage.
 
 ## `settings.thresholds`
 

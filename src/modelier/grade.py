@@ -275,7 +275,7 @@ def _balance_window(rows, now, thresholds):
     return window
 
 
-def _merge_readings(pool_id, readings, now, pool):
+def _merge_readings(pool_id, readings, now, pool, reserved=None):
     groups = {}
     for row in readings:
         if row.get("pool") != pool_id:
@@ -295,6 +295,13 @@ def _merge_readings(pool_id, readings, now, pool):
             yield name, _balance_window(groups[name], now, pool.get("balance")), False
         else:
             reading, compatible = _join(groups[name], now)
+            # Add once, after resolving conflicting evidence. Never create a
+            # reading, change a timestamp or turn unknown usage into a number.
+            if reserved and name in reserved and reading.used is not None:
+                amount = reserved[name]
+                if not _positive(amount):
+                    raise ValueError("reserved: expected positive percentage points")
+                reading = reading._replace(used=reading.used + float(amount))
             yield name, _window(name, reading, now), compatible
 
 
@@ -443,7 +450,7 @@ def _is_blind(pool_id, pool, readings, windows):
             and not any(row.get("pool") == pool_id for row in readings))
 
 
-def grade_pool(pool_id: str, readings: Iterable, settings: dict, now: float) -> dict:
+def grade_pool(pool_id: str, readings: Iterable, settings: dict, now: float, *, reserved=None) -> dict:
     """Grade the selected pool without modifying the readings or settings."""
     if not isinstance(readings, list):
         readings = list(readings)
@@ -455,7 +462,7 @@ def grade_pool(pool_id: str, readings: Iterable, settings: dict, now: float) -> 
     windows = {}
     calendar = _ActiveTime(settings)
     pace = None
-    for name, window, compatible in _merge_readings(pool_id, readings, now, pool):
+    for name, window, compatible in _merge_readings(pool_id, readings, now, pool, reserved):
         windows[name] = window
         if name == "balance":
             continue

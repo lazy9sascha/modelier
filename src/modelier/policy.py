@@ -17,6 +17,7 @@ DOMAINS = (
     "knowledge", "korean", "visual", "classification", "general",
 )
 GRADES = ("GREEN", "AMBER", "RED", "UNKNOWN")
+MAX_RESERVATION_SECONDS = 365 * 86400
 
 # Each number has a default, a minimum and a maximum.
 _THRESHOLDS = {"amber": (60, 0, 100), "red": (85, 0, 100), "pace_floor": (0.75, 0, 1)}
@@ -101,18 +102,36 @@ def parse_policy(data) -> dict:
 
 def _settings(value) -> dict:
     data = _object(value, "settings", (),
-                   ("timezone", "quiet_hours", "thresholds", "expiring", "pools"))
+                   ("timezone", "quiet_hours", "thresholds", "expiring", "pools", "reservations"))
     thresholds = _numbers(data.get("thresholds", {}), "settings.thresholds", _THRESHOLDS)
     if thresholds["amber"] >= thresholds["red"]:
         raise PolicyError("settings.thresholds.amber: must be lower than settings.thresholds.red")
     expiring = _numbers(data.get("expiring", {}), "settings.expiring", _EXPIRING)
-    return {
+    settings = {
         "timezone": _timezone(data.get("timezone", "UTC"), "settings.timezone"),
         "quiet_hours": _quiet_hours(data.get("quiet_hours"), "settings.quiet_hours"),
         "thresholds": thresholds,
         "expiring": expiring,
         "pools": _pools(data.get("pools", {}), expiring["max_pct"]),
     }
+    if "reservations" in data:
+        settings["reservations"] = _reservations(data["reservations"])
+    return settings
+
+
+def _reservations(value):
+    path = "settings.reservations"
+    data = _object(value, path, ("ttl_seconds", "tiers"))
+    ttl = _integer(data["ttl_seconds"], f"{path}.ttl_seconds", 1, MAX_RESERVATION_SECONDS)
+    tiers = {}
+    for tier, windows, field in _named(data["tiers"], f"{path}.tiers"):
+        _choice(tier, field, TIERS, "tier")
+        tiers[tier] = _percentages(windows, field)
+        if not tiers[tier] or not all(tiers[tier].values()):
+            raise PolicyError(f"{field}: give one or more percentages above zero")
+    if not tiers:
+        raise PolicyError(f"{path}.tiers: must not be empty")
+    return {"ttl_seconds": ttl, "tiers": tiers}
 
 
 def _quiet_hours(value, path: str):

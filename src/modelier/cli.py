@@ -10,13 +10,12 @@ import time
 from collections import Counter
 from datetime import datetime
 
-from . import choice_commands, hook, mcp, status
+from . import choice_commands, hook, mcp, reservations, status
 from .choices import add_choices, apply_choices, load_choices
 from .failover import select_failover
 from .leader import select_leader
 from .plan import lines as plan_lines, plan, write_policy
 from .policy import DOMAINS, TIERS, PolicyError, _time, load_policy
-from .route import select_route
 from .scan import ScanError, scan, write_scan
 from .score import ScoreError, lines as score_lines, score, write_scores
 from .status import _failover_pools, _leader_windows, _metered_pools, _required
@@ -64,9 +63,17 @@ def main(argv=None) -> int:
             return _plan(args)
         if args.command == "choices":
             return _choices(args)
+        if args.command in ("reservations", "release"):
+            result = reservations.show() if args.command == "reservations" else reservations.release(args.id)
+            if args.json:
+                print(json.dumps(result))
+            else:
+                for line in reservations.lines(result):
+                    _print(line, sys.stdout)
+            return 0
         result = _route(args)
     except (_InputError, PolicyError, ScanError, ScoreError, status.InputError,
-            choice_commands.EditError) as error:
+            choice_commands.EditError, reservations.ReservationError) as error:
         if argv[:2] == ["hook", "claude-code"]:
             print(json.dumps(hook._output(["not checked: invalid hook options"])))
             return 0
@@ -88,7 +95,7 @@ def _parse_args(argv):
         # A misplaced option's value can become the command. Flags can also
         # echo an unexpected attached value, for example --json=TEXT.
         if error.argument_name in ("command", "action", "host", "--json", "--refresh", "--limit-reached",
-                                   "-h/--help"):
+                                   "--reserve", "-h/--help"):
             raise _InputError(_UNKNOWN_ARGUMENT) from None
         raise _InputError(str(error)) from None
     if extra:
@@ -109,6 +116,12 @@ def _parser():
     route.add_argument("--allow-overflow", action="append", default=[], metavar="POOL",
                        help="permit paid extra usage for one pool; can be given more than one time")
     _add_usage_options(route)
+    route.add_argument("--reserve", action="store_true", help="reserve quota for the primary route")
+    for name, help_text in (("reservations", "list open reservations"), ("release", "end a reservation")):
+        command = commands.add_parser(name, allow_abbrev=False, exit_on_error=False, help=help_text)
+        command.add_argument("--json", action="store_true", help="write one JSON object")
+        if name == "release":
+            command.add_argument("id", metavar="ID")
     leader = commands.add_parser("leader", allow_abbrev=False, exit_on_error=False,
                                  help="tell if a leader must hand off, and to which route")
     leader.add_argument("--policy", metavar="FILE",
@@ -158,7 +171,7 @@ def _parser():
     summary.add_argument("--json", action="store_true", help="write one JSON object")
     _add_choices_commands(commands)
     server = commands.add_parser("mcp", allow_abbrev=False, exit_on_error=False,
-                                 help="serve read-only route, status, leader and failover tools over standard streams")
+                                 help="serve route, status, leader and failover tools over standard streams")
     server.add_argument("--config", metavar="FILE", help="the hook configuration file")
     guard = commands.add_parser("hook", allow_abbrev=False, exit_on_error=False,
                                 help="check a worker start before a tool runs")
@@ -417,10 +430,10 @@ def _usage_clock(args):
     return datetime.fromisoformat(_time(args.now, "--now")).timestamp()
 
 
-def _select(now, select):
-    """Call select with the time. The caller must read the usage before this call."""
+def _select(now, select, *, defer_clock=False):
+    """Pass the test time or sample the live clock. Route defers it until after usage and locking."""
     try:
-        return select(time.time() if now is None else now)
+        return select(time.time() if now is None and not defer_clock else now)
     except (OverflowError, ValueError):
         if now is None:
             raise
@@ -437,14 +450,14 @@ def _route(args) -> dict:
         if pool not in policy["settings"]["pools"]:
             raise _InputError(f"--allow-overflow: {pool!r} is an unknown pool")
 
-    usage = _read_sources(args, policy, _required(
-        policy, _metered_pools(policy, args.tier, args.domain)))
-    result = _select(now, lambda clock: select_route(
-        policy, args.tier, args.domain, usage["readings"], clock,
-        withheld=usage["withheld"], exclude_vendors=args.exclude_vendor,
-        authors=args.author, allow_overflow=args.allow_overflow, max_age=args.max_age))
-    return add_choices({**result, "usage_problems": usage["problems"]},
-                       status.cell_choices(policy, args.tier, args.domain))
+    def read():
+        return _read_sources(args, policy, _required(
+            policy, _metered_pools(policy, args.tier, args.domain)))
+
+    result = _select(now, lambda clock: reservations.route(
+        policy, args.tier, args.domain, read, clock, reserve=args.reserve, exclude_vendors=args.exclude_vendor,
+        authors=args.author, allow_overflow=args.allow_overflow, max_age=args.max_age), defer_clock=True)
+    return add_choices(result, status.cell_choices(policy, args.tier, args.domain))
 
 
 def _failover(args):
@@ -577,6 +590,8 @@ def _lines(result):
         yield (f"{label}: {route['route']}: {route['agent']} {route['model']}{effort}, "
                f"vendor {route['vendor']}, pool {route['pool']} {route['grade']}{overflow}{blind}, "
                f"score {route['score']} ({route['reason']})")
+    if "reservation_id" in result:
+        yield f"reservation: {result['reservation_id']}"
     for route in result["rejected"]:
         yield f"rejected: {route['route']}: {route['agent']} {route['model']} ({route['reason']})"
     for warning in result["warnings"]:

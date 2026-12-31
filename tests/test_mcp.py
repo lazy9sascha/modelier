@@ -103,9 +103,10 @@ class McpCase(unittest.TestCase):
             self.assertEqual(set(leader["inputSchema"]["properties"]), {"current", "exclude"})
             self.assertNotIn("required", leader["inputSchema"])
             for item in (route, summary, leader, failover):
-                self.assertTrue(item["annotations"]["readOnlyHint"])
+                self.assertEqual(item["annotations"]["readOnlyHint"], item is not route)
                 self.assertFalse(item["inputSchema"]["additionalProperties"])
-            self.assertEqual(set(route["inputSchema"]["properties"]), {"tier", "domain", "author"})
+            self.assertEqual(set(route["inputSchema"]["properties"]), {"tier", "domain", "author", "reserve"})
+            self.assertFalse(route["inputSchema"]["properties"]["reserve"]["default"])
             self.assertEqual(set(route["inputSchema"]["required"]), {"tier", "domain"})
             self.assertEqual(summary["inputSchema"]["properties"], {})
         self.read.assert_not_called()
