@@ -124,17 +124,15 @@ function Chosen({
   route: Model & { effort: string | null; grade: string }
 }) {
   return (
-    <Stack gap="xs">
-      <Row gap="sm" align="center" wrap>
-        <Text weight="semibold">{name(route)}</Text>
-        <Grade t={t} grade={route.grade} />
-      </Row>
+    <Row gap="sm" align="center" wrap>
+      <Text weight="semibold">{name(route)}</Text>
+      <Grade t={t} grade={route.grade} />
       {route.effort && (
         <Text muted size="sm">
           {`${t.effort}${route.effort}`}
         </Text>
       )}
-    </Stack>
+    </Row>
   )
 }
 
@@ -301,16 +299,13 @@ function TierCard({ t, name, tier, cells }: { t: Words; name: Names; tier: strin
             {t.noRoute}
           </Text>
         )}
-        {main?.primary && (
-          <Text size="sm">{`${t.ifBlocked}${next ? name(next) : t.noBackup}`}</Text>
-        )}
-        {skipped && (
+        {!main?.primary && skipped && (
           <Text muted size="sm">
             {`${t.notUsed}${name(skipped)}. ${t.why(skipped.reason, poolName)}`}
           </Text>
         )}
         <Collapsible
-          title={t.details}
+          title={main?.primary ? `${t.ifBlocked}${next ? name(next) : t.noBackup}` : t.details}
           open={open}
           onChange={(next) => set(opened, next ? tier : null)}
         >

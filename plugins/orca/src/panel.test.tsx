@@ -108,11 +108,17 @@ test('shows the model, the effort, the grade and the next route of a tier', asyn
   assert.match(text, /Effort medium/)
   assert.match(text, /Go easy/)
   assert.match(text, /If blocked: GPT-9\.1 Nova/)
-  // The first rejection that comes from the quota.
-  assert.match(text, /Not used: cafe-grand\. Pool cafe is RED and blocks it\./)
-  assert.ok(!text.includes('thyme'))
-  assert.ok(!text.includes('sage'))
+  assert.ok(!text.includes('Not used'))
   assertClean(view)
+
+  // Without a route, the card gives the first rejection that comes from the quota.
+  view.unmount()
+  const blocked = await show({ data: { ...data, cells: [{ ...cells[0], primary: null }] } })
+  const reason = card(blocked, 'Normal').text
+  assert.match(reason, /Not used: cafe-grand\. Pool cafe is RED and blocks it\./)
+  assert.ok(!reason.includes('thyme'))
+  assert.ok(!reason.includes('sage'))
+  assertClean(blocked)
 })
 
 test('gives a rejection line only for the quota', async () => {
@@ -284,7 +290,6 @@ test('shows the ID auto with its agent on the cards and in the details', async (
   const text = card(view, 'Normal').text
   assert.match(text, /auto \(bistro-cli\)/)
   assert.match(text, /If blocked: auto \(cafe-cli\)/)
-  assert.match(text, /Not used: auto \(grocer-cli\)\./)
   await view.toggle(details(view))
   for (const agent of ['bistro-cli', 'cafe-cli', 'grocer-cli']) item(view, `auto (${agent})`)
   assertClean(view)
@@ -305,10 +310,9 @@ test('shows readable names of the services in all their places', async () => {
   const view = await show({ data: { pools, cells, problems } })
   assert.match(all(view), /MiniMax: The quota reading is too old\./)
   assert.match(all(view), /command 1: /)
-  assert.match(card(view, 'Normal').text, /Pool OpenCode Go is RED and blocks it\./)
   await view.toggle(details(view))
   assert.match(all(view), /weekly 3%; Antigravity · Claude\/GPT: weekly 9%/)
-  assert.match(item(view, 'sage').text, /Pool OpenCode Go is RED/)
+  assert.match(item(view, 'sage').text, /Pool OpenCode Go is RED and blocks it\./)
   await usage(view)
   assert.deepEqual(titles(view), ['Antigravity · Gemini', 'cellar'])
   assert.deepEqual(bars(view)[0], ['Antigravity · Gemini Weekly', 83])
@@ -323,7 +327,7 @@ test('says in Korean that a RED pool stopped a route', async () => {
   ]
   for (const [reason, pattern] of said) {
     const rejected = [{ route: 'a', agent: 'a', model: 'sage', reason }]
-    const view = await show(withCells([cellOf('fast', 'coding', 'basil', { rejected })]), 'ko')
+    const view = await show(withCells([cellOf('fast', 'coding', 'basil', { primary: null, rejected })]), 'ko')
     assert.match(card(view, '빠른 일').text, pattern)
     assertClean(view)
     await view.unmount()
@@ -423,7 +427,8 @@ test('speaks Korean for ko and ko-*, and English for all other languages', async
     assert.deepEqual(titles(view), ['리더', '어려운 일', '보통 일', '빠른 일', '아주 간단한 일'])
     assert.ok(view.find({ role: 'button', text: '다시 읽기' }))
     assert.match(card(view, '보통 일').text, /막히면 thyme \(무료\)/)
-    assert.match(card(view, '보통 일').text, /제외: sage\. cafe 한도의 제한을 받습니다\./)
+    await view.toggle(details(view))
+    assert.match(item(view, 'sage').text, /cafe 한도의 제한을 받습니다\./)
     assert.match(card(view, '보통 일').text, /여유/)
     await usage(view)
     assert.match(card(view, 'bistro').text, /주간: 83% 남음 · 리셋/)
