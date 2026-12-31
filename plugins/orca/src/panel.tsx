@@ -72,7 +72,8 @@ function cellRows(data: Status): TableRow[] {
     key: cellKey(cell),
     cells: {
       task: cellKey(cell),
-      model: cell.primary?.model ?? 'no route',
+      // The provider prefix would hide the name in a narrow side bar. The details show it.
+      model: cell.primary?.model.split('/').pop() || 'no route',
       effort: cell.primary?.effort ?? '—',
       reason: cell.primary?.reason ?? 'Select to see why'
     }
@@ -221,10 +222,10 @@ export default function Panel() {
             <Table
               label="Pools"
               columns={[
-                { key: 'pool', label: 'Name', minWidth: 'xs' },
-                { key: 'grade', label: 'Grade' },
-                { key: 'use', label: 'Use' },
-                { key: 'reset', label: 'Reset' }
+                { key: 'pool', label: 'Name', minWidth: 'sm' },
+                { key: 'grade', label: 'Grade', width: 'xs' },
+                { key: 'use', label: 'Use', width: 'sm' },
+                { key: 'reset', label: 'Reset', width: 'xs', hideBelow: 'sm' }
               ]}
               rows={poolRows(data)}
               emptyText="No pools."
@@ -235,10 +236,10 @@ export default function Panel() {
             <Table
               label="Tasks"
               columns={[
-                { key: 'task', label: 'Task', minWidth: 'xs' },
-                { key: 'model', label: 'Model', minWidth: 'xs' },
-                { key: 'effort', label: 'Effort' },
-                { key: 'reason', label: 'Reason' }
+                { key: 'task', label: 'Task', minWidth: 'sm' },
+                { key: 'model', label: 'Model', minWidth: 'md' },
+                { key: 'effort', label: 'Effort', hideBelow: 'sm' },
+                { key: 'reason', label: 'Reason', hideBelow: 'md' }
               ]}
               rows={cellRows(data)}
               selectionMode="single"
