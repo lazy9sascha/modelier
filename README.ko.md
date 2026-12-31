@@ -150,6 +150,19 @@ modelier failover --policy examples/policy.json --tier standard --domain coding 
 
 두 명령은 추천만 해요. 에이전트를 시작하거나 멈추지 않아요.
 
+## 내 선택을 파일로 저장하기
+
+먼저 쓸 모델, 쓰지 않을 모델, 한도, 메모를 설정 폴더의 `choices.json`에 저장해요. 정책을 새로 만들어도 지워지지 않아요.
+
+```sh
+modelier choices pin cook --tier standard --domain coding
+modelier choices avoid --vendor cellar --note "느림"
+modelier choices limit bistro --window weekly --stop-at 80
+modelier choices
+```
+
+이 명령에는 다음 절에서 만드는 설정 파일이 필요해요. 자세한 내용은 [선택 문서](docs/CHOICES.md)에 있어요.
+
 ## Orca에서 사용량과 모델 보기
 
 Orca 플러그인을 켜면 사이드 패널에 남은 사용량과 작업별로 고른 모델이 보여요. 하단 상태 표시줄에는 일반 코딩에 쓸 모델이 나와요. Orca가 띄운 에이전트에는 `route`, `status`, `leader`, `failover` 도구도 붙어서, 리더가 작업자를 시작하기 전에 어떤 모델을 쓸지 물어볼 수 있어요. 시작을 막지는 않아요.
@@ -266,7 +279,7 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
 
 ## 상태와 로드맵
 
-아직 초기 버전이라 명령이 바뀔 수 있어요. 지금은 `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `hook`, `mcp` 명령이 있어요. 다음에는 내 선택을 저장하는 파일, 사용량 예약, 자동 리더 교체를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
+아직 초기 버전이라 명령이 바뀔 수 있어요. 지금은 `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `choices`, `hook`, `mcp` 명령이 있어요. 다음에는 사용량 예약, API 잔액 읽기, 자동 리더 교체를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
 
 ## 라이선스
 

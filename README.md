@@ -169,6 +169,19 @@ modelier failover --policy examples/policy.json --tier standard --domain coding 
 
 The two commands only recommend. They never start or stop an agent.
 
+## Save your own choices
+
+`modelier` keeps your preferred models, forbidden models, limits and notes in `choices.json`, next to your configuration. A new policy never removes them.
+
+```sh
+modelier choices pin cook --tier standard --domain coding
+modelier choices avoid --vendor cellar --note "Slow"
+modelier choices limit bistro --window weekly --stop-at 80
+modelier choices
+```
+
+These commands need the configuration from the next section. [The choices page](docs/CHOICES.md) has the details.
+
 ## See your quota and models in Orca
 
 The Orca plugin adds a side panel with your quota and the model that `modelier` selects for each task. The status bar shows the model for ordinary code. The plugin also gives the tools `route`, `status`, `leader` and `failover` to the agents that Orca starts, so a leader can ask for a model before it starts a worker. It never blocks a start.
@@ -285,7 +298,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 
 ## Status and roadmap
 
-This is an early version, and its commands can change. The present commands are `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `hook` and `mcp`. A file for your own choices, quota reservation and the automatic handoff come next. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
+This is an early version, and its commands can change. The present commands are `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `choices`, `hook` and `mcp`. Quota reservation, balance readers for API credit and the automatic handoff come next. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
 
 ## License
 
