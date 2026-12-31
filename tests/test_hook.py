@@ -163,6 +163,7 @@ class HookCase(unittest.TestCase):
     def test_batch(self):
         self.data["settings"]["pools"].update(other={}, veto={}, fruit={}, free={"unmetered": True})
         self.data["settings"]["pools"]["trees"]["vetoed_by"] = "veto"
+        self.data["settings"]["pools"]["veto"]["required_windows"] = ["weekly"]
         self.data["routes"]["lime"]["extra_pools"] = ["other"]
         self.data["routes"]["apple"]["pool"] = "free"
         self.data["routes"]["fig"]["pool"] = "fruit"
@@ -170,7 +171,9 @@ class HookCase(unittest.TestCase):
         self.usage["readings"].extend([reading("veto"), reading("other", 91), reading("fruit")])
         self.check(GOOD.replace("pear", "lime") + " && " + START.replace("pear", "fig"),
                    "limited_by_other", "weekly 91%", "quota only", deny=True)
-        self.orca.assert_called_once_with(["fruit", "other", "trees", "veto"], max_age=1800)
+        required = {"fruit": [], "other": [], "trees": [], "veto": ["weekly"]}
+        self.orca.assert_called_once_with(["fruit", "other", "trees", "veto"], max_age=1800,
+                                          required_windows=required)
         self.usage["readings"].append(reading("veto", 92))
         self.check(GOOD, "vetoed_by_veto", "weekly 92%", deny=True)
 

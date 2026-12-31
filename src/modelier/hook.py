@@ -344,12 +344,15 @@ def run(stream, config, metered_pools):
         policy = load_policy(path)
         stage = "worker start"
         violations, checks, pools = [], [], set()
+        settings = policy["settings"]["pools"]
         for values in starts:
             check = _prepare(values, policy, warnings, violations)
             if check:
                 checks.append(check)
                 pools.update(metered_pools(check.policy, check.tier, check.domain))
-        usage = read_usage(sorted(pools), max_age=1800) if pools else {"readings": []}
+        required = {name: settings[name]["required_windows"] for name in pools}
+        usage = (read_usage(sorted(pools), max_age=1800, required_windows=required)
+                 if pools else {"readings": []})
         now = time.time()
         for check in checks:
             _check(check, usage, now, warnings, violations)

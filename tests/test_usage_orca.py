@@ -623,6 +623,81 @@ class ReadTests(unittest.TestCase):
                          {"withheld": ["bistro"], "readings": [],
                           "problems": [problem("bistro", "missing")]})
 
+    def test_absent_required_window_then_present(self):
+        first = output(provider(weekly=window(20)))
+        second = output(provider(session=window(30, 300), weekly=window(21)))
+        result = self.read(["bistro"], first, second, required_windows={"bistro": ["5h", "weekly"]})
+        self.assertEqual([(r["window"], r["used_pct"]) for r in result["readings"]],
+                         [("5h", 30), ("weekly", 21)])
+        self.assertEqual(result["problems"], [])
+        self.assert_runs(2)
+
+    def test_required_window_absent_two_times(self):
+        data = output(provider(weekly=window(20)))
+        result = self.read(["bistro"], data, data, required_windows={"bistro": ["5h", "weekly"]})
+        self.assertEqual(result["problems"], [problem("bistro", "missing")])
+        self.assertEqual([r["window"] for r in result["readings"]], ["weekly"])
+        self.assertEqual(result["withheld"], [])
+        self.assert_runs(2)
+        pools = settings("bistro")
+        pools["pools"]["bistro"]["required_windows"] = ["5h", "weekly"]
+        self.assertEqual(grade_pool("bistro", result["readings"], pools, NOW)["grade"], "UNKNOWN")
+
+    def test_required_window_without_a_percentage(self):
+        data = output(provider(session=window(None, 300), weekly=window(20)))
+        result = self.read(["bistro"], data, data, required_windows={"bistro": ("5h",)})
+        self.assertEqual(result["problems"], [problem("bistro", "bad_value")])
+        self.assert_runs(2)
+
+    def test_required_windows_present_need_no_delay(self):
+        data = output(provider(session=window(10, 300), weekly=window(20)))
+        required = {"bistro": {"5h", "weekly"}, "cellar": ["monthly"]}  # cellar is not requested
+        self.assertEqual(self.read(["bistro"], data, required_windows=required)["problems"], [])
+        self.assert_runs(1)
+
+    def test_policy_without_required_windows(self):
+        data = output(provider(weekly=window(20)))
+        for required in (None, {}, {"bistro": []}):
+            with self.subTest(required=required):
+                result = self.read(["bistro"], data, required_windows=required)
+                self.assertEqual(result["problems"], [])
+                self.assert_runs(1)
+
+    def test_required_window_does_not_change_an_unavailable_pool(self):
+        data = output(provider(status="error", weekly=window()))
+        result = self.read(["bistro"], data, required_windows={"bistro": ["5h"]})
+        self.assertEqual(result["problems"], [problem("bistro", "unavailable")])
+        self.assert_runs(1)
+
+    def test_required_windows_argument(self):
+        for required in ([], "5h", 7, {"bistro": "5h"}, {"bistro": None}, {"bistro": [5]}):
+            with self.subTest(required=required):
+                with self.assertRaises(ValueError):
+                    self.read(["bistro"], output(), required_windows=required)
+                self.assertEqual(self.calls, [])
+
+    def test_worse_second_output_keeps_the_data_of_the_first(self):
+        first = output(provider(weekly=window(20)), provider("cellar", weekly=window(95)))
+        for cellar in (provider("cellar", status="fetching"), provider("cellar", status="error"),
+                       provider("cellar", weekly=window(None)), None):
+            entries = [provider(session=window(30, 300), weekly=window(21)), cellar]
+            second = output(*filter(None, entries))
+            with self.subTest(cellar=cellar):
+                result = self.read(["bistro", "cellar"], first, second,
+                                   required_windows={"bistro": ["5h"]})
+                self.assertEqual([(r["pool"], r["used_pct"]) for r in result["readings"]],
+                                 [("bistro", 30), ("bistro", 21), ("cellar", 95)])
+                self.assertEqual((result["problems"], result["withheld"]), ([], []))
+                self.assert_runs(2)
+
+    def test_windows_of_one_pool_come_from_one_output(self):
+        first = output(provider(weekly=window(20)))
+        second = output(provider(session=window(30, 300)))
+        result = self.read(["bistro"], first, second, required_windows={"bistro": ["5h", "weekly"]})
+        self.assertEqual([r["window"] for r in result["readings"]], ["5h"])
+        self.assertEqual(result["problems"], [problem("bistro", "missing")])
+        self.assert_runs(2)
+
     def test_invalid_second_output_keeps_the_first(self):
         old = output(provider(weekly=window(95), updatedAt=MS))
         for second in ("not JSON", {"result": 7}, OSError()):

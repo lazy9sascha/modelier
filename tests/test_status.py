@@ -52,10 +52,18 @@ class StatusCase(unittest.TestCase):
         self.clock = timer.start()
         self.addCleanup(timer.stop)
 
+    def test_required_windows_go_to_the_reader(self):
+        self.policy["settings"]["pools"]["gate"]["required_windows"] = ["weekly"]
+        status.status(self.policy)
+        self.assertEqual(self.read.call_args[1]["required_windows"],
+                         {"basket": [], "gate": ["weekly"], "seed": [], "vine": []})
+
     def test_one_clock_after_one_read(self):
         self.read.side_effect = lambda *a, **kw: self.clock.assert_not_called() or self.usage
         result = status.status(self.policy)
-        self.read.assert_called_once_with(["basket", "gate", "seed", "vine"], max_age=1800)
+        names = ["basket", "gate", "seed", "vine"]
+        self.read.assert_called_once_with(names, max_age=1800,
+                                          required_windows={name: [] for name in names})
         self.clock.assert_called_once_with()
         self.assertEqual(set(result), {"schema", "time", "pools", "cells", "usage_problems"})
         self.assertEqual((result["schema"], result["time"]), (1, "2030-01-01T00:00:00Z"))

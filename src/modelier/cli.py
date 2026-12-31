@@ -286,7 +286,8 @@ def _read_sources(args, policy):
     if _ORCA in args.usage:
         remaining = [p for p in _metered_pools(policy, args.tier, args.domain) if p not in covered]
         if remaining:
-            usage = read_usage(remaining, max_age=args.max_age)
+            usage = read_usage(remaining, max_age=args.max_age,
+                               required_windows={p: pools[p]["required_windows"] for p in remaining})
             readings.extend(usage["readings"])
             problems.extend(usage["problems"])
             withheld.update(usage.get("withheld", ()))

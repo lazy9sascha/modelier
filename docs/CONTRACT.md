@@ -248,7 +248,8 @@ select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: floa
 
 ```python
 parse_usage(data) -> dict
-read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.sleep) -> dict
+read_usage(pools, *, max_age=1800, required_windows=None, run=None, clock=time.time,
+           wait=time.sleep) -> dict
 ```
 
 Both functions return `{"readings": [], "problems": [], "withheld": []}`. A problem is `{"pool": "claude", "reason": "too_old"}`.
@@ -271,11 +272,16 @@ Both functions return `{"readings": [], "problems": [], "withheld": []}`. A prob
 
 `read_usage` runs the command and calls `parse_usage`. `pools` contains the pool IDs that the policy uses and that have quota. The result has only these pools. `pools` is a list, a tuple or a set of strings. Each other type raises `ValueError`.
 
+`required_windows` is `null`, or a dictionary from a pool ID to a list, a tuple or a set of window names. Each other type raises `ValueError`. The callers give the `required_windows` setting of each requested pool. The function ignores pools that are not in `pools`.
+
 - The command is the value of `ORCA_CLI_COMMAND`. Use the value as one argument, because a path can have spaces. If it is not set or is empty, the command is `orca-ide` on Linux and `orca` on other systems. On Linux, `orca` can be a screen reader.
 - `run` gets the list of arguments and returns the standard output. The default runs the command without a shell and stops it after 20 seconds.
 - A pool has the problem `too_old` if `updatedAt` is more than `max_age` seconds before `clock()`. Round this age to milliseconds first. Read `clock()` after the last run, also when the result comes from the first output. The rules for `max_age` are the same as in `select_route`. If it is `null`, there is no such check. A pool has the problem `bad_value` if `updatedAt` is later than `clock()`. Keep the reading.
+- A required window is absent if the pool has no reading with this exact window name and a known `used_pct`. A pool that has readings, but none with the name of a required window, has the problem `missing`. A reading with `used_pct` of `null` already gives its pool the problem `bad_value`. A pool without readings keeps the problem from the other rules. The grade rules do not change: the pool is `UNKNOWN`, unless it is `RED`.
 - A pool without readings and without a problem has the problem `missing`. But if its ID starts with the pool ID of an unavailable provider and `_`, the problem is `unavailable`.
-- If the command fails or a pool has a problem that is not `unavailable`, wait 5 seconds and run the command one more time. Use the second output if `parse_usage` accepts it. Never run it a third time.
+- If the command fails or a pool has a problem that is not `unavailable`, wait 5 seconds and run the command one more time. Thus an absent required window also causes the second run. Never run it a third time.
+- If `parse_usage` accepts both outputs, take the readings and problems of each pool from the second output. One exception: if only the first output has a reading with a known `used_pct` for a pool, take that pool from the first output. All readings of one pool come from one output.
+- If `parse_usage` accepts only one output, use it.
 - If no output is valid, `readings` is empty and each pool has the problem `command_failed`.
 - Apply the provider scope to every requested pool, including IDs absent from the output. Count data from either successful parse, including readings replaced by the retry. Exclude pools with a final reading from `withheld`. If both attempts fail, `withheld` is empty.
 - Keep an old reading in `readings`. `select_route` applies `max_age`, and a `RED` pool must stay `RED`.
@@ -665,7 +671,7 @@ MODELIER_TASK=standard/coding orca orchestration worker-start --agent bistro-cli
 
 ### Decision
 
-Use the route with the given agent and model. Read the union of metered pools for all relevant cells once with `read_usage`, including extra and direct veto pools. Apply the usual retry, withheld and missing reading rules, with a maximum age of 1800 seconds. Take the time after the read. Never permit paid extra usage. The hook reads only Orca. A metered pool with readings only from another source such as `--usage-command` is `UNKNOWN` for the hook. The usual blind exception still applies.
+Use the route with the given agent and model. Read the union of metered pools for all relevant cells once with `read_usage`, including extra and direct veto pools. Give it the required windows of these pools. Apply the usual retry, withheld and missing reading rules, with a maximum age of 1800 seconds. Take the time after the read. Never permit paid extra usage. The hook reads only Orca. A metered pool with readings only from another source such as `--usage-command` is `UNKNOWN` for the hook. The usual blind exception still applies.
 
 An invalid task or author, an unknown route, a route outside its cell or a route in `select_route`'s `rejected` list is a violation. Include the rejection reason and the relevant pool grade reason. An available route other than the primary gives a warning with the primary agent, model and effort, even if the requested route is outside the first three. A missing or different effort gives a warning with the slot effort. Omit the option for a null effort. The primary recommendation says `no effort` for null and `effort none` for the literal value `none`.
 
@@ -685,7 +691,7 @@ Escape nonprintable characters as in the command line output. Limit the message 
 
 `modelier status [--config FILE | --policy FILE] [--json]` reads the [hook configuration](#hook). The mode has no effect here. With `--policy`, skip the configuration and read the named policy directly.
 
-Read the union of the metered main pools, their direct metered veto pools and the metered extra pools once with `read_usage`. Include a metered veto even if its main pool is unmetered. Skip the read if the union is empty. Take one time after the read. Apply the usual retry, age and withheld rules, with a maximum age of 1800 seconds. Use `select_route` for each cell. Status and MCP use only Orca for quota. They never permit paid extra usage, start an agent or write a file.
+Read the union of the metered main pools, their direct metered veto pools and the metered extra pools once with `read_usage`. Include a metered veto even if its main pool is unmetered. Skip the read if the union is empty. Take one time after the read. Give it the required windows of these pools. Apply the usual retry, age and withheld rules, with a maximum age of 1800 seconds. Use `select_route` for each cell. Status and MCP use only Orca for quota. They never permit paid extra usage, start an agent or write a file.
 
 Text output has one line per pool with its grade and reason, then one line per cell with the primary route or `no route is available`. Append one `usage problem: <pool>: <reason>` line for each usage problem, in the same order and format as `route`. With `--json`, write one object.
 

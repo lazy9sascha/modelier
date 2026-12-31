@@ -451,11 +451,19 @@ class OrcaTests(CommandCase):
         for arguments in ((), ("--usage", "orca")):
             (code, out, _), read = self.orca("--json", *arguments)
             self.assertEqual((code, json.loads(out)["rejected"]), (0, []))
-            read.assert_called_once_with(["bistro", "cellar"], max_age=1800)
+            read.assert_called_once_with(["bistro", "cellar"], max_age=1800,
+                                         required_windows={"bistro": [], "cellar": []})
+
+    def test_required_windows_go_to_the_reader(self):
+        def change(data):
+            data["settings"]["pools"]["cellar"]["required_windows"] = ["weekly"]
+
+        _, read = self.orca(policy=self.policy(change))
+        self.assertEqual(read.call_args[1]["required_windows"], {"bistro": [], "cellar": ["weekly"]})
 
     def test_max_age_goes_to_the_reader(self):
         _, read = self.orca("--max-age", "60")
-        self.assertEqual(read.call_args[1], {"max_age": 60})
+        self.assertEqual(read.call_args[1]["max_age"], 60)
 
     def test_pools_of_the_cell_and_their_vetoes_without_unmetered_pools(self):
         _, read = self.orca(tier="fast")
@@ -500,7 +508,7 @@ class OrcaTests(CommandCase):
     def test_clock_starts_after_the_read(self):
         clock = mock.Mock(return_value=NOW - 100)
 
-        def read(pools, max_age):
+        def read(pools, **options):
             clock.return_value = NOW
             return {"readings": BOTH, "problems": []}
 
@@ -666,13 +674,13 @@ print(%r)
     def test_orca_last_and_only_for_missing_pools(self):
         self.clock.return_value = NOW - 100
 
-        def read(pools, max_age):
+        def read(pools, **options):
             self.clock.return_value = NOW
             return {"readings": BOTH[1:], "problems": []}
 
         self.orca.side_effect = read
         result = self.output("--usage", "orca", "--usage-command", self.emit(BOTH[:1]))
-        self.orca.assert_called_once_with(["cellar"], max_age=1800)
+        self.orca.assert_called_once_with(["cellar"], max_age=1800, required_windows={"cellar": []})
         self.assertEqual(result["rejected"], [])
         result = self.output("--usage", "orca", "--usage", self.file(BOTH[1:]),
                              "--usage-command", self.emit([reading("bistro", 10, observed=1)]))

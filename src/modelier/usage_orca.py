@@ -172,8 +172,8 @@ def _fetch(run, pools):
         return None
 
 
-def _select(usage, pools, max_age, now):
-    """Keep the requested pools and add the problems that need them or the clock."""
+def _select(usage, pools, required, max_age, now):
+    """Keep the requested pools and add the problems that need them, their windows or the clock."""
     readings = [r for r in usage["readings"] if r["pool"] in pools]
     reasons = {pool: [] for pool in pools}
     unavailable = []
@@ -194,9 +194,14 @@ def _select(usage, pools, max_age, now):
             found.append("too_old")
 
     present = {r["pool"] for r in readings}
+    windows = {(r["pool"], r["window"]) for r in readings}
     for pool, found in reasons.items():
-        if pool not in present and not found:
-            found.append("unavailable" if pool.startswith(tuple(unavailable)) else "missing")
+        if pool not in present:
+            if not found:
+                found.append("unavailable" if pool.startswith(tuple(unavailable)) else "missing")
+        elif "missing" not in found and any((pool, name) not in windows
+                                            for name in required.get(pool, ())):
+            found.append("missing")
     return {
         "readings": readings,
         "problems": [{"pool": pool, "reason": reason}
@@ -204,7 +209,23 @@ def _select(usage, pools, max_age, now):
     }
 
 
-def read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.sleep) -> dict:
+def _known(result):
+    """Return the pools that have a reading with a used percentage."""
+    return {r["pool"] for r in result["readings"] if r["used_pct"] is not None}
+
+
+def _merge(first, second):
+    """Take each pool from the second result, unless only the first has a percentage for it."""
+    kept = _known(first) - _known(second)
+    merged = {key: [item for item in second[key] if item["pool"] not in kept]
+                   + [item for item in first[key] if item["pool"] in kept]
+              for key in ("readings", "problems")}
+    merged["problems"].sort(key=lambda item: item["pool"])  # The reasons of a pool keep their order.
+    return merged
+
+
+def read_usage(pools, *, max_age=1800, required_windows=None, run=None, clock=time.time,
+               wait=time.sleep) -> dict:
     """Read the requested pools from Orca, with one more attempt for a bad result."""
     if (not isinstance(pools, (list, tuple, set))
             or not all(isinstance(pool, str) for pool in pools)):
@@ -212,19 +233,29 @@ def read_usage(pools, *, max_age=1800, run=None, clock=time.time, wait=time.slee
     if max_age is not None and (isinstance(max_age, bool) or not isinstance(max_age, (int, float))
                                 or not 0 <= max_age < float("inf")):
         raise ValueError("max_age must be None or a finite number of 0 or more")
+    required = {} if required_windows is None else required_windows
+    if (not isinstance(required, dict)
+            or not all(isinstance(windows, (list, tuple, set))
+                       and all(isinstance(name, str) for name in windows)
+                       for windows in required.values())):
+        raise ValueError("required_windows must be None or a dict of window name lists")
     names = sorted(set(pools))
     run = _run if run is None else run
 
     seen = set()
-    usage = result = None
+    outputs = []
+    result = None
     for attempt in range(2):
         if attempt:
             wait(_RETRY_DELAY)
         latest = _fetch(run, names)
-        usage = usage if latest is None else latest
-        if usage is not None:
-            result = _select(usage, names, max_age, clock())
-            seen.update(usage["withheld"])
+        if latest is not None:
+            outputs.append(latest)
+            seen.update(latest["withheld"])
+        if outputs:
+            now = clock()
+            selected = [_select(usage, names, required, max_age, now) for usage in outputs]
+            result = selected[0] if len(selected) == 1 else _merge(*selected)
             seen.update(r["pool"] for r in result["readings"])
             if all(p["reason"] == "unavailable" for p in result["problems"]):
                 break

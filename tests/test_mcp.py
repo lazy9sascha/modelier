@@ -100,7 +100,8 @@ class McpCase(unittest.TestCase):
     def test_route_only_reads_its_cell_and_excludes_authors(self):
         args = dict(ARGS, author=["gardener", "sommelier"])
         reply = self.session(initialize(), tool("route", args))[1]
-        self.read.assert_called_once_with(["bistro", "cellar"], max_age=1800)
+        self.read.assert_called_once_with(["bistro", "cellar"], max_age=1800,
+                                          required_windows={"bistro": [], "cellar": []})
         result = self.data(reply)
         expected = select_route(load_policy(EXAMPLE), "standard", "coding", self.usage["readings"],
                                 NOW, max_age=1800, authors=args["author"], withheld=["cellar"])
@@ -130,7 +131,9 @@ class McpCase(unittest.TestCase):
         for reply in replies[1:-1]:
             self.assertTrue(reply["result"]["isError"])
             self.assertTrue(reply["result"]["content"][0]["text"])
-        self.read.assert_called_once_with(["bistro", "cellar", "market", "market_direct"], max_age=1800)
+        names = ["bistro", "cellar", "market", "market_direct"]
+        self.read.assert_called_once_with(names, max_age=1800,
+                                          required_windows={name: [] for name in names})
         self.assertEqual(self.data(replies[-1]), status.status(load_policy(EXAMPLE)))
 
     def test_reload_config_and_policy_during_session(self):

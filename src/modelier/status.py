@@ -46,11 +46,12 @@ def _metered_pools(policy, tier, domain):
     return _metered(policy, _cell_pools(policy, tier, domain))
 
 
-def _usage(names):
+def _usage(policy, names):
     if not names:
         return {"readings": [], "problems": []}
+    required = {name: policy["settings"]["pools"][name]["required_windows"] for name in names}
     try:
-        return read_usage(names, max_age=_MAX_AGE)
+        return read_usage(names, max_age=_MAX_AGE, required_windows=required)
     except Exception:
         raise InputError("Check that Orca can read quota and retry.") from None
 
@@ -63,7 +64,7 @@ def _select(policy, tier, domain, usage, now, authors=()):
 def route(policy, tier, domain, authors):
     if any(name not in policy["routes"] for name in authors):
         raise InputError("Use route IDs from the current policy in author.")
-    usage = _usage(_metered_pools(policy, tier, domain))
+    usage = _usage(policy, _metered_pools(policy, tier, domain))
     result = _select(policy, tier, domain, usage, time.time(), authors)
     return {**result, "usage_problems": usage["problems"]}
 
@@ -104,7 +105,7 @@ def _status_cell(policy, tier, domain, usage, now):
 def status(policy):
     cells = [(tier, domain) for tier, domains in policy["cells"].items() for domain in domains]
     names = {name for tier, domain in cells for name in _cell_pools(policy, tier, domain)}
-    usage = _usage(_metered(policy, names))
+    usage = _usage(policy, _metered(policy, names))
     now = time.time()
     return {
         "schema": 1, "time": _utc(now),
