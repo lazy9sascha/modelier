@@ -690,6 +690,34 @@ class ReadTests(unittest.TestCase):
                 self.assertEqual((result["problems"], result["withheld"]), ([], []))
                 self.assert_runs(2)
 
+    def test_second_output_cannot_add_a_problem_to_a_pool(self):
+        both = provider("cellar", session=window(10, 300), weekly=window(20))
+        first = output(provider(weekly=window(20)), both)
+        cases = {
+            "partial": provider("cellar", weekly=window(90)),
+            "bad_value": provider("cellar", session=window(None, 300), weekly=window(90)),
+            "too_old": provider("cellar", session=window(90, 300), weekly=window(90),
+                                updatedAt=MS),
+        }
+        for name, cellar in cases.items():
+            second = output(provider(session=window(30, 300), weekly=window(21)), cellar)
+            with self.subTest(name=name):
+                result = self.read(["bistro", "cellar"], first, second,
+                                   required_windows={"bistro": ["5h"], "cellar": ["5h"]})
+                self.assertEqual([(r["pool"], r["used_pct"]) for r in result["readings"]],
+                                 [("bistro", 30), ("bistro", 21), ("cellar", 10), ("cellar", 20)])
+                self.assertEqual(result["problems"], [])
+                self.assert_runs(2)
+
+    def test_problem_in_two_outputs_keeps_the_only_percentages(self):
+        data = output(provider(weekly=window(95)))
+        for second in (output(provider(status="fetching")), output(provider(weekly=window(None)))):
+            with self.subTest(second=second):
+                result = self.read(["bistro"], data, second, required_windows={"bistro": ["5h"]})
+                self.assertEqual([r["used_pct"] for r in result["readings"]], [95])
+                self.assertEqual(result["problems"], [problem("bistro", "missing")])
+                self.assert_runs(2)
+
     def test_windows_of_one_pool_come_from_one_output(self):
         first = output(provider(weekly=window(20)))
         second = output(provider(session=window(30, 300)))

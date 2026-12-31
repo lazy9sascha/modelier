@@ -215,8 +215,9 @@ def _known(result):
 
 
 def _merge(first, second):
-    """Take each pool from the second result, unless only the first has a percentage for it."""
-    kept = _known(first) - _known(second)
+    """Take each pool from the second result, unless that makes the pool worse."""
+    before, after = ({item["pool"] for item in result["problems"]} for result in (first, second))
+    kept = (after - before) | (after & before & (_known(first) - _known(second)))
     merged = {key: [item for item in second[key] if item["pool"] not in kept]
                    + [item for item in first[key] if item["pool"] in kept]
               for key in ("readings", "problems")}

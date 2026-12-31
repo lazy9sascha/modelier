@@ -280,7 +280,10 @@ Both functions return `{"readings": [], "problems": [], "withheld": []}`. A prob
 - A required window is absent if the pool has no reading with this exact window name and a known `used_pct`. A pool that has readings, but none with the name of a required window, has the problem `missing`. A reading with `used_pct` of `null` already gives its pool the problem `bad_value`. A pool without readings keeps the problem from the other rules. The grade rules do not change: the pool is `UNKNOWN`, unless it is `RED`.
 - A pool without readings and without a problem has the problem `missing`. But if its ID starts with the pool ID of an unavailable provider and `_`, the problem is `unavailable`.
 - If the command fails or a pool has a problem that is not `unavailable`, wait 5 seconds and run the command one more time. Thus an absent required window also causes the second run. Never run it a third time.
-- If `parse_usage` accepts both outputs, take the readings and problems of each pool from the second output. One exception: if only the first output has a reading with a known `used_pct` for a pool, take that pool from the first output. All readings of one pool come from one output.
+- If `parse_usage` accepts both outputs, find the problems of each pool in each output, with the same clock time. Then take the readings and problems of one pool from one output:
+  - If the pool has no problem in the second output, take the second output.
+  - If the pool has a problem only in the second output, take the first output.
+  - If the pool has a problem in the two outputs, take the second output. But if only the first output has a reading with a known `used_pct` for the pool, take the first output.
 - If `parse_usage` accepts only one output, use it.
 - If no output is valid, `readings` is empty and each pool has the problem `command_failed`.
 - Apply the provider scope to every requested pool, including IDs absent from the output. Count data from either successful parse, including readings replaced by the retry. Exclude pools with a final reading from `withheld`. If both attempts fail, `withheld` is empty.
