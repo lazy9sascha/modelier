@@ -17,7 +17,7 @@ The right model for the task, from the quota you have left.
 
 - It does not start agents or workers. You get an answer, not a running task.
 - It does not ask a provider for its quota directly.
-- It does not move a leader or sync a model catalog.
+- It does not move a leader. It tells you when to do this and which leader comes next.
 - It does not check privacy, capabilities or catalog state. The program that calls it does that.
 
 ## Requirements
@@ -28,11 +28,24 @@ The right model for the task, from the quota you have left.
 
 ## Installation
 
-Install from a local copy of this repository:
-
 ```sh
-pip install .
+pip install git+https://github.com/lazy9sascha/modelier
 ```
+
+Or run `pip install .` in a local copy of this repository.
+
+## Which services work
+
+Modelier reads quota through Orca, from a file or from your own program.
+
+| Service | Quota |
+|---|---|
+| Claude, Codex, Antigravity, Grok, OpenCode Go, MiniMax, Copilot | Through Orca. Tested with real accounts |
+| Other services that Orca shows, for example Gemini CLI, Kimi and Cursor | Through Orca, when it has a value. Not tested |
+| API keys with a prepaid balance or a monthly budget | With a file or [your own program](#use-your-own-program-without-orca) |
+| Local models | No quota is necessary |
+
+[The quota types page](docs/QUOTA_TYPES.md) explains each type.
 
 ## First run
 
@@ -138,9 +151,27 @@ The plan does not select `xhigh` or `max` by itself, because they cost much more
 comes from one of them, the plan shows this and uses `high` from your scan, or no effort. To use
 `xhigh` or `max`, set the `effort` of the model.
 
+## When a leader or a worker reaches its limit
+
+The leader is the agent that divides the work. Give your leaders in the policy field [`leaders`](docs/POLICY.md). Then ask if the present leader must hand off:
+
+```sh
+modelier leader --policy examples/policy.json --current chef --usage usage.json \
+  --now 2030-01-01T12:00:00+09:00
+```
+
+When a worker stops at its limit, ask for a new route without that quota:
+
+```sh
+modelier failover --policy examples/policy.json --tier standard --domain coding \
+  --failed cook --limit-reached --usage usage.json --now 2030-01-01T12:00:00+09:00
+```
+
+The two commands only recommend. They never start or stop an agent.
+
 ## See your quota and models in Orca
 
-The Orca plugin adds a side panel with your quota and the model that `modelier` selects for each task. The status bar shows the model for ordinary code. The plugin also gives the tools `route` and `status` to the agents that Orca starts, so a leader can ask for a model before it starts a worker. It never blocks a start.
+The Orca plugin adds a side panel with your quota and the model that `modelier` selects for each task. The status bar shows the model for ordinary code. The plugin also gives the tools `route`, `status`, `leader` and `failover` to the agents that Orca starts, so a leader can ask for a model before it starts a worker. It never blocks a start.
 
 1. Install the `modelier` command, so that Orca and your agents can find it in `PATH`.
 2. Save the path of your policy in `~/.config/modelier/config.json`:
@@ -149,7 +180,7 @@ The Orca plugin adds a side panel with your quota and the model that `modelier` 
    {"schema": 1, "policy": "policy.json"}
    ```
 
-3. In a local copy of this repository, run `orca plugin install ./plugins/orca`. Orca shows the access that the plugin needs and the command that approves it.
+3. Run `orca plugin install https://github.com/lazy9sascha/modelier/tree/main/plugins/orca`. Orca shows the access that the plugin needs and the command that approves it.
 
 [The plugin guide](plugins/orca/README.md) has the details.
 
@@ -254,7 +285,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 
 ## Status and roadmap
 
-The present commands are `route`, `scan`, `score`, `plan` and `hook`. Later versions add `handoff` and `failover`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
+This is an early version, and its commands can change. The present commands are `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `hook` and `mcp`. A file for your own choices, quota reservation and the automatic handoff come next. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
 
 ## License
 

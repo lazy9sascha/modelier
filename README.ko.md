@@ -17,7 +17,7 @@
 
 - 에이전트나 워커를 실행하지 않아요. 돌아오는 것은 실행 중인 작업이 아니라 답이에요.
 - 제공자에게 사용 한도를 직접 묻지 않아요.
-- 리더를 바꾸거나 모델 카탈로그를 동기화하지 않아요.
+- 리더를 직접 바꾸지 않아요. 언제 바꿀지, 다음 리더가 누구인지 알려줘요.
 - 프라이버시, 기능, 카탈로그 상태를 확인하지 않아요. 이런 확인은 Modelier를 호출하는 프로그램이 해요.
 
 ## 필요한 것
@@ -28,11 +28,24 @@
 
 ## 설치
 
-이 저장소의 로컬 사본에서 설치하세요.
-
 ```sh
-pip install .
+pip install git+https://github.com/lazy9sascha/modelier
 ```
+
+저장소를 내려받았다면 그 폴더에서 `pip install .`을 실행해도 돼요.
+
+## 어떤 서비스를 지원하나요
+
+사용량은 Orca, 파일, 직접 만든 프로그램에서 읽어요.
+
+| 서비스 | 사용량을 읽는 방법 |
+|---|---|
+| Claude, Codex, Antigravity, Grok, OpenCode Go, MiniMax, Copilot | Orca에서 읽어요. 실제 계정으로 확인했어요 |
+| Gemini CLI, Kimi, Cursor처럼 Orca에 나오는 다른 서비스 | Orca에 값이 있으면 읽어요. 아직 확인하지 못했어요 |
+| 선불 잔액이나 월간 예산으로 쓰는 API 키 | 파일이나 [직접 만든 프로그램](#orca-없이-직접-만든-프로그램-쓰기)으로 읽어요 |
+| 내 컴퓨터에서 돌리는 모델 | 사용량이 필요 없어요 |
+
+종류별 설명은 [사용 한도 종류 문서](docs/QUOTA_TYPES.md)에 있어요.
 
 ## 첫 실행
 
@@ -119,9 +132,27 @@ modelier plan --models models.json --scores scores.json --out policy.json
 
 `xhigh`와 `max`는 훨씬 비싸서 자동으로 고르지 않아요. 점수가 그 effort에서 나왔으면 그렇게 표시하고, 스캔 목록에 `high`가 있으면 `high`를 쓰고 없으면 비워 둬요. 자세한 규칙은 [계약 문서](docs/CONTRACT.md#plan)에 있어요.
 
+## 리더나 작업자의 한도가 찼을 때
+
+리더는 일을 나눠주는 에이전트예요. 정책의 [`leaders`](docs/POLICY.md)에 리더 후보를 적어 두면, 지금 리더가 일을 넘겨야 하는지 물어볼 수 있어요.
+
+```sh
+modelier leader --policy examples/policy.json --current chef --usage usage.json \
+  --now 2030-01-01T12:00:00+09:00
+```
+
+작업자가 한도에 걸려 멈추면, 그 한도를 쓰지 않는 다른 배정을 물어보세요.
+
+```sh
+modelier failover --policy examples/policy.json --tier standard --domain coding \
+  --failed cook --limit-reached --usage usage.json --now 2030-01-01T12:00:00+09:00
+```
+
+두 명령은 추천만 해요. 에이전트를 시작하거나 멈추지 않아요.
+
 ## Orca에서 사용량과 모델 보기
 
-Orca 플러그인을 켜면 사이드 패널에 남은 사용량과 작업별로 고른 모델이 보여요. 하단 상태 표시줄에는 일반 코딩에 쓸 모델이 나와요. Orca가 띄운 에이전트에는 `route`와 `status` 도구도 붙어서, 리더가 작업자를 시작하기 전에 어떤 모델을 쓸지 물어볼 수 있어요. 시작을 막지는 않아요.
+Orca 플러그인을 켜면 사이드 패널에 남은 사용량과 작업별로 고른 모델이 보여요. 하단 상태 표시줄에는 일반 코딩에 쓸 모델이 나와요. Orca가 띄운 에이전트에는 `route`, `status`, `leader`, `failover` 도구도 붙어서, 리더가 작업자를 시작하기 전에 어떤 모델을 쓸지 물어볼 수 있어요. 시작을 막지는 않아요.
 
 1. Orca와 에이전트가 `PATH`에서 찾을 수 있게 `modelier` 명령을 설치하세요.
 2. `~/.config/modelier/config.json`에 정책 파일의 경로를 저장하세요.
@@ -130,7 +161,7 @@ Orca 플러그인을 켜면 사이드 패널에 남은 사용량과 작업별로
    {"schema": 1, "policy": "policy.json"}
    ```
 
-3. 이 저장소의 로컬 사본에서 `orca plugin install ./plugins/orca`를 실행하세요. 플러그인에 필요한 권한과 승인 명령을 Orca가 보여줘요.
+3. `orca plugin install https://github.com/lazy9sascha/modelier/tree/main/plugins/orca`를 실행하세요. 플러그인에 필요한 권한과 승인 명령을 Orca가 보여줘요.
 
 자세한 내용은 [플러그인 안내](plugins/orca/README.md)에 있어요.
 
@@ -235,7 +266,7 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
 
 ## 상태와 로드맵
 
-현재 버전에는 `route`, `scan`, `score`, `plan`, `hook` 명령이 있어요. 이후 버전에서 `handoff`와 `failover`를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
+아직 초기 버전이라 명령이 바뀔 수 있어요. 지금은 `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `hook`, `mcp` 명령이 있어요. 다음에는 내 선택을 저장하는 파일, 사용량 예약, 자동 리더 교체를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
 
 ## 라이선스
 

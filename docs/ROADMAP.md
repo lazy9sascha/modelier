@@ -13,7 +13,7 @@ Goal: Modelier finds the models that Orca can start on this machine. It puts the
 | 0.5 | `handoff` and `failover`: move a leader or a task to a different model |
 | 0.6 | Reservation: `route` counts the quota of work that started a short time ago |
 
-The repository becomes public after version 0.5, when the owner approves it.
+The repository is public since 2027-01-01, before step 3 of version 0.5.
 
 ## Version 0.3: scan and plan
 
@@ -33,7 +33,6 @@ Rules for `plan`:
 - A model without a score goes to the lower tier with the mark `unrated`. `plan` never makes a score.
 - `plan` never selects the efforts `xhigh` and `max` automatically. The user can select them.
 - `plan` uses only Arena for the tier. [The contract](CONTRACT.md#plan) has the limits. Epoch AI and the coding agent index give only warnings.
-- Before the release, read the terms of OpenRouter and Artificial Analysis again.
 - A score belongs to a model, an effort and a harness. A different harness can give a different result.
 - The score suggests a tier. The user makes the decision.
 - An agent that cannot start with a selected model gets a mark. In Orca 1.4.326, Devin is one of these agents.
@@ -54,7 +53,7 @@ Each source is an official API or dataset. This information is from 2026-12-29.
 - Arena is the default. Epoch AI comes next. The other sources are a second opinion. CursorBench is only for a comparison of efforts, because Cursor makes this test and runs it in its own agent. `plan` shows the sources side by side and never makes an average of them.
 - If two sources disagree much about a model, `plan` marks it for a decision by the user.
 - `plan` shows the source, the date, the effort and the necessary credit.
-- The package and the repository contain no score data. Each user gets the scores on their machine. Read all terms again before the release.
+- The package and the repository contain no score data. Each user gets the scores on their machine.
 - The OpenRouter score is the best of all agents and efforts. It is not the score of one effort.
 - Orca and the sources use different model names. Only equal names join automatically, after the same change of case and punctuation. The user can give the name of a source in the file. If a source has more than one build of a model, the model stays `unrated` until the user selects a build.
 - If a source is not available, `plan` uses the last saved scores and shows their age.
@@ -129,7 +128,7 @@ Rules:
 - A 429 response, a timeout or a login error is not proof of a used quota.
 - The default is a plan only. An option starts the action.
 
-## Before the release: the panel
+## The panel
 
 The panel of the Orca plugin must be clear for a person who never reads the policy file. The work has three steps:
 
