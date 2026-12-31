@@ -11,8 +11,9 @@ Goal: Modelier finds the models that Orca can start on this machine. It puts the
 | 0.3 | `scan` and `plan`: list the models, join the scores, and write a policy file |
 | 0.4 | Plugin: leaders in Orca, Claude Code and other agents use `modelier` without a manual command |
 | 0.5 | `handoff` and `failover`: move a leader or a task to a different model |
+| 0.6 | Reservation: `route` counts the quota of work that started a short time ago |
 
-The repository becomes public after version 0.2.
+The repository becomes public after version 0.5, when the owner approves it.
 
 ## Version 0.3: scan and plan
 
@@ -127,3 +128,23 @@ Rules:
 - Failover never spends paid extra usage without permission in the policy.
 - A 429 response, a timeout or a login error is not proof of a used quota.
 - The default is a plan only. An option starts the action.
+
+## Version 0.6: reservation
+
+A quota reading does not show the work that started a moment ago. If a leader starts four workers together, `route` can give all four the same pool. A reservation prevents this.
+
+1. The leader selects a route and asks for a reservation. `modelier` saves a small percentage for each quota window of that pool.
+2. `route` adds the open reservations to the used percentage. It then calculates the grade.
+3. A reservation ends when the worker stops, when a newer reading includes its use, or after a time limit.
+
+Rules:
+
+- `route` without the reservation option saves nothing. A question about a route never uses quota.
+- The user sets the percentage for each tier in the policy. `modelier` never makes an estimate without this value.
+- A reservation can only make a grade worse. It never makes a pool available.
+- A reservation never causes a leader handoff or a failover. Only a real reading can do that.
+- Two calls at the same time must not lose a reservation. The file needs a lock.
+- If the file is damaged, `route` gives a warning and uses only the readings.
+- The file contains no account IDs, emails or prompts.
+
+OrcaCompass has a similar function. Read its documentation before the design, but do not copy its code.
