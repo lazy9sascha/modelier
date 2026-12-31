@@ -18,9 +18,9 @@ Orca can draw only a limited panel. The plugin refuses more than 100 pools, 100 
 
 ## Setup
 
-1. In a copy of this repository, run `pip install .`. The version must have the `status` and `mcp` commands. The leader card also needs the `leader` command.
+1. Run `pip install git+https://github.com/lazy9sascha/modelier`. The version must have the `status` and `mcp` commands. The leader card also needs the `leader` command.
 2. modelier finds your policy in `~/.config/modelier/config.json`, the file that the Claude Code hook also uses. The panel and the MCP server need it.
-3. Add this folder in Orca and approve it.
+3. Run `git clone https://github.com/lazy9sascha/modelier`, then `orca plugin install ./modelier/plugins/orca`. Orca shows the access and the command that approves it.
 4. Orca can have a shorter `PATH` than your terminal. If the panel cannot find modelier, run `command -v modelier` (Windows: `where modelier`). Put the result in the plugin setting **modelier command**.
 
 The setting does not change the MCP server. That server runs `modelier mcp`, so `modelier` must be in the `PATH` that agents get.

@@ -180,7 +180,7 @@ The Orca plugin adds a side panel with your quota and the model that `modelier` 
    {"schema": 1, "policy": "policy.json"}
    ```
 
-3. Run `orca plugin install https://github.com/lazy9sascha/modelier/tree/main/plugins/orca`. Orca shows the access that the plugin needs and the command that approves it.
+3. Run `git clone https://github.com/lazy9sascha/modelier`, then `orca plugin install ./modelier/plugins/orca`. Orca shows the access that the plugin needs and the command that approves it.
 
 [The plugin guide](plugins/orca/README.md) has the details.
 

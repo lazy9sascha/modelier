@@ -161,7 +161,7 @@ Orca 플러그인을 켜면 사이드 패널에 남은 사용량과 작업별로
    {"schema": 1, "policy": "policy.json"}
    ```
 
-3. `orca plugin install https://github.com/lazy9sascha/modelier/tree/main/plugins/orca`를 실행하세요. 플러그인에 필요한 권한과 승인 명령을 Orca가 보여줘요.
+3. `git clone https://github.com/lazy9sascha/modelier`를 실행한 다음 `orca plugin install ./modelier/plugins/orca`를 실행하세요. 플러그인에 필요한 권한과 승인 명령을 Orca가 보여줘요.
 
 자세한 내용은 [플러그인 안내](plugins/orca/README.md)에 있어요.
 
