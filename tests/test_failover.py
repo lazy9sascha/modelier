@@ -193,6 +193,13 @@ class SelectionTests(FailoverCase):
         self.assert_routes(result, "oak")
         self.assert_rejected(result, ("ash", "failed_route"), ("elm", "shares_pool_ash"))
 
+    def test_a_limit_message_also_stops_the_routes_that_its_pool_vetoes(self):
+        policy = build("ash", "elm", "fir", pools={"ash": {}, "elm": {"vetoed_by": "ash"}})
+        result = self.green(policy, "ash", limit_reached=True)
+        self.assert_routes(result, "fir")
+        self.assert_rejected(result, ("ash", "failed_route"), ("elm", "vetoed_by_ash"))
+        self.assert_routes(self.green(policy, "ash"), "elm", "fir")
+
     def test_a_shared_metered_pool_beside_an_unmetered_pool(self):
         policy = build("ash", "elm", pools={"free": {"unmetered": True}, "root": {}},
                        extra={"ash": ["free", "root"], "elm": ["free", "root"]})

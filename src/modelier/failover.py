@@ -34,6 +34,9 @@ def select_failover(policy: dict, tier: str, domain: str, failed: str, readings:
             blocked[name] = "failed_route"
         elif shared is not None:
             blocked[name] = f"shares_pool_{shared}"
+        elif limit_reached and settings["pools"][route["pool"]]["vetoed_by"] in failed_pools:
+            # The limit message is newer than a reading that is not yet RED.
+            blocked[name] = f"vetoed_by_{settings['pools'][route['pool']]['vetoed_by']}"
     result = select_route(policy, tier, domain, readings, now, exclude_vendors=exclude_vendors,
                           authors=authors, max_age=max_age, withheld=withheld, blocked=blocked)
     return {

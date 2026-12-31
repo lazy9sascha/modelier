@@ -346,7 +346,7 @@ Use the first line that applies.
 The function calculates this for each action.
 
 1. **Failed route.** The failed route has the rejection `failed_route`.
-2. **Shared pools.** A different route that shares a main or extra pool with the failed route has the rejection `shares_pool_<pool>`, for the first such pool of this route. An unmetered pool has no quota that ends, so it rejects a route only if `limit_reached` is true. A route that uses only other pools stays available, also with the same vendor.
+2. **Shared pools.** A different route that shares a main or extra pool with the failed route has the rejection `shares_pool_<pool>`, for the first such pool of this route. An unmetered pool has no quota that ends, so it rejects a route only if `limit_reached` is true. A route that uses only other pools stays available, also with the same vendor. With `limit_reached`, a route whose veto pool is a main or extra pool of the failed route has the rejection `vetoed_by_<pool>`, because the message is newer than the reading.
 3. **Usual selection.** Apply the [route function](#route-function) for the same tier and domain to the other routes. Its order, preferences, authors and vendor rules do not change. Paid extra usage is never permitted.
 
 ### Result
