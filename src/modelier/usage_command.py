@@ -12,7 +12,7 @@ TIMEOUT = 30
 MAX_OUTPUT = 1024 * 1024
 
 
-def read_command(text):
+def read_command(text, *, env=None):
     """Return stdout bytes on success or None without exposing command details."""
     try:
         argv = shlex.split(text)
@@ -20,7 +20,7 @@ def read_command(text):
             return None
         deadline = time.monotonic() + TIMEOUT
         with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, start_new_session=True) as process:
+                              stderr=subprocess.DEVNULL, start_new_session=True, env=env) as process:
             try:
                 content = _read_output(process.stdout, deadline)
                 if process.wait(timeout=deadline - time.monotonic()) == 0:

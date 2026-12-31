@@ -139,15 +139,32 @@ def _limits(value, path):
     return result
 
 
-def _balance(value, path):
-    amounts = _object(value, path, ("warning", "minimum"))
+def _reader(value, path):
+    # Never echo a field or its value from a credential configuration.
+    if not isinstance(value, dict) or value.keys() != {"provider", "key_env"}:
+        raise PolicyError(f"{path}: must have only provider and key_env")
+    provider = _choice(value["provider"], f"{path}.provider", ("openrouter", "deepseek"), "provider")
+    name = value["key_env"]
+    if (not isinstance(name, str) or len(name) > 64
+            or not re.fullmatch(provider.upper() + r"_[A-Z0-9_]*[A-Z0-9]", name)):
+        raise PolicyError(f"{path}.key_env: must name an environment variable for this provider")
+    return {"provider": provider, "key_env": name}
+
+
+def _balance(value, path, reader):
+    fields = ("warning", "minimum", "currency") if reader else ("warning", "minimum")
+    amounts = _object(value, path, fields)
     warning = _number(amounts["warning"], f"{path}.warning", 1e-6, 10**15)
     minimum = _number(amounts["minimum"], f"{path}.minimum", 0, 10**15)
     if 0 < minimum < 1e-6:
         raise PolicyError(f"{path}.minimum: must be zero or at least 0.000001")
     if warning <= minimum:
         raise PolicyError(f"{path}.warning: must be higher than minimum")
-    return {"warning": warning, "minimum": minimum}
+    result = {"warning": warning, "minimum": minimum}
+    if reader:
+        currencies = ("USD",) if reader["provider"] == "openrouter" else ("USD", "CNY")
+        result["currency"] = _choice(amounts["currency"], f"{path}.currency", currencies, "currency")
+    return result
 
 
 def _pools(value, max_pct) -> dict:
@@ -155,7 +172,7 @@ def _pools(value, max_pct) -> dict:
     for pool, item, path in _named(value, "settings.pools"):
         item = _object(item, path, (), ("unmetered", "blind", "never_expiring", "expiring_max_pct",
                                         "vetoed_by", "overflow", "session_penalty",
-                                        "max_age", "required_windows", "limits", "balance"))
+                                        "max_age", "required_windows", "limits", "balance", "reader"))
         age = item.get("max_age")
         result[pool] = {
             "limits": _limits(item.get("limits", {}), f"{path}.limits"),
@@ -176,11 +193,16 @@ def _pools(value, max_pct) -> dict:
             for key in ("overflow", "unmetered", "required_windows"):
                 if result[pool][key]:
                     raise PolicyError(f"{path}.blind: cannot be true with {key}")
+        if "reader" in item:
+            result[pool]["reader"] = _reader(item["reader"], f"{path}.reader")
+            if "balance" not in item:
+                raise PolicyError(f"{path}.balance: is required with reader")
         if "balance" in item:
             for flag in ("overflow", "unmetered", "blind"):
                 if result[pool][flag]:
                     raise PolicyError(f"{path}.{flag}: cannot be true with balance")
-            result[pool]["balance"] = _balance(item["balance"], f"{path}.balance")
+            result[pool]["balance"] = _balance(item["balance"], f"{path}.balance",
+                                               result[pool].get("reader"))
     _check_vetoes(result)
     return result
 

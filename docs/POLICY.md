@@ -65,7 +65,8 @@ A pool is one quota that one or more routes use. You select its ID. Give a pool 
 | `max_age` | `null` | Maximum age in seconds, a finite number of 0 or more. The smaller of this limit and `--max-age` applies. |
 | `limits` | `{}` | A JSON number from 0.000001 to 1000000000000000 inclusive for each window you want to limit. Use the exact window names permitted for `required_windows`. |
 | `required_windows` | `[]` | A list of distinct window names. An empty list permits any combination. Names must match the normalized readings exactly. |
-| `balance` | Absent | A prepaid balance with required `warning` and `minimum` amounts. Use the range of `limits` for each. The minimum can also be 0. The warning must be higher than the minimum. |
+| `balance` | Absent | A prepaid balance with required `warning` and `minimum` amounts. Use the range of `limits` for each. The minimum can also be 0. The warning must be higher than the minimum. Include `currency` only with a reader. |
+| `reader` | Absent | Read a [provider balance](#automatic-balance-reader) for this pool. Requires `balance`. |
 | `never_expiring` | `false` | `true` if the `expiring` rules do not apply to this pool. |
 | `expiring_max_pct` | `expiring.max_pct` | A different maximum for this pool, from 0 to 100. |
 | `vetoed_by` | `null` | The ID of a different pool. When that pool is `RED`, the routes of this pool are not available. Vetoes must not make a cycle. |
@@ -137,6 +138,20 @@ Supply a normalized reading in a usage file or on standard input.
 This reading gives `GREEN` with the reason `balance 12.00`. An amount above 2 and below 12 gives `AMBER`. An amount of 2 or less gives `RED`. Report debt as a negative JSON number. Modelier treats amounts below -1000000000000000, including negative infinity, as -1000000000000000. NaN and positive infinity give unknown readings. Omit usage, limit, reset and duration fields or give them as `null`. Only the `balance` window accepts a balance field.
 
 The newest known balance sets the time for age checks. The lowest balance from that time back through the previous 60 seconds counts. An invalid update cannot hide a low balance or make an old reading fresh. Without a known amount or without the setting, the balance grade is `UNKNOWN`. The pool can also have other windows. The worst grade counts, and the balance adds no quota penalty or pace and cannot expire. Age limits still apply. You can use the pool in `extra_pools` or as a veto.
+
+### Automatic balance reader
+
+Add a `reader` object to the pool and a `currency` to its `balance`. See [setup steps](QUOTA_TYPES.md#read-a-prepaid-balance-automatically) for examples and key permissions.
+
+| Field | Rule |
+|---|---|
+| `reader.provider` | Exactly `openrouter` or `deepseek`. |
+| `reader.key_env` | Environment variable name beginning with `OPENROUTER_` or `DEEPSEEK_` to match the provider. Use at most 64 uppercase ASCII letters, digits and underscores in total. End with a letter or digit. |
+| `balance.currency` | Required with `reader`, forbidden without it. Use `USD` for OpenRouter. Use `USD` or `CNY` for DeepSeek. |
+
+Both reader fields are required. An extra field, including a literal key or URL, is an error. Never put a key in a field value. The reader requires the same explicit `minimum` and `warning` as a manual balance and forbids `blind`, `overflow` and `unmetered` when true. It supplies only the `balance` window. To require a separate quota, use another pool in `extra_pools`.
+
+Each reader owns its pool. No file, standard input or usage command can give another reading for it. Orca skips this pool even if the reader fails. Modelier removes all configured key variables from the environment of usage commands and the Orca quota process. A failed read gives `UNKNOWN` and `provider_failed`. This includes a negative API amount. Manual readings retain the debt rule above. See the [provider rules](CONTRACT.md#provider-balances) for the exact calculation and failure conditions.
 
 ## `settings.pools.<id>.session_penalty`
 

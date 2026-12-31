@@ -22,6 +22,7 @@ from .score import ScoreError, lines as score_lines, score, write_scores
 from .status import _failover_pools, _leader_windows, _metered_pools, _required
 from .usage_command import read_command
 from .usage_orca import _NAME, _permitted, read_usage
+from .usage_provider import child_options, read_live
 
 
 _ORCA = "orca"
@@ -474,11 +475,14 @@ def _read_sources(args, policy, required):
     readings, problems = [], []
     covered, withheld = set(), set()
     pools = policy["settings"]["pools"]
+    providers = {name for name, pool in pools.items() if "reader" in pool}
+    if args.now is not None and providers.intersection(required):
+        raise _InputError("--now: is not valid with a provider reader")
 
     def add(batch):
         # Multiple windows in one source are valid. Even an old reading owns its pool.
         found = {row["pool"] for row in batch if isinstance(row.get("pool"), str)}
-        overlap = covered & found
+        overlap = (covered | providers) & found
         if overlap:
             known = sorted(overlap.intersection(pools))
             detail = f" {known[0]!r}" if known else ""
@@ -490,7 +494,7 @@ def _read_sources(args, policy, required):
         if source != _ORCA:
             add(_read_file(source))
     for index, text in enumerate(args.usage_command, 1):
-        content = read_command(text)
+        content = read_command(text, **child_options(pools))
         if content is not None:
             try:
                 batch = _decode_usage(content)
@@ -502,14 +506,12 @@ def _read_sources(args, policy, required):
         problems.append({"source": f"command {index}", "reason": "command_failed"})
         withheld.update(pools)
 
-    if _ORCA in args.usage:
-        remaining = [p for p in required if p not in covered]
-        if remaining:
-            usage = read_usage(remaining, max_age=args.max_age,
-                               required_windows={p: required[p] for p in remaining})
-            readings.extend(usage["readings"])
-            problems.extend(usage["problems"])
-            withheld.update(usage.get("withheld", ()))
+    remaining = {p: required[p] for p in required if p not in covered}
+    usage = read_live(pools, remaining, orca=read_usage if _ORCA in args.usage else None,
+                      max_age=args.max_age)
+    readings.extend(usage["readings"])
+    problems.extend(usage["problems"])
+    withheld.update(usage["withheld"])
     return {"readings": readings, "problems": problems, "withheld": withheld}
 
 

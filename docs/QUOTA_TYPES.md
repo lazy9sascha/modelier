@@ -26,7 +26,7 @@ A team or enterprise plan is not a different type. It has one or more of these t
 |---|---|
 | Count | `100 × used ÷ limit`. The limit comes from the reading, or from the policy |
 | Pay as you go | The user sets a budget for a period. The percentage is `100 × spent ÷ budget` |
-| Prepaid balance | The user sets two amounts: a warning and a minimum. Below the warning the pool is `AMBER`. Below the minimum it is `RED`. Pace and `expiring` do not apply |
+| Prepaid balance | The user sets two amounts: a warning and a minimum. Below the warning the pool is `AMBER`. At or below the minimum it is `RED`. Pace and `expiring` do not apply |
 | Several limits together | A route can name more than one pool. The worst grade counts |
 | No reading | The user can permit the pool with `blind`. Refer to the next section |
 
@@ -47,11 +47,34 @@ Version 0.1 reads Orca, a file and standard input. A user without Orca must have
 |---|---|
 | `orca` | Reads the subscriptions that Orca knows |
 | File or standard input | Any program can write normalized readings |
-| `command` (new) | Runs a program that the user selected. The program writes normalized readings. Modelier runs it without a shell and with a time limit |
+| `reader` | Reads a prepaid balance directly from OpenRouter or DeepSeek |
+| `command` | Runs a program that the user selected. The program writes normalized readings. Modelier runs it without a shell and with a time limit |
 
 One run can use more than one source, because one user can have subscriptions in Orca and an API key outside it. Two sources must not give readings for the same pool.
 
-Small adapters for providers can come later as separate files. An adapter needs an official usage API. It does not read a web page or the login of a different program.
+## Read a prepaid balance automatically
+
+1. Choose a key. For [OpenRouter](https://openrouter.ai/docs/api_reference/limits), use a personal key created by the owner or an organization admin, or an account-level management key that can read billing. A workspace management key or a non-admin inference key cannot read account credit. Modelier checks the cap of the same key. A management key cannot tell you the cap of a different inference key. For [DeepSeek](https://api-docs.deepseek.com/), use a DeepSeek API key.
+2. Set the key in the environment of the process that runs Modelier. Use a secret manager or a private prompt. Put only the variable name in the policy. For the hook or MCP, make the variable available to the host when it starts.
+3. Add one of the following examples under `settings.pools`. Choose your own minimum and warning in the currency of that account. OpenRouter uses USD. For DeepSeek, select USD or CNY. Point your route's `pool` at the corresponding ID.
+
+```json
+{
+  "meadow": {
+    "reader": {"provider": "openrouter", "key_env": "OPENROUTER_API_KEY"},
+    "balance": {"currency": "USD", "warning": 12, "minimum": 2}
+  },
+  "grove": {
+    "reader": {"provider": "deepseek", "key_env": "DEEPSEEK_API_KEY"},
+    "balance": {"currency": "CNY", "warning": 30, "minimum": 5}
+  }
+}
+```
+
+4. Run `modelier status --policy policy.json`. Look for the amount and grade next to your pool. At or below the minimum, Modelier returns `RED`. For OpenRouter, the amount is the smaller of account credit and the key's remaining cap. For DeepSeek, only the [matching currency](https://api-docs.deepseek.com/api/get-user-balance/) counts.
+5. If the pool shows `UNKNOWN` and `provider_failed`, check the variable, key permissions, currency and connection. Modelier omits the provider's error text to keep the key private. Other pools still work.
+
+The same reader runs automatically for route, leader, failover, the hook and MCP. You can still supply other pools by file or program. Omit pools that have a reader from those sources. For an offline test with `--now`, remove `reader` and `balance.currency` from a copy of the policy and supply a [balance reading](POLICY.md#prepaid-balance).
 
 ## Decisions
 

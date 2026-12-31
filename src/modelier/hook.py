@@ -12,6 +12,7 @@ from .grade import fit_items
 from .policy import DOMAINS, TIERS, _pairs, load_policy
 from .route import _cell, _grade, select_route
 from .usage_orca import read_usage
+from .usage_provider import read_live
 
 
 class _Word(NamedTuple):
@@ -375,8 +376,7 @@ def run(stream, config, metered_pools):
                 checks.append(check)
                 pools.update(metered_pools(check.policy, check.tier, check.domain))
         required = {name: settings[name]["required_windows"] for name in pools}
-        usage = (read_usage(sorted(pools), max_age=1800, required_windows=required)
-                 if pools else {"readings": []})
+        usage = read_live(settings, required, orca=read_usage, max_age=1800)
         now = time.time()
         for check in checks:
             _check(check, usage, now, warnings, violations)

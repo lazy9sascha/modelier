@@ -1,4 +1,4 @@
-"""Read one Orca snapshot for a policy, a route, a leader or a failover."""
+"""Read quota once for a policy, a route, a leader or a failover."""
 
 import time
 
@@ -9,6 +9,7 @@ from .leader import leader_limits, leaders, select_leader
 from .policy import DOMAINS, load_policy
 from .route import _cell, _grade, select_route
 from .usage_orca import read_usage
+from .usage_provider import read_live
 
 
 _MAX_AGE = 1800
@@ -109,12 +110,10 @@ def _failover_pools(policy, tier, domain, failed):
     return _metered(policy, _route_pools(policy, [*names, failed]))
 
 
-def _usage(required):
+def _usage(policy, required):
     """Read the pools in required, a dictionary from a pool to its necessary windows."""
-    if not required:
-        return {"readings": [], "problems": []}
     try:
-        return read_usage(list(required), max_age=_MAX_AGE, required_windows=required)
+        return read_live(policy["settings"]["pools"], required, orca=read_usage, max_age=_MAX_AGE)
     except Exception:
         raise InputError("Check that Orca can read quota and retry.") from None
 
@@ -127,7 +126,7 @@ def _select(policy, tier, domain, usage, now, authors=()):
 def route(policy, tier, domain, authors):
     if any(name not in policy["routes"] for name in authors):
         raise InputError("Use route IDs from the current policy in author.")
-    usage = _usage(_required(policy, _metered_pools(policy, tier, domain)))
+    usage = _usage(policy, _required(policy, _metered_pools(policy, tier, domain)))
     result = _select(policy, tier, domain, usage, time.time(), authors)
     return add_choices({**result, "usage_problems": usage["problems"]}, cell_choices(policy, tier, domain))
 
@@ -135,7 +134,7 @@ def route(policy, tier, domain, authors):
 def leader(policy, current, exclude):
     if any(name not in policy["routes"] for name in ([] if current is None else [current]) + exclude):
         raise InputError("Use route IDs from the current policy in current and exclude.")
-    usage = _usage(_leader_windows(policy, current))
+    usage = _usage(policy, _leader_windows(policy, current))
     result = select_leader(policy, current, usage["readings"], time.time(), exclude=exclude,
                            max_age=_MAX_AGE, withheld=usage.get("withheld", ()))
     return add_choices({**result, "usage_problems": usage["problems"]}, leader_choices(policy, current))
@@ -144,7 +143,7 @@ def leader(policy, current, exclude):
 def failover(policy, tier, domain, failed, limit_reached, authors):
     if any(name not in policy["routes"] for name in [failed, *authors]):
         raise InputError("Use route IDs from the current policy in failed and author.")
-    usage = _usage(_required(policy, _failover_pools(policy, tier, domain, failed)))
+    usage = _usage(policy, _required(policy, _failover_pools(policy, tier, domain, failed)))
     result = select_failover(policy, tier, domain, failed, usage["readings"], time.time(),
                              limit_reached=limit_reached, authors=authors, max_age=_MAX_AGE,
                              withheld=usage.get("withheld", ()))
@@ -182,7 +181,7 @@ def _status_cell(policy, tier, domain, usage, now):
 def status(policy):
     cells = [(tier, domain) for tier, domains in policy["cells"].items() for domain in domains]
     names = {name for tier, domain in cells for name in _cell_pools(policy, tier, domain)}
-    usage = _usage(_required(policy, _metered(policy, names)))
+    usage = _usage(policy, _required(policy, _metered(policy, names)))
     now = time.time()
     result = {
         "schema": 1, "time": _utc(now),

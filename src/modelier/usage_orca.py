@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import time
+from functools import partial
 
 from modelier.grade import _MAX_MINUTES, _MAX_RESET, _number, _positive
 
@@ -164,10 +165,10 @@ def _parse_usage(data, requested):
     }
 
 
-def _run(arguments):
+def _run(arguments, **options):
     # The error stream can contain private data, so nothing reads it.
     return subprocess.run(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, timeout=_TIMEOUT, check=True).stdout
+                          stderr=subprocess.DEVNULL, timeout=_TIMEOUT, check=True, **options).stdout
 
 
 def _fetch(run, pools):
@@ -236,7 +237,7 @@ def _combine(outputs, pools, required, max_age, now):
 
 
 def read_usage(pools, *, max_age=1800, required_windows=None, run=None, clock=time.time,
-               wait=time.sleep) -> dict:
+               wait=time.sleep, env=None) -> dict:
     """Read the requested pools from Orca, with one more attempt for a bad result."""
     if (not isinstance(pools, (list, tuple, set))
             or not all(isinstance(pool, str) for pool in pools)):
@@ -251,7 +252,8 @@ def read_usage(pools, *, max_age=1800, required_windows=None, run=None, clock=ti
                        for windows in required.values())):
         raise ValueError("required_windows must be None or a dict of window name lists")
     names = sorted(set(pools))
-    run = _run if run is None else run
+    if run is None:
+        run = _run if env is None else partial(_run, env=env)
 
     seen = set()
     outputs = []

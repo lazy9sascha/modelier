@@ -36,7 +36,9 @@
 - A pool's `max_age` is `null` by default or a finite number of seconds of 0 or more. Apply the lower of the pool and caller limits. If only one limit is set, use it.
 - `required_windows` defaults to `[]`. Each entry must be a distinct permitted bucket name from `Orca usage`. Compare the full normalized window names exactly.
 - `limits` defaults to `{}`. Each key is a permitted bucket name and must match the full normalized window name exactly. Each value is a JSON number from 0.000001 to 1000000000000000 inclusive. A limit does not make a window required.
-- The optional pool setting `balance` has exactly two required fields, `warning` and `minimum`. Both use the range and type of a `limits` value. The minimum can also be zero. The warning must exceed the minimum. There is no default setting or amount. A pool with `balance` must have both `overflow` and `unmetered` set to `false` or omitted. Either flag set to `true` makes the policy invalid.
+- The optional pool setting `balance` requires `warning` and `minimum`. Both use the range and type of a `limits` value. The minimum can also be zero. The warning must exceed the minimum. There is no default setting or amount. A pool with `balance` must have both `overflow` and `unmetered` set to `false` or omitted. Either flag set to `true` makes the policy invalid.
+- A pool can also have a `reader` with exactly `provider` and `key_env`. For `openrouter`, the variable name must start with `OPENROUTER_`. For `deepseek`, it must start with `DEEPSEEK_`. No other provider is valid. The whole name must have at most 64 uppercase ASCII letters, digits and underscores and end in a letter or digit. Errors never repeat reader input.
+- A reader requires `balance`. Only with a reader, `balance` has a third required field, `currency`. Its permitted values are `USD` for OpenRouter and `USD` or `CNY` for DeepSeek. No other balance fields are valid.
 - A pool without `expiring_max_pct` gets the value of `expiring.max_pct`.
 
 ## Grade function
@@ -500,7 +502,7 @@ Exit 0: the command did its work, also with `unchanged`. Exit 2: an option, the 
 ```python
 parse_usage(data) -> dict
 read_usage(pools, *, max_age=1800, required_windows=None, run=None, clock=time.time,
-           wait=time.sleep) -> dict
+           wait=time.sleep, env=None) -> dict
 ```
 
 Both functions return `{"readings": [], "problems": [], "withheld": []}`. A problem is `{"pool": "claude", "reason": "too_old"}`.
@@ -526,7 +528,7 @@ Both functions return `{"readings": [], "problems": [], "withheld": []}`. A prob
 `required_windows` is `null`, or a dictionary from a pool ID to a list, a tuple or a set of window names. Each other type raises `ValueError`. The callers give the `required_windows` setting of each requested pool. The function ignores pools that are not in `pools`.
 
 - The command is the value of `ORCA_CLI_COMMAND`. Use the value as one argument, because a path can have spaces. If it is not set or is empty, the command is `orca-ide` on Linux and `orca` on other systems. On Linux, `orca` can be a screen reader.
-- `run` gets the list of arguments and returns the standard output. The default runs the command without a shell and stops it after 20 seconds.
+- `run` gets the list of arguments and returns the standard output. The default runs the command without a shell and stops it after 20 seconds. It uses the supplied `env` when present and inherits the environment otherwise.
 - If the command fails or a pool has a problem that is not `unavailable`, wait 5 seconds and run the command one more time. Thus an absent required window also causes the second run. Never run it a third time.
 - A valid output is one that `parse_usage` accepts. `readings` has the readings of all valid outputs together. A reading of the second output that is equal in all fields to a reading of the first output occurs one time. Thus one pool and window can have more than one reading. `read_usage` does not choose between them. [Rules for readings](#rules-for-readings) join them in `select_route`.
 - If no output is valid, `readings` is empty and each pool has the problem `command_failed`.
@@ -543,6 +545,17 @@ Both functions return `{"readings": [], "problems": [], "withheld": []}`. A prob
 `orca account list` returns stored readings and has no option to refresh them. Thus the second run helps only if Orca refreshed the usage in this time.
 
 The caller of `select_route` takes `now` after `read_usage` returns. If Orca gives `null` for an optional window of a pool, the other windows alone set the grade.
+
+## Provider balances
+
+All quota commands, the hook and MCP read each requested pool with a `reader` once, before Orca. Files, standard input and usage commands run first where supported. A reading from any of them for any pool with a reader is a duplicate source error, even outside the requested set. Orca receives only remaining pools without a reader. The child environment for both Orca and usage commands omits every configured `key_env` variable in the policy.
+
+`usage_provider.read_balance(name, pool)` takes a pool ID and its validated pool settings. It returns `{"pool": name, "window": "balance", "balance": amount, "observed_ts": time}` on success. The amount is a float and the observation time is the system time in epoch seconds after the response. It returns `None` on failure. The caller then adds `{"pool": name, "reason": "provider_failed"}` to the usage problems and gives no reading for that pool. Its grade is `UNKNOWN`. Continue with other pools. Never use a partial answer, retry, or substitute a different source.
+
+- Read only the named environment variable for authentication. A missing or empty value or a character outside printable ASCII without spaces is an error. Send it only as the bearer token in the `Authorization` header of a direct HTTPS GET to the fixed addresses below. Follow no redirects. Never include a key, response text or exception details in a result, log, error or command argument.
+- Allow five seconds per pool across all its requests. Each answer must have status 200 and at most 65,536 body bytes. Require a complete UTF-8 JSON object. Reject duplicate fields, NaN, infinity and an `error` field. Ignore unrelated metadata. Negative amounts and values above 1000000000000000 fail. No currency conversion is permitted.
+- [OpenRouter](https://openrouter.ai/docs/api_reference/limits) requires one key with access to both endpoints. At `https://openrouter.ai/api/v1/credits`, subtract `data.total_usage` from `data.total_credits` in decimal before conversion to a float. At `https://openrouter.ai/api/v1/key`, take the smaller of this credit and `data.limit_remaining`, including zero. A numeric `data.limit`, if present, must be at least the remaining amount. Only explicit nulls for both limit fields mean no cap. All non-null amounts must be JSON numbers in USD. Reject an explicit different currency at the top level or in `data`. Do not infer a remaining limit from lifetime usage.
+- [DeepSeek](https://api-docs.deepseek.com/api/get-user-balance/) at `https://api.deepseek.com/user/balance` must return a boolean `is_available` and a `balance_infos` array. Require exactly one entry matching the pool currency. Use only its `total_balance`, a decimal string under the reading number rules. Do not add grants or other currencies. If `is_available` is false, accept only a zero balance, which grades `RED`.
 
 ## Command
 
@@ -563,7 +576,7 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 | `--usage <source>` | `orca`, a file, or `-` for standard input. Repeatable. |
 | `--usage-command <text>` | A program and its arguments. Repeatable. |
 | `--max-age <seconds>` | The maximum age of a reading. The default is 1800. |
-| `--now <time>` | The clock for tests, in the form of `until` in a policy. It is invalid with explicit or default `orca` or any `--usage-command`. |
+| `--now <time>` | The clock for tests, in the form of `until` in a policy. It is invalid with explicit or default `orca`, any `--usage-command` or a requested pool with a `reader`. |
 | `--json` | One JSON object. Without it, the output is text for a person. |
 
 - A usage file is a JSON list of normalized readings, or an object with this list in `readings`. An item that is not an object is an error. Each `window` must be a permitted bucket name from `Orca usage`, because its text goes into the output. A missing or different `window` is an error. These rules apply to all readings in the file.
@@ -574,7 +587,7 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 - If splitting or starting fails, the program exits unsuccessfully, a limit is exceeded or output is invalid, discard all its readings and continue. Add `{"source": "command 1", "reason": "command_failed"}` to `usage_problems`, numbering only `--usage-command` options from 1. Never include the command text or either output stream in an error. A failed program can cover any pool, so pass all policy pools as `withheld` to disable blind selection for this run.
 - With `orca`, request only the metered main and extra pools of the cell and direct metered `vetoed_by` pools of main pools that still need readings. Any reading for a pool from another source excludes that pool. Skip Orca if none remain. Take the current time after all reads.
 - Include Orca's `withheld` pools in the set passed to `select_route`. Orca failure alone does not disable blind selection. Omit `withheld` from the output.
-- The JSON output is the result of `select_route` with one more field, `usage_problems`. It lists program failures followed by the problems of `read_usage`, which keep their `pool` field. With no problems it is an empty list.
+- The JSON output is the result of `select_route` with one more field, `usage_problems`. It lists program failures, [provider failures](#provider-balances) in pool ID order and then the problems of `read_usage`, which keep their `pool` field. With no problems it is an empty list.
 - The text output has one line for each selected route, each rejected route, each warning and each usage problem. It marks each blind route with `blind`. With exit 3, it also has the line `no route is available`.
 - Exit 0: a route is available. Exit 3: no route is available. Exit 2: an option, the policy or the usage file is not valid.
 - With exit 3, the output has the same form, and `primary` is `null`.
@@ -588,7 +601,7 @@ modelier leader [--policy FILE [--choices FILE]] [--current ROUTE] [--exclude RO
 
 - The options `--usage`, `--usage-command`, `--max-age` and `--now` have the same rules as in `route`. Without `--policy`, read the default [hook configuration](#hook) as `status` does. If this configuration is missing or not valid, the error tells the user to give `--policy`.
 - An unknown route in `--current` or `--exclude` is an error that names only the option.
-- Read the quota one time, for the metered main, extra and direct veto pools of all leaders and of the current route. Give `read_usage` the `required_windows` of these pools. For the main and extra pools of each leader, also give the window names in its `start_below`, `warn_from` and `stop_from`. Thus an absent window causes the second attempt and the problem `missing`. If only one of the pools of a leader has this window, the others also get this problem. It does not change the result.
+- Read the quota one time, for the metered main, extra and direct veto pools of all leaders and of the current route. For pools read through Orca, give `read_usage` their `required_windows`. For the main and extra pools of each leader, also give the window names in its `start_below`, `warn_from` and `stop_from`. Thus an absent window causes the second attempt and the problem `missing`. If only one of the pools of a leader has this window, the others also get this problem. It does not change the result.
 - The JSON output is the result of `select_leader` with `usage_problems`. The text output has one line for the current leader, the next leader, each alternative, each rejected leader and each usage problem.
 - Exit 0: the result is complete, also when the action is `handoff`. Exit 3: no next leader is available, and the text has the line `no next leader is available`. Exit 2: an option, the policy or the usage file is not valid, or the policy has no `leaders`.
 
@@ -602,7 +615,7 @@ modelier failover --tier T --domain D --failed ROUTE [--limit-reached] [--author
 - Use `--limit-reached` only if the provider showed a clear usage limit message. A 429 response, a timeout, a login error or a lost process is not such a message.
 - The options `--author`, `--exclude-vendor`, `--usage`, `--usage-command`, `--max-age` and `--now` have the same rules as in `route`. `--allow-overflow` does not exist here. Without `--policy`, read the default [hook configuration](#hook) as `leader` does.
 - An unknown route in `--failed` or `--author` is an error that names only the option.
-- Read the quota one time, for the metered main, extra and direct veto pools of all routes of the cell and of the failed route. Give `read_usage` the `required_windows` of these pools. Thus the usual second attempt applies.
+- Read the quota one time, for the metered main, extra and direct veto pools of all routes of the cell and of the failed route. For pools read through Orca, give `read_usage` their `required_windows`. Thus the usual second attempt applies.
 - The JSON output is the result of `select_failover` with `usage_problems`. The text output starts with the line of the failed route. With `not_quota`, the next line says to find the cause first. The other lines are those of `route`.
 - Exit 0: a new route is available. Exit 3: no new route is available. Exit 2: an option, the policy or the usage file is not valid. The action does not change the exit code. Read the action before you use the new route.
 
@@ -967,7 +980,7 @@ MODELIER_TASK=standard/coding orca orchestration worker-start --agent bistro-cli
 
 ### Decision
 
-Use the route with the given agent and model. Read the union of metered pools for all relevant cells once with `read_usage`, including extra and direct veto pools. Give it the required windows of these pools. Apply the usual retry, withheld and missing reading rules, with a maximum age of 1800 seconds. Take the time after the read. Never permit paid extra usage. The hook reads only Orca. A metered pool with readings only from another source such as `--usage-command` is `UNKNOWN` for the hook. The usual blind exception still applies.
+Use the route with the given agent and model. Read the union of metered pools for all relevant cells once, including extra and direct veto pools. Use [provider readers](#provider-balances) where configured. Give `read_usage` the other pools and their required windows. Apply the usual retry, withheld and missing reading rules, with a maximum age of 1800 seconds. Take the time after the read. Never permit paid extra usage. The hook does not read usage files or run usage programs. The usual blind exception still applies.
 
 An invalid task or author, an unknown route, a route outside its cell or a route in `select_route`'s `rejected` list is a violation. Include the rejection reason and the relevant pool grade reason. A route that the [choices](#choices) avoid is also a violation. Without a task, this applies only if the items for the route together cover all tiers and domains. If they cover only some of these tasks, the hook gives a warning with the IDs of the items. A long list of IDs ends with the number of the others. The warning tells the caller to set `MODELIER_TASK`. It never denies the start, because the choice possibly does not apply to the task. If the choices are not valid, the only message is `not checked: cannot process choices`. The hook does not show notes or unused choices. An available route other than the primary gives a warning with the primary agent, model and effort, even if the requested route is outside the first three. A missing or different effort gives a warning with the slot effort. Omit the option for a null effort. The primary recommendation says `no effort` for null and `effort none` for the literal value `none`.
 
@@ -987,7 +1000,7 @@ Escape nonprintable characters as in the command line output. Limit the message 
 
 `modelier status [--config FILE | --policy FILE [--choices FILE]] [--json]` reads the [hook configuration](#hook). The mode has no effect here. With `--policy`, skip the configuration and read the named policy directly.
 
-Read the union of the metered main pools, their direct metered veto pools and the metered extra pools once with `read_usage`. Include a metered veto even if its main pool is unmetered. Skip the read if the union is empty. Take one time after the read. Give it the required windows of these pools. Apply the usual retry, age and withheld rules, with a maximum age of 1800 seconds. Use `select_route` for each cell. Status and MCP use only Orca for quota. They never permit paid extra usage, start an agent or write a file.
+Read the union of the metered main pools, their direct metered veto pools and the metered extra pools once. Include a metered veto even if its main pool is unmetered. Skip the read if the union is empty. Take one time after the read. Use [provider readers](#provider-balances) where configured. Give `read_usage` the other pools and their required windows. Apply the usual retry, age and withheld rules, with a maximum age of 1800 seconds. Use `select_route` for each cell. Status and MCP use only provider readers and Orca for quota. They never permit paid extra usage, start an agent or write a file.
 
 Text output has one line per pool with its grade and reason, then one line per cell with the primary route or `no route is available`. Append one `usage problem: <pool>: <reason>` line for each usage problem, in the same order and format as `route`. With `--json`, write one object.
 
@@ -1031,8 +1044,8 @@ The server treats `null` as an omitted field for `params`, the `tools/list` curs
 |---|---|---|
 | `route` | Required `tier` and `domain`, optional `author` array of policy route IDs | The `route --json` object, including `usage_problems`. Read only the pools for that cell. Exclude the vendors of all authors. |
 | `status` | Empty object or omitted arguments | The `status --json` object |
-| `leader` | Optional `current` route ID and optional `exclude` array of route IDs | The `leader --json` object, including `usage_problems`. Read quota only from Orca, with a maximum age of 1800 seconds. |
-| `failover` | Required `tier`, `domain` and `failed` route ID, optional `limit_reached` boolean and `author` array of policy route IDs | The `failover --json` object, including `usage_problems`. Read only the pools for that cell and the failed route, from Orca, with a maximum age of 1800 seconds. |
+| `leader` | Optional `current` route ID and optional `exclude` array of route IDs | The `leader --json` object, including `usage_problems`. Read quota from provider readers and Orca, with a maximum age of 1800 seconds. |
+| `failover` | Required `tier`, `domain` and `failed` route ID, optional `limit_reached` boolean and `author` array of policy route IDs | The `failover --json` object, including `usage_problems`. Read only the pools for that cell and the failed route, from provider readers and Orca, with a maximum age of 1800 seconds. |
 
 Each call reads the hook configuration, the policy and the [choices](#choices) again. A success gives the same object in `structuredContent` and as JSON text in `content`. A null primary or a null next leader is a successful result. The server instructions tell the agent to read and obey `choices.notes`, because Modelier cannot calculate them. The tool `leader` recommends only, and its action `unknown` is not a reason to hand off. The tool `failover` also recommends only. Set `limit_reached` only for a clear usage limit message from the provider. A 429 response, a timeout, a login error or a lost process is not such a message. An invalid argument, configuration or policy gives an actionable text result with `isError: true`. The next call can succeed in the same session.
 
