@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from modelier import mcp, status
+from modelier.leader import select_leader
 from modelier.policy import load_policy
 from modelier.route import select_route
 
@@ -87,9 +88,13 @@ class McpCase(unittest.TestCase):
             for word in ("route", "worker", "author", "review"):
                 self.assertIn(word, result["instructions"])
             self.assertEqual((ping["id"], ping["result"]), ("fruit", {}))
-            route, summary = listing["result"]["tools"]
-            self.assertEqual([route["name"], summary["name"]], ["route", "status"])
-            for item in (route, summary):
+            route, summary, leader = listing["result"]["tools"]
+            self.assertEqual([route["name"], summary["name"], leader["name"]], ["route", "status", "leader"])
+            self.assertIn("recommends only", leader["description"])
+            self.assertIn("unknown is not a reason to hand off", leader["description"])
+            self.assertEqual(set(leader["inputSchema"]["properties"]), {"current", "exclude"})
+            self.assertNotIn("required", leader["inputSchema"])
+            for item in (route, summary, leader):
                 self.assertTrue(item["annotations"]["readOnlyHint"])
                 self.assertFalse(item["inputSchema"]["additionalProperties"])
             self.assertEqual(set(route["inputSchema"]["properties"]), {"tier", "domain", "author"})
@@ -109,6 +114,33 @@ class McpCase(unittest.TestCase):
         self.assertIsNone(result["primary"])
         self.assertEqual([r["reason"] for r in result["rejected"]],
                          ["excluded_vendor", "overflow_not_permitted", "excluded_vendor"])
+
+    def test_leader_reads_each_leader_pool_once(self):
+        policy = load_policy(EXAMPLE)
+        reply = self.session(initialize(), tool("leader", {"current": "cook", "exclude": ["grocer"]}))[1]
+        self.read.assert_called_once_with(
+            ["bistro", "cellar", "market", "market_direct"], max_age=1800,
+            required_windows={"bistro": ["5h", "weekly"], "cellar": ["weekly"],
+                              "market": [], "market_direct": []})
+        result = self.data(reply)
+        expected = select_leader(policy, "cook", self.usage["readings"], NOW, exclude=["grocer"], max_age=1800)
+        self.assertEqual(result, dict(expected, usage_problems=self.usage["problems"]))
+        self.assertEqual(result["current"]["action"], "handoff")
+        self.assertIsNone(result["next"])
+        self.assertEqual([r["reason"] for r in result["rejected"]],
+                         ["shares_pool_bistro", "pool_UNKNOWN", "excluded_route"])
+
+    def test_leader_errors(self):
+        bad = [[], {"current": PRIVATE}, {"current": None}, {"current": 1}, {"exclude": "cook"},
+               {"exclude": [PRIVATE]}, {"exclude": [{}]}, {"policy": PRIVATE}, {"allow_overflow": ["bistro"]}]
+        replies = self.session(initialize(), *[tool("leader", args, i) for i, args in enumerate(bad, 1)])
+        for reply in replies[1:]:
+            self.assertTrue(reply["result"]["isError"])
+        self.config.write_text(json.dumps({"schema": 1, "policy": str(ROOT / "examples" / "one-subscription.json")}))
+        reply = self.session(initialize(), tool("leader", {}))[1]
+        self.assertTrue(reply["result"]["isError"])
+        self.assertTrue(reply["result"]["content"][0]["text"].startswith("leaders: "))
+        self.read.assert_not_called()
 
     def test_protocol_errors_and_notifications(self):
         replies = self.session(b"{\n", b"\xff\n", b"NaN\n", b"[" * 3000 + b"\n", b"{}\n",

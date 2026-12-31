@@ -11,12 +11,13 @@ from collections import Counter
 from datetime import datetime
 
 from . import hook, mcp, status
+from .leader import select_leader
 from .plan import lines as plan_lines, plan, write_policy
 from .policy import DOMAINS, TIERS, PolicyError, _time, load_policy
 from .route import select_route
 from .scan import ScanError, scan, write_scan
 from .score import ScoreError, lines as score_lines, score, write_scores
-from .status import _metered_pools
+from .status import _leader_windows, _metered_pools, _required
 from .usage_command import read_command
 from .usage_orca import _NAME, _permitted, read_usage
 
@@ -43,6 +44,8 @@ def main(argv=None) -> int:
             return mcp.run(args.config)
         if args.command == "status":
             return _status(args)
+        if args.command == "leader":
+            return _leader(args)
         if args.command == "hook":
             output = hook.run(sys.stdin, args.config, _metered_pools)
             if output:
@@ -100,15 +103,15 @@ def _parser():
                        help="a vendor to exclude; can be given more than one time")
     route.add_argument("--allow-overflow", action="append", default=[], metavar="POOL",
                        help="permit paid extra usage for one pool; can be given more than one time")
-    route.add_argument("--usage", action="append", default=[], metavar="SOURCE",
-                       help="orca, a file, or - for standard input (repeatable, default: orca)")
-    route.add_argument("--usage-command", action="append", default=[], metavar="TEXT",
-                       help="run a program that prints usage JSON (repeatable, no shell)")
-    route.add_argument("--max-age", type=_seconds, default=1800, metavar="SECONDS",
-                       help="the maximum age of a reading (default: 1800)")
-    route.add_argument("--now", metavar="TIME",
-                       help="the clock for tests, for example 2030-01-01T00:00:00Z")
-    route.add_argument("--json", action="store_true", help="write one JSON object")
+    _add_usage_options(route)
+    leader = commands.add_parser("leader", allow_abbrev=False, exit_on_error=False,
+                                 help="tell if a leader must hand off, and to which route")
+    leader.add_argument("--policy", metavar="FILE",
+                        help="the policy file (default: the policy of the hook configuration)")
+    leader.add_argument("--current", metavar="ROUTE", help="the route of the current leader")
+    leader.add_argument("--exclude", action="append", default=[], metavar="ROUTE",
+                        help="a route that must not lead next; can be given more than one time")
+    _add_usage_options(leader)
     catalog = commands.add_parser("scan", allow_abbrev=False, exit_on_error=False,
                                   help="list installed Orca agents and models")
     catalog.add_argument("--agent", action="append", default=[], metavar="ID",
@@ -136,13 +139,25 @@ def _parser():
     source.add_argument("--policy", metavar="FILE", help="the policy file instead of the configuration")
     summary.add_argument("--json", action="store_true", help="write one JSON object")
     server = commands.add_parser("mcp", allow_abbrev=False, exit_on_error=False,
-                                 help="serve read-only route and status tools over standard streams")
+                                 help="serve read-only route, status and leader tools over standard streams")
     server.add_argument("--config", metavar="FILE", help="the hook configuration file")
     guard = commands.add_parser("hook", allow_abbrev=False, exit_on_error=False,
                                 help="check a worker start before a tool runs")
     guard.add_argument("host", choices=["claude-code"])
     guard.add_argument("--config", metavar="FILE", help="the hook configuration file")
     return parser
+
+
+def _add_usage_options(command):
+    command.add_argument("--usage", action="append", default=[], metavar="SOURCE",
+                         help="orca, a file, or - for standard input (repeatable, default: orca)")
+    command.add_argument("--usage-command", action="append", default=[], metavar="TEXT",
+                         help="run a program that prints usage JSON (repeatable, no shell)")
+    command.add_argument("--max-age", type=_seconds, default=1800, metavar="SECONDS",
+                         help="the maximum age of a reading (default: 1800)")
+    command.add_argument("--now", metavar="TIME",
+                         help="the clock for tests, for example 2030-01-01T00:00:00Z")
+    command.add_argument("--json", action="store_true", help="write one JSON object")
 
 
 def _status(args):
@@ -216,20 +231,56 @@ def _seconds(text):
     return value
 
 
-def _route(args) -> dict:
+def _leader(args):
+    now = _usage_clock(args)
+    policy = status.read_policy() if args.policy is None else load_policy(args.policy)
+    if args.current is not None and args.current not in policy["routes"]:
+        raise _InputError("--current: unknown route")
+    if any(name not in policy["routes"] for name in args.exclude):
+        raise _InputError("--exclude: unknown route")
+    usage = _read_sources(args, policy, _leader_windows(policy, args.current))
+    result = _select(now, lambda clock: select_leader(
+        policy, args.current, usage["readings"], clock, exclude=args.exclude,
+        max_age=args.max_age, withheld=usage["withheld"]))
+    result["usage_problems"] = usage["problems"]
+    if args.json:
+        print(json.dumps(result))
+    else:
+        for line in _leader_lines(result):
+            _print(line, sys.stdout)
+    return 0 if result["next"] else 3
+
+
+def _usage_clock(args):
+    """Check the usage options. Return the time of --now, or None for the clock of the system."""
     if not args.usage and not args.usage_command:
         args.usage = [_ORCA]
     if len(set(args.usage)) != len(args.usage):
         raise _InputError("--usage: repeated source")
     if len(set(args.usage_command)) != len(args.usage_command):
         raise _InputError("--usage-command: repeated source")
-    now = None
-    if args.now is not None:
-        if args.usage_command:
-            raise _InputError("--now: is not valid with --usage-command")
-        if _ORCA in args.usage:
-            raise _InputError("--now: is not valid with --usage orca")
-        now = datetime.fromisoformat(_time(args.now, "--now")).timestamp()
+    if args.now is None:
+        return None
+    if args.usage_command:
+        raise _InputError("--now: is not valid with --usage-command")
+    if _ORCA in args.usage:
+        raise _InputError("--now: is not valid with --usage orca")
+    return datetime.fromisoformat(_time(args.now, "--now")).timestamp()
+
+
+def _select(now, select):
+    """Call select with the time. The caller must read the usage before this call."""
+    try:
+        return select(time.time() if now is None else now)
+    except (OverflowError, ValueError):
+        if now is None:
+            raise
+        # In a time zone of the policy, the first or last day can be outside the calendar.
+        raise _InputError("--now: is out of range in a time zone of the policy") from None
+
+
+def _route(args) -> dict:
+    now = _usage_clock(args)
     policy = load_policy(args.policy)
     if any(name not in policy["routes"] for name in args.author):
         raise _InputError("--author: unknown route")
@@ -237,34 +288,30 @@ def _route(args) -> dict:
         if pool not in policy["settings"]["pools"]:
             raise _InputError(f"--allow-overflow: {pool!r} is an unknown pool")
 
-    usage = _read_sources(args, policy)
-    try:
-        result = select_route(policy, args.tier, args.domain, usage["readings"],
-                              time.time() if now is None else now,
-                              withheld=usage.get("withheld", ()), exclude_vendors=args.exclude_vendor,
-                              authors=args.author, allow_overflow=args.allow_overflow, max_age=args.max_age)
-    except (OverflowError, ValueError):
-        if now is None:
-            raise
-        # In a time zone of the policy, the first or last day can be outside the calendar.
-        raise _InputError("--now: is out of range in a time zone of the policy") from None
+    usage = _read_sources(args, policy, _required(
+        policy, _metered_pools(policy, args.tier, args.domain)))
+    result = _select(now, lambda clock: select_route(
+        policy, args.tier, args.domain, usage["readings"], clock,
+        withheld=usage["withheld"], exclude_vendors=args.exclude_vendor,
+        authors=args.author, allow_overflow=args.allow_overflow, max_age=args.max_age))
     return {**result, "usage_problems": usage["problems"]}
 
 
-def _read_sources(args, policy):
+def _read_sources(args, policy, required):
+    """Read the usage options. Orca gives only the pools in required without another source."""
     readings, problems = [], []
     covered, withheld = set(), set()
     pools = policy["settings"]["pools"]
 
     def add(batch):
         # Multiple windows in one source are valid. Even an old reading owns its pool.
-        names = {row["pool"] for row in batch if isinstance(row.get("pool"), str)}
-        overlap = covered & names
+        found = {row["pool"] for row in batch if isinstance(row.get("pool"), str)}
+        overlap = covered & found
         if overlap:
             known = sorted(overlap.intersection(pools))
             detail = f" {known[0]!r}" if known else ""
             raise _InputError(f"--usage: multiple sources for pool{detail}")
-        covered.update(names)
+        covered.update(found)
         readings.extend(batch)
 
     for source in args.usage:
@@ -284,10 +331,10 @@ def _read_sources(args, policy):
         withheld.update(pools)
 
     if _ORCA in args.usage:
-        remaining = [p for p in _metered_pools(policy, args.tier, args.domain) if p not in covered]
+        remaining = [p for p in required if p not in covered]
         if remaining:
             usage = read_usage(remaining, max_age=args.max_age,
-                               required_windows={p: pools[p]["required_windows"] for p in remaining})
+                               required_windows={p: required[p] for p in remaining})
             readings.extend(usage["readings"])
             problems.extend(usage["problems"])
             withheld.update(usage.get("withheld", ()))
@@ -360,6 +407,25 @@ def _lines(result):
         yield f"rejected: {route['route']}: {route['agent']} {route['model']} ({route['reason']})"
     for warning in result["warnings"]:
         yield f"warning: {warning}"
+    yield from status.usage_problem_lines(result["usage_problems"])
+
+
+def _leader_lines(result):
+    current = result["current"]
+    if current["route"] is not None:
+        yield (f"current: {current['route']}: {current['action']}, {current['grade']} "
+               f"({current['reason']})")
+    if not result["next"]:
+        yield "no next leader is available"
+    selected = [("next", result["next"])] if result["next"] else []
+    for label, route in selected + [("alternative", route) for route in result["alternatives"]]:
+        effort = f", effort {route['effort']}" if route["effort"] else ""
+        emergency = ", emergency" if route["emergency"] else ""
+        yield (f"{label}: {route['route']}: {route['agent']} {route['model']}{effort}, "
+               f"vendor {route['vendor']}, pool {route['pool']} {route['grade']}{emergency} "
+               f"({route['reason']})")
+    for route in result["rejected"]:
+        yield f"rejected: {route['route']}: {route['agent']} {route['model']} ({route['reason']})"
     yield from status.usage_problem_lines(result["usage_problems"])
 
 

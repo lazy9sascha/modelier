@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timezone
 
 from .hook import _config
+from .leader import leaders, select_leader
 from .policy import DOMAINS, load_policy
 from .route import _cell, _grade, select_route
 from .usage_orca import read_usage
@@ -29,9 +30,13 @@ def read_policy(config=None, policy=None):
 
 
 def _cell_pools(policy, tier, domain):
+    return _route_pools(policy, [slot["route"] for slot in _cell(policy, tier, domain)])
+
+
+def _route_pools(policy, names):
     """Main pools, their direct vetoes and extra pools, including unmetered ones."""
     settings = policy["settings"]["pools"]
-    routes = [policy["routes"][slot["route"]] for slot in _cell(policy, tier, domain)]
+    routes = [policy["routes"][name] for name in names]
     names = {route["pool"] for route in routes}
     names |= {settings[name]["vetoed_by"] for name in names} - {None}
     names.update(name for route in routes for name in route["extra_pools"])
@@ -46,12 +51,34 @@ def _metered_pools(policy, tier, domain):
     return _metered(policy, _cell_pools(policy, tier, domain))
 
 
-def _usage(policy, names):
-    if not names:
+def _required(policy, names):
+    """The windows that a reading of each pool must have."""
+    return {name: policy["settings"]["pools"][name]["required_windows"] for name in names}
+
+
+def _leader_windows(policy, current):
+    """The metered pools of all leaders and of the current leader, with their necessary windows.
+
+    The current leader can be a different route. A window with a leader limit is also necessary.
+    """
+    items = leaders(policy)
+    names = [item["route"] for item in items] + ([] if current is None else [current])
+    result = _required(policy, _metered(policy, _route_pools(policy, names)))
+    for item in items:
+        route = policy["routes"][item["route"]]
+        limits = [*item["start_below"], *item["warn_from"], *item["stop_from"]]
+        for pool in (route["pool"], *route["extra_pools"]):
+            if pool in result:
+                result[pool] = list(dict.fromkeys([*result[pool], *limits]))
+    return result
+
+
+def _usage(required):
+    """Read the pools in required, a dictionary from a pool to its necessary windows."""
+    if not required:
         return {"readings": [], "problems": []}
-    required = {name: policy["settings"]["pools"][name]["required_windows"] for name in names}
     try:
-        return read_usage(names, max_age=_MAX_AGE, required_windows=required)
+        return read_usage(list(required), max_age=_MAX_AGE, required_windows=required)
     except Exception:
         raise InputError("Check that Orca can read quota and retry.") from None
 
@@ -64,8 +91,17 @@ def _select(policy, tier, domain, usage, now, authors=()):
 def route(policy, tier, domain, authors):
     if any(name not in policy["routes"] for name in authors):
         raise InputError("Use route IDs from the current policy in author.")
-    usage = _usage(policy, _metered_pools(policy, tier, domain))
+    usage = _usage(_required(policy, _metered_pools(policy, tier, domain)))
     result = _select(policy, tier, domain, usage, time.time(), authors)
+    return {**result, "usage_problems": usage["problems"]}
+
+
+def leader(policy, current, exclude):
+    if any(name not in policy["routes"] for name in ([] if current is None else [current]) + exclude):
+        raise InputError("Use route IDs from the current policy in current and exclude.")
+    usage = _usage(_leader_windows(policy, current))
+    result = select_leader(policy, current, usage["readings"], time.time(), exclude=exclude,
+                           max_age=_MAX_AGE, withheld=usage.get("withheld", ()))
     return {**result, "usage_problems": usage["problems"]}
 
 
@@ -105,7 +141,7 @@ def _status_cell(policy, tier, domain, usage, now):
 def status(policy):
     cells = [(tier, domain) for tier, domains in policy["cells"].items() for domain in domains]
     names = {name for tier, domain in cells for name in _cell_pools(policy, tier, domain)}
-    usage = _usage(policy, _metered(policy, names))
+    usage = _usage(_required(policy, _metered(policy, names)))
     now = time.time()
     return {
         "schema": 1, "time": _utc(now),

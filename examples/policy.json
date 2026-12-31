@@ -84,5 +84,16 @@
   ],
   "prefer": [
     {"tiers": ["frontier"], "domains": ["coding"], "groups": [["chef", "sommelier"]]}
+  ],
+  "leaders": [
+    {
+      "route": "chef",
+      "effort": "high",
+      "start_below": {"5h": 78, "weekly": 85},
+      "warn_from": {"weekly": 85},
+      "stop_from": {"5h": 80}
+    },
+    {"route": "sommelier", "effort": "high", "start_below": {"weekly": 85}},
+    {"route": "grocer", "emergency": true}
   ]
 }

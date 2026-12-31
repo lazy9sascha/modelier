@@ -27,6 +27,7 @@ The policy does not show if Orca can run a route. It also does not contain priva
 | `adjust` | No | Rank changes for a period or for some hours. The default is an empty list. |
 | `order` | No | Fixed positions between routes. The default is an empty list. |
 | `prefer` | No | Groups of routes to select by quota. The default is an empty list. |
+| `leaders` | No | The routes that can lead, in the order of preference. Only the command `leader` uses it. |
 
 ## `settings`
 
@@ -246,6 +247,31 @@ Here, Modelier prefers the less used of `cook` and `sommelier` for standard codi
 - `groups` is a required, nonempty list of nonempty lists. Each route ID can appear once per item.
 - `tiers` and `domains` follow the rules of `order`. At most one item can cover a given tier and domain.
 - Usage is the highest percentage across the main and extra pools, ignoring expiring windows. An unmetered pool or a pool with only expiring windows counts as zero. A pool with only a balance puts the route after routes with known percentages in the same expiry class and group.
+
+## `leaders[]`
+
+A leader is the route that gives work to the other routes. `modelier leader` tells if the current leader must hand off, and which route can lead next. It only recommends. If you write this list, it must have one item or more. The first item is the first choice.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `route` | Necessary | A route ID. It occurs one time in the list. |
+| `effort` | `null` | The effort for the model. |
+| `emergency` | `false` | Use this leader only when no other leader is available. |
+| `start_below` | `{}` | For each window name, a new leader starts only below this used percentage. |
+| `warn_from` | `{}` | For each window name, a leader that works gets a warning from this used percentage. |
+| `stop_from` | `{}` | For each window name, a leader that works must hand off from this used percentage. |
+
+```json
+{"route": "chef", "effort": "high", "start_below": {"5h": 78, "weekly": 85}, "warn_from": {"weekly": 85}, "stop_from": {"5h": 80}}
+```
+
+- Each limit is a number from 0 to 100. The window names have the same rules as `limits` of a pool. The window `balance` has no percentage, so it is an error here.
+- The limits only make the grade of the pool stricter. They also apply to an expiring window, which is `GREEN` up to its maximum. They never make a `RED` pool available.
+- A limit applies to each window with this name in the main and extra pools of the route.
+- A new leader must also be below its `stop_from`. If not, it could have to hand off immediately.
+- Give a limit only for a window that the subscription always reports. If a window in `warn_from` or `stop_from` has no known percentage, the action for the current leader is `unknown`. If a window in `start_below` or `stop_from` has no known percentage, a new leader cannot start.
+- Two leaders that use the same pool cannot replace each other, because one limit would stop the two of them.
+- Leaders never use `blind` pools without a reading, and never use paid extra usage.
 
 ## Load a policy in Python
 

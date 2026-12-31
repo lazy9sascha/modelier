@@ -131,7 +131,7 @@ The time zone `UTC` works without time zone data on the system. This applies to 
 
 ## Policy routes
 
-`load_policy(path)` and `parse_policy(data)` return one object with `settings`, `routes`, `cells`, `adjust`, `order` and `prefer`. Both raise `PolicyError` for a policy that is not valid.
+`load_policy(path)` and `parse_policy(data)` return one object with `settings`, `routes`, `cells`, `adjust`, `order`, `prefer` and `leaders`. Both raise `PolicyError` for a policy that is not valid.
 
 ```json
 {
@@ -155,6 +155,10 @@ The time zone `UTC` works without time zone data on the system. This applies to 
   ],
   "prefer": [
     {"tiers": ["standard"], "domains": ["coding"], "groups": [["cook"]]}
+  ],
+  "leaders": [
+    {"route": "cook", "effort": "high", "emergency": false,
+     "start_below": {"weekly": 85}, "warn_from": {"weekly": 85}, "stop_from": {"5h": 80}}
   ]
 }
 ```
@@ -165,6 +169,7 @@ The time zone `UTC` works without time zone data on the system. This applies to 
 - The domain `*` applies when a tier has no cell for the domain.
 - An `adjust`, `order` or `prefer` item without `tiers` or `domains` applies to all of them.
 - `prefer` defaults to `[]`. Each item requires `groups`, a nonempty list of nonempty lists of route IDs. An ID can appear once per item. The optional `tiers` and `domains` follow the rules of `order`. If two items cover the same tier and domain, the error names the second item.
+- `leaders` is optional. Without it, the object has an empty list. An empty list in the policy is an error. Each item needs a `route` that occurs one time in the list. `effort` defaults to `null`, `emergency` to `false`, and `start_below`, `warn_from` and `stop_from` to `{}`. Each of these three is an object from a permitted window name to a number from 0 to 100. The name `balance` is an error, because a balance has no percentage. `select_route` and `status` ignore `leaders`.
 - `before` is a list of route IDs, or `*` for each route that is not in `after`.
 - In `days`, 0 is Monday.
 - `effort` is optional. Its default is `null`.
@@ -243,6 +248,67 @@ select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: floa
    - Use the highest percentage across the main and extra pools. Ignore expiring windows. Unmetered pools and pools with only expiring windows count as zero. A pool with only a balance puts the route after those with a known percentage for every pool within the same expiry class and group.
    - Keep all other available scores unchanged. Start with their lowest score as the limit, or no limit if all qualify. Visit qualifying routes from last to first. If a score is at or above the limit, set it to `0.01` below the limit. Round to two decimals and use the resulting score as the next limit.
 8. **Selection.** Complete both passes for non-blind routes before using blind routes for any remaining positions. This applies to the primary and alternatives, including paid overflow and emergency routes. Within each group, sort by the score. If two scores are the same, the lower rank from step 4 comes first, and then the order of the cell. The first pass takes one route for each agent and ignores emergency routes. The second pass fills the free positions from all available routes, in the same order.
+
+## Leader function
+
+```python
+select_leader(policy: dict, current: str | None, readings: Iterable, now: float, *,
+              exclude=(), max_age=None, withheld=()) -> dict
+```
+
+`leader.py` has this function. It is pure. It only recommends and never starts, stops or renames an agent. It uses the pool grades and the rejection reasons of `select_route`.
+
+- `current` is the route ID of the current leader, or `null`. It can be a route that is not in `leaders`. It then has no limits, and only its pool grades count.
+- `exclude` contains route IDs that must not lead next.
+- `readings`, `now`, `max_age` and `withheld` have the same meaning and checks as in `select_route`. `withheld` changes nothing, because the blind exception never applies to a leader. A pool without a reading is `UNKNOWN`.
+- An unknown route ID in `current` or `exclude` raises `ValueError`. A policy without `leaders` raises `PolicyError`, and the message names this field.
+
+### State of the current leader
+
+Use the first line that applies. The windows are those of the main and extra pools.
+
+| Condition | `action` |
+|---|---|
+| No current leader | `null` |
+| The main pool or an extra pool is `RED`, the pool in `vetoed_by` of the main pool is `RED`, or a window is at or above `stop_from` | `handoff` |
+| The main pool or an extra pool is `UNKNOWN`, or a window in `stop_from` or `warn_from` has no known percentage | `unknown` |
+| The main pool or an extra pool is `AMBER`, or a window is at or above `warn_from` | `warn` |
+| All other cases | `continue` |
+
+- An unknown reading is never a reason to hand off. A veto pool that is `UNKNOWN` or `AMBER` changes nothing.
+- An old reading can cause `handoff` if its percentage is known, because usage does not decrease before the reset. This agrees with the rule that a `RED` pool stays `RED`. After the reset, the percentage is unknown.
+- A window has a known percentage if one or more of the main and extra pools have a known percentage for this name.
+
+### Selection of the next leader
+
+The function calculates this for each action, also for `continue`.
+
+1. **Rejection.** Use the first reason that applies:
+   - `current_leader` for the current route
+   - `excluded_route` for a route in `exclude`
+   - `shares_pool_<pool>` for the first main or extra pool that is also a main or extra pool of the current route. One limit must not stop the two leaders. This applies also to an unmetered pool.
+   - `vetoed_by_<pool>`, `limited_by_<pool>`, `overflow_not_permitted`, `pool_RED` or `pool_UNKNOWN`, with the rules of `select_route`. Paid extra usage is never permitted.
+   - `above_start_limit` if a window is at or above `start_below` or `stop_from`. Without the check of `stop_from`, a new leader could have to hand off immediately.
+   - `window_UNKNOWN` if a window in `start_below` or `stop_from` has no known percentage
+2. **Order.** First the routes without `emergency`, then `GREEN` before `AMBER`, then the routes without an `OVER_DAILY` main or extra pool, then the order of the list. The grade is the worst grade of the main and extra pools. Quota scores do not change this order.
+
+### Result
+
+```json
+{
+  "schema": 1,
+  "current": {"route": "chef", "grade": "RED", "action": "handoff", "reason": "weekly 91%"},
+  "next": {"route": "sommelier", "agent": "cellar-cli", "model": "cellar-reserve", "effort": "high",
+           "vendor": "cellar", "pool": "cellar", "grade": "GREEN", "emergency": false,
+           "reason": "weekly 20%"},
+  "alternatives": [],
+  "rejected": [{"route": "chef", "agent": "bistro-cli", "model": "bistro-grand", "reason": "current_leader"}]
+}
+```
+
+- `next` is `null` if no leader is available. `alternatives` has all other available leaders, in order. `rejected` is in the order of the list.
+- Without a current leader, the four fields of `current` are `null`.
+- The reason of `current` starts with the reason of its pools, as in `select_route`. Then it can have these parts, with `; ` between them: `vetoed_by_<pool>: <reason>`, `<window> is at or above stop_from <limit>%`, `window_UNKNOWN: <windows>` and `<window> is at or above warn_from <limit>%`.
 
 ## Orca usage
 
@@ -327,6 +393,18 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 - Exit 0: a route is available. Exit 3: no route is available. Exit 2: an option, the policy or the usage file is not valid.
 - With exit 3, the output has the same form, and `primary` is `null`.
 - An error goes to the standard error stream as one line, without a traceback. For an unknown option, an unknown command or an extra argument, the full line is `modelier: error: unknown option or extra argument`. It never repeats the unrecognized text. Other errors name the option or field. An error never copies usage data except for a duplicate pool ID already in the policy.
+
+### Leader command
+
+```sh
+modelier leader [--policy FILE] [--current ROUTE] [--exclude ROUTE]... [--json]
+```
+
+- The options `--usage`, `--usage-command`, `--max-age` and `--now` have the same rules as in `route`. Without `--policy`, read the default [hook configuration](#hook) as `status` does.
+- An unknown route in `--current` or `--exclude` is an error that names only the option.
+- Read the quota one time, for the metered main, extra and direct veto pools of all leaders and of the current route. Give `read_usage` the `required_windows` of these pools. For the main and extra pools of each leader, also give the window names in its `start_below`, `warn_from` and `stop_from`. Thus an absent window causes the second attempt and the problem `missing`. If only one of the pools of a leader has this window, the others also get this problem. It does not change the result.
+- The JSON output is the result of `select_leader` with `usage_problems`. The text output has one line for the current leader, the next leader, each alternative, each rejected leader and each usage problem.
+- Exit 0: the result is complete, also when the action is `handoff`. Exit 3: no next leader is available, and the text has the line `no next leader is available`. Exit 2: an option, the policy or the usage file is not valid, or the policy has no `leaders`.
 
 ## Scan
 
@@ -730,7 +808,7 @@ Text output has one line per pool with its grade and reason, then one line per c
 
 Send one UTF-8 JSON-RPC 2.0 message per line. The maximum input line is 1 MiB (1,048,576 bytes), including its line ending. The server discards an overlong line in bounded chunks and resumes at the next line. It flushes each reply and writes only replies to standard output. Notifications get no reply. End of input, an interrupt or a closed output ends the server quietly.
 
-`ping` returns an empty object before and after initialization. A ping does not initialize the session. After initialization, `tools/list` returns both [read-only tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) in one page. For `tools/call`, set `params.name` to the tool name and `params.arguments` to the input object.
+`ping` returns an empty object before and after initialization. A ping does not initialize the session. After initialization, `tools/list` returns three [read-only tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) in one page. For `tools/call`, set `params.name` to the tool name and `params.arguments` to the input object.
 
 The server treats `null` as an omitted field for `params`, the `tools/list` cursor and the `tools/call` arguments. Required fields still apply. For example, `route` needs a tier and domain even if `arguments` is `null`.
 
@@ -738,7 +816,8 @@ The server treats `null` as an omitted field for `params`, the `tools/list` curs
 |---|---|---|
 | `route` | Required `tier` and `domain`, optional `author` array of policy route IDs | The `route --json` object, including `usage_problems`. Read only the pools for that cell. Exclude the vendors of all authors. |
 | `status` | Empty object or omitted arguments | The `status --json` object |
+| `leader` | Optional `current` route ID and optional `exclude` array of route IDs | The `leader --json` object, including `usage_problems`. Read quota only from Orca, with a maximum age of 1800 seconds. |
 
-Each call reads the hook configuration and policy again. A success gives the same object in `structuredContent` and as JSON text in `content`. A null primary is a successful result. An invalid argument, configuration or policy gives an actionable text result with `isError: true`. The next call can succeed in the same session.
+Each call reads the hook configuration and policy again. A success gives the same object in `structuredContent` and as JSON text in `content`. A null primary or a null next leader is a successful result. The tool `leader` recommends only, and its action `unknown` is not a reason to hand off. An invalid argument, configuration or policy gives an actionable text result with `isError: true`. The next call can succeed in the same session.
 
 Use integer or string request IDs. A malformed or overlong JSON line gives error `-32700`. An invalid request gives `-32600`, an unknown method gives `-32601` and invalid protocol parameters or an unknown tool give `-32602`. Before initialization, requests other than `initialize` and `ping` give `-32002`.

@@ -126,6 +126,7 @@ class DefaultsTest(PolicyCase):
             "adjust": [{"route": "cook", "add": 5, "until": None, "hours": None, **every}],
             "prefer": [],
             "order": [{"route": "cook", "after": [], "before": "*", "when_grade": ["GREEN"], **every}],
+            "leaders": [],
         })
 
     def test_optional_sections(self):
@@ -585,6 +586,36 @@ class PreferTests(unittest.TestCase):
                 parse_policy(dict(small(), prefer=value))
 
 
+class LeadersTests(PolicyCase):
+    def test_defaults_and_values(self):
+        limits = {"start_below": {"5h": 0}, "warn_from": {"tea weekly": 99.5}, "stop_from": {"weekly": 100}}
+        items = [{"route": "wine"}, {"route": "cook", "effort": "high", "emergency": True, **limits}]
+        self.assertEqual(parse_policy(dict(small(), leaders=items))["leaders"], [
+            {"route": "wine", "effort": None, "emergency": False,
+             "start_below": {}, "warn_from": {}, "stop_from": {}}, items[1]])
+
+    def test_errors(self):
+        for value, message in (
+                ([], "leaders: must not be empty"), (None, "leaders: must be a list"),
+                ([{}], "leaders[0].route: is a required field"),
+                ([{"route": "lost"}], "leaders[0].route: is an unknown route"),
+                ([{"route": "cook"}, {"route": "cook"}], "leaders[1].route: is a duplicate"),
+                ([{"route": "cook", "rank": 1}], "leaders[0].rank: is an unknown field"),
+                ([{"route": "cook", "effort": ""}], "leaders[0].effort: must be a string that is not empty"),
+                ([{"route": "cook", "emergency": 1}], "leaders[0].emergency: must be true or false")):
+            self.assert_error(dict(small(), leaders=value), message)
+        for field in ("start_below", "warn_from", "stop_from"):
+            path = f"leaders[0].{field}"
+            for value, message in (
+                    ([], f"{path}: must be an object"),
+                    ({"weekly": 100.1}, f"{path}.weekly: must be from 0 to 100"),
+                    ({"weekly": -1}, f"{path}.weekly: must be from 0 to 100"),
+                    ({"weekly": True}, f"{path}.weekly: must be a finite number"),
+                    ({"balance": 5}, f"{path}.balance: a balance has no percentage"),
+                    ({"a.b": 5}, f'{path}["a.b"]: must be a valid window name')):
+                self.assert_error(dict(small(), leaders=[{"route": "cook", field: value}]), message)
+
+
 class ExampleTest(unittest.TestCase):
     def test_examples_show_each_optional_field(self):
         policy = load_policy(EXAMPLE)
@@ -608,7 +639,7 @@ class ExampleTest(unittest.TestCase):
             shown(policy["settings"][name], [data["settings"][name]])
         slots = [slot for tier in data["cells"].values() for cell in tier.values() for slot in cell]
         shown(policy["cells"]["fast"]["*"][0], slots)
-        for name in ("adjust", "order", "prefer"):
+        for name in ("adjust", "order", "prefer", "leaders"):
             shown(policy[name][0], data[name])
 
 

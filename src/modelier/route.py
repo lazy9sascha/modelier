@@ -36,11 +36,7 @@ def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: 
     for pool in allow_overflow:
         if pool not in pools:
             raise ValueError(f"unknown pool in allow_overflow: {pool!r}")
-    # A comparison with NaN is false, so these checks also reject NaN.
-    if not (_is_number(now) and _MIN_NOW <= now <= _MAX_NOW):
-        raise ValueError(f"now: must be a number from {_MIN_NOW} to {_MAX_NOW}")
-    if max_age is not None and not (_is_number(max_age) and 0 <= max_age < math.inf):
-        raise ValueError("max_age: must be null or a finite number of 0 or more")
+    _check_clock(now, max_age)
     excluded = {vendor_key(vendor) for vendor in exclude_vendors}
 
     for name in _names(authors, "authors"):
@@ -105,6 +101,14 @@ def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: 
         "rejected": rejected,
         "warnings": _warnings(exclude_vendors, policy["routes"]),
     }
+
+
+def _check_clock(now, max_age):
+    # A comparison with NaN is false, so these checks also reject NaN.
+    if not (_is_number(now) and _MIN_NOW <= now <= _MAX_NOW):
+        raise ValueError(f"now: must be a number from {_MIN_NOW} to {_MAX_NOW}")
+    if max_age is not None and not (_is_number(max_age) and 0 <= max_age < math.inf):
+        raise ValueError("max_age: must be null or a finite number of 0 or more")
 
 
 def _names(value, argument):

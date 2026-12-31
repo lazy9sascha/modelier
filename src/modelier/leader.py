@@ -1,0 +1,145 @@
+"""Tell if a leader must hand off, and to which route. docs/CONTRACT.md has the rules."""
+
+from __future__ import annotations
+
+from typing import Iterable, Optional
+
+from .policy import PolicyError
+from .route import _check_clock, _grade, _names, _rejection, _route_grade
+
+
+def leaders(policy: dict) -> list:
+    """Return the leaders of the policy, or raise an error that names the field."""
+    result = policy.get("leaders")
+    if not result:
+        raise PolicyError("leaders: is a required field for the selection of a leader")
+    return result
+
+
+def select_leader(policy: dict, current: Optional[str], readings: Iterable, now: float, *,
+                  exclude=(), max_age=None, withheld=()) -> dict:
+    """Return the action for the current leader, the next leader, and each rejected leader."""
+    items, routes = leaders(policy), policy["routes"]
+    settings = policy["settings"]
+    _check_clock(now, max_age)
+    if current is not None and (not isinstance(current, str) or current not in routes):
+        raise ValueError("current: unknown route")
+    if any(name not in routes for name in _names(exclude, "exclude")):
+        raise ValueError("exclude: unknown route")
+    _names(withheld, "withheld")  # no effect, because a leader never uses the blind exception
+    readings = list(readings)
+    grades = {}
+
+    def pool_grade(pool):
+        if pool not in grades:
+            grade = _grade(pool, readings, settings, now, max_age)
+            if grade["blind"]:
+                grade.update(blind=False, reason="no reading")
+            grades[pool] = grade
+        return grades[pool]
+
+    available, rejected = [], []
+    for item in items:
+        name = item["route"]
+        route = routes[name]
+        pools = _pools(route)
+        reason = _exclusion(name, pools, current, routes, exclude)
+        reason = reason or _rejection(route, settings["pools"][route["pool"]], pool_grade, (), ())
+        reason = reason or _start_problem(item, [pool_grade(pool) for pool in pools])
+        if reason:
+            rejected.append({"route": name, "agent": route["agent"], "model": route["model"],
+                             "reason": reason})
+            continue
+        grade = _route_grade(route, pool_grade)
+        over = any(pool_grade(pool)["pace_state"] == "OVER_DAILY" for pool in pools)
+        available.append(((item["emergency"], grade["grade"] != "GREEN", over), {
+            "route": name, "agent": route["agent"], "model": route["model"],
+            "effort": item["effort"], "vendor": route["vendor"], "pool": route["pool"],
+            "grade": grade["grade"], "emergency": item["emergency"], "reason": grade["reason"],
+        }))
+    # The sort is stable, so the order of the list decides each tie.
+    ordered = [result for _, result in sorted(available, key=lambda pair: pair[0])]
+    return {
+        "schema": 1,
+        "current": _state(current, items, routes, settings["pools"], pool_grade),
+        "next": ordered[0] if ordered else None,
+        "alternatives": ordered[1:],
+        "rejected": rejected,
+    }
+
+
+def _pools(route):
+    return [route["pool"], *route["extra_pools"]]
+
+
+def _exclusion(name, pools, current, routes, exclude):
+    if name == current:
+        return "current_leader"
+    if name in exclude:
+        return "excluded_route"
+    if current is not None:
+        for pool in pools:
+            if pool in _pools(routes[current]):
+                return f"shares_pool_{pool}"
+    return None
+
+
+def _known(grades, window):
+    """The known percentages of one window name in the main and extra pools."""
+    windows = [grade["windows"][window] for grade in grades if window in grade["windows"]]
+    return [item["used_pct"] for item in windows if item["used_pct"] is not None]
+
+
+def _reached(limits, grades):
+    """The names of the windows that are at or above their limit."""
+    return [name for name, limit in limits.items()
+            if any(used >= limit for used in _known(grades, name))]
+
+
+def _unchecked(names, grades):
+    """The names of the windows without a known percentage. Their limits cannot be checked."""
+    return [name for name in names if not _known(grades, name)]
+
+
+def _start_problem(item, grades):
+    # Without the check of stop_from, a new leader could have to hand off at once.
+    if _reached(item["start_below"], grades) or _reached(item["stop_from"], grades):
+        return "above_start_limit"
+    if _unchecked([*item["start_below"], *item["stop_from"]], grades):
+        return "window_UNKNOWN"
+    return None
+
+
+def _state(current, items, routes, pools, pool_grade):
+    """Return the action for the current leader. The first condition that applies decides."""
+    if current is None:
+        return {"route": None, "grade": None, "action": None, "reason": None}
+    route = routes[current]
+    limits = next((item for item in items if item["route"] == current), {})
+    grades = [pool_grade(pool) for pool in _pools(route)]
+    grade = _route_grade(route, pool_grade)
+    veto = pools[route["pool"]]["vetoed_by"]
+    vetoed = veto is not None and pool_grade(veto)["grade"] == "RED"
+    reasons = [grade["reason"]]
+
+    def reached(field):
+        names = _reached(limits.get(field, {}), grades)
+        reasons.extend(f"{name} is at or above {field} {limits[field][name]:g}%" for name in names)
+        return bool(names)
+
+    if vetoed:
+        reasons.append(f"vetoed_by_{veto}: {pool_grade(veto)['reason']}")
+    unchecked = _unchecked({**limits.get("stop_from", {}), **limits.get("warn_from", {})}, grades)
+    # A known percentage only increases before its reset, so an old reading can also stop a leader.
+    if reached("stop_from") or vetoed or grade["grade"] == "RED":
+        action = "handoff"
+    elif grade["grade"] == "UNKNOWN" or unchecked:
+        action = "unknown"
+        if unchecked:
+            reasons.append("window_UNKNOWN: " + ", ".join(unchecked))
+    elif reached("warn_from") or grade["grade"] == "AMBER":
+        action = "warn"
+    else:
+        action = "continue"
+    return {"route": current, "grade": grade["grade"], "action": action,
+            "reason": "; ".join(reasons)}

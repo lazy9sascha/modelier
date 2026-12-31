@@ -107,6 +107,12 @@ A vendor is the company that made the model. A pool is one quota. The two are di
 
 ## Version 0.5: handoff and failover
 
+This version has three steps:
+
+1. `modelier leader` tells if a leader must hand off, and to which route. It only reads and recommends. [The contract](CONTRACT.md#leader-function) has the rules. This step is complete.
+2. For a worker that stopped at its limit, Modelier selects a new route without that pool.
+3. Modelier does the handoff in Orca. The rules below apply to this step.
+
 | Event | Action |
 |---|---|
 | The pool of a leader is `AMBER` | Give one warning |

@@ -74,7 +74,7 @@ def load_policy(path) -> dict:
 
 def parse_policy(data) -> dict:
     """Return a new, complete policy with all defaults. Raise PolicyError if data is not valid."""
-    data = _object(data, "", ("schema", "routes", "cells"), ("settings", "adjust", "order", "prefer"))
+    data = _object(data, "", ("schema", "routes", "cells"), ("settings", "adjust", "order", "prefer", "leaders"))
     if type(data["schema"]) is not int or data["schema"] != 1:
         raise PolicyError("schema: must be 1")
     settings = _settings(data.get("settings", {}))
@@ -88,6 +88,7 @@ def parse_policy(data) -> dict:
         "prefer": _prefer(data.get("prefer", []), routes),
         "order": [_order(item, path, routes)
                   for item, path in _items(data.get("order", []), "order", empty=True)],
+        "leaders": _leaders(data["leaders"], routes) if "leaders" in data else [],
     }
 
 
@@ -330,6 +331,36 @@ def _prefer(value, routes: dict) -> list:
                 names.append(name)
             groups.append(names)
         result.append({**scope, "groups": groups})
+    return result
+
+
+def _leaders(value, routes: dict) -> list:
+    result, seen = [], set()
+    for raw, path in _items(value, "leaders"):
+        item = _object(raw, path, ("route",),
+                       ("effort", "emergency", "start_below", "warn_from", "stop_from"))
+        route = _choice(item["route"], f"{path}.route", routes, "route")
+        if route in seen:
+            raise PolicyError(f"{path}.route: is a duplicate")
+        seen.add(route)
+        effort = item.get("effort")
+        result.append({
+            "route": route,
+            "effort": None if effort is None else _text(effort, f"{path}.effort"),
+            "emergency": _flag(item.get("emergency", False), f"{path}.emergency"),
+            **{field: _percentages(item.get(field, {}), f"{path}.{field}")
+               for field in ("start_below", "warn_from", "stop_from")},
+        })
+    return result
+
+
+def _percentages(value, path: str) -> dict:
+    result = {}
+    for name, limit in _mapping(value, path).items():
+        field = _join(path, name)
+        if _window_name(name, field) == "balance":  # the limit would never apply
+            raise PolicyError(f"{field}: a balance has no percentage")
+        result[name] = _number(limit, field, 0, 100)
     return result
 
 

@@ -15,6 +15,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 from modelier import arena, cli, openrouter, usage_command
+from modelier.leader import select_leader
 from modelier.policy import load_policy
 from modelier.route import select_route
 from modelier.usage_orca import read_usage
@@ -79,6 +80,81 @@ class CliCase(unittest.TestCase):
         self.assertTrue(err.startswith("modelier: error: "), err)
         self.assertIn(text, err)
         self.assertNotIn(MARKER, err)
+
+
+class LeaderCliCase(CliCase):
+    USAGE = [reading("bistro", 91), reading("bistro", 10, "5h"), reading("cellar", 20)]
+
+    def leader(self, usage, *arguments, policy=EXAMPLE):
+        return self.main("leader", "--policy", str(policy), "--usage", self.file(usage), "--now", TIME,
+                         *arguments)
+
+    def test_text_and_json(self):
+        code, out, err = self.leader(self.USAGE, "--current", "cook")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines(), [
+            "current: cook: handoff, RED (5h 10%, weekly 91%)",
+            "next: sommelier: cellar-cli cellar-reserve, effort high, vendor cellar, pool cellar GREEN (weekly 20%)",
+            "rejected: chef: bistro-cli bistro-grand (shares_pool_bistro)",
+            "rejected: grocer: market-cli market-basket (pool_UNKNOWN)"])
+        code, out, err = self.leader(self.USAGE, "--current", "cook", "--json")
+        expected = select_leader(load_policy(EXAMPLE), "cook", self.USAGE, NOW, max_age=1800)
+        self.assertEqual((code, json.loads(out), err), (0, dict(expected, usage_problems=[]), ""))
+
+    def test_exit_code_without_a_next_leader(self):
+        for current in ("chef", "sommelier"):
+            code, out, err = self.leader(self.USAGE, "--current", current, "--exclude", "sommelier",
+                                         "--exclude", "grocer")
+            self.assertEqual((code, err), (3, ""))
+            self.assertIn("no next leader is available\n", out)
+        code, out, _ = self.leader(self.USAGE, "--exclude", "sommelier", "--json")
+        self.assertEqual((code, json.loads(out)["next"]), (3, None))
+        self.assertEqual(json.loads(out)["current"]["action"], None)
+
+    def test_emergency_and_alternatives_in_text(self):
+        rows = [reading("bistro", 10), reading("bistro", 10, "5h"), reading("market", 1)]
+        code, out, _ = self.leader(rows)
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("next: chef: "))
+        self.assertIn("\nalternative: grocer: market-cli market-basket, vendor market, "
+                      "pool market GREEN, emergency (weekly 1%)\n", out)
+
+    def test_errors(self):
+        for option in ("--current", "--exclude"):
+            self.assert_error(self.leader([], option, MARKER), f"{option}: unknown route")
+        self.assert_error(self.leader([], policy=ROOT / "examples" / "one-subscription.json"), "leaders: ")
+        self.assert_error(self.leader([{"window": "weekly"}, 1]), "--usage: readings[1]")
+        self.assert_error(self.leader([], "--allow-overflow", "bistro"), "unknown option")
+        self.assert_error(self.main("leader", "--policy", str(EXAMPLE), "--now", TIME), "--now")
+
+    def test_default_configuration_and_one_read(self):
+        (self.folder / "modelier").mkdir()
+        self.file({"schema": 1, "policy": str(EXAMPLE)}, "modelier/config.json")
+        usage = {"readings": [reading("cellar", 20)], "withheld": ["market"],
+                 "problems": [{"pool": "bistro", "reason": "missing"}]}
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.folder)), \
+                mock.patch.object(cli, "read_usage", return_value=usage) as read, \
+                mock.patch.object(cli.time, "time", return_value=NOW):
+            code, out, err = self.main("leader", "--max-age", "60")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out.splitlines()[-1], "usage problem: bistro: missing")
+        read.assert_called_once_with(
+            ["bistro", "cellar", "market", "market_direct"], max_age=60,
+            required_windows={"bistro": ["5h", "weekly"], "cellar": ["weekly"],
+                              "market": [], "market_direct": []})
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.folder / "none")):
+            self.assert_error(self.main("leader"), "Check the hook configuration")
+
+    def test_windows_of_the_policy_and_the_limits_are_joined(self):
+        def change(data):
+            data["settings"]["pools"]["bistro"]["required_windows"] = ["monthly", "weekly"]
+            data["routes"]["sommelier"]["extra_pools"] = ["market_direct", "garden"]
+        with mock.patch.object(cli, "read_usage", return_value={"readings": [], "problems": []}) as read:
+            code, _, _ = self.main("leader", "--policy", self.policy(change), "--current", "gardener")
+        self.assertEqual(code, 3)
+        self.assertEqual(read.call_args[1]["required_windows"],
+                         {"bistro": ["monthly", "weekly", "5h"], "cellar": ["weekly"], "market": [],
+                          "market_direct": ["weekly"]})
 
 
 class StatusCliCase(CliCase):

@@ -5,14 +5,15 @@ import sys
 from contextlib import suppress
 
 from . import status
-from .policy import DOMAINS, TIERS
+from .policy import DOMAINS, TIERS, PolicyError
 
 
 _MAX_LINE = 1024 * 1024
 _VERSIONS = ("2025-11-25", "2025-06-18")
 _INSTRUCTIONS = ("Call route before starting a worker. For a review, pass the route IDs of "
                  "all authors in author to exclude their vendors. If primary is null, "
-                 "no route is available. Call status to inspect quota and all policy cells.")
+                 "no route is available. Call status to inspect quota and all policy cells. "
+                 "Call leader to see if a leader must hand off. It only recommends.")
 _TOOLS = [
     {
         "name": "route", "description": "Select a model and effort for one task.",
@@ -32,6 +33,21 @@ _TOOLS = [
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True},
     },
+    {
+        "name": "leader",
+        "description": ("Tell if the current leader must hand off, and which route can lead next. "
+                        "This tool recommends only. It never starts, stops or renames an agent. "
+                        "The action unknown is not a reason to hand off."),
+        "inputSchema": {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "current": {"type": "string", "description": "The route ID of the current leader."},
+                "exclude": {"type": "array", "items": {"type": "string"},
+                            "description": "Route IDs that must not lead next."},
+            },
+        },
+        "annotations": {"readOnlyHint": True},
+    },
 ]
 
 
@@ -49,6 +65,12 @@ def _call(config, name, args):
             if args:
                 return _tool_error("Call status with no arguments.")
             result = status.status(status.read_policy(config))
+        elif name == "leader":
+            exclude = args.get("exclude", [])
+            if (args.keys() - {"current", "exclude"} or not isinstance(args.get("current", ""), str)
+                    or not isinstance(exclude, list) or not all(isinstance(r, str) for r in exclude)):
+                return _tool_error("Optionally use a route ID in current and an array of route IDs in exclude.")
+            result = status.leader(status.read_policy(config), args.get("current"), exclude)
         else:
             tier, domain = args.get("tier"), args.get("domain")
             authors = args.get("author", [])
@@ -59,7 +81,7 @@ def _call(config, name, args):
             result = status.route(status.read_policy(config), tier, domain, authors)
         return {"isError": False, "structuredContent": result,
                 "content": [{"type": "text", "text": json.dumps(result)}]}
-    except status.InputError as error:
+    except (status.InputError, PolicyError) as error:
         return _tool_error(str(error))
     except Exception:
         return _tool_error("Check the policy and Orca usage, then retry the call.")
@@ -123,8 +145,8 @@ class _Session:
             result = {"tools": _TOOLS}
         elif method == "tools/call":
             name = params.get("name")
-            if name not in ("route", "status"):
-                return _error(-32602, "Use route or status.", request_id)
+            if name not in ("route", "status", "leader"):
+                return _error(-32602, "Use route, status or leader.", request_id)
             result = _call(self.config, name, params.get("arguments"))
         else:
             return _error(-32601, "Method not found", request_id)

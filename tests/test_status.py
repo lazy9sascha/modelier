@@ -111,6 +111,13 @@ class StatusCase(unittest.TestCase):
         self.assertTrue(result["cells"][0]["primary"]["blind"])
         self.assertIsNone(result["cells"][1]["primary"])
 
+    def test_leaders_change_nothing(self):
+        before = status.status(self.policy)
+        self.assertEqual(self.policy.pop("leaders"), [])
+        self.assertEqual(status.status(self.policy), before)
+        self.policy["leaders"] = [{"route": "sow"}]
+        self.assertEqual(status.status(self.policy), before)
+
     def test_shadowed_wildcard_and_no_metered_pools(self):
         cells = self.policy["cells"]["fast"]
         cells["*"] = [dict(cells["general"][0], effort="high")]
