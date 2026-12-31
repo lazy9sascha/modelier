@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Iterable, Optional
 
+from .choices import leader_avoided_by
 from .policy import PolicyError
 from .route import _check_clock, _grade, _names, _rejection, _route_grade
 
@@ -61,7 +62,8 @@ def select_leader(policy: dict, current: Optional[str], readings: Iterable, now:
     ordered = [result for _, result in sorted(available, key=lambda pair: pair[0])]
     return {
         "schema": 1,
-        "current": _state(current, items, routes, settings["pools"], pool_grade),
+        "current": _state(current, items, routes, settings["pools"], pool_grade,
+                          () if current is None else leader_avoided_by(policy, current)),
         "next": ordered[0] if ordered else None,
         "alternatives": ordered[1:],
         "rejected": rejected,
@@ -111,7 +113,7 @@ def _start_problem(item, grades):
     return None
 
 
-def _state(current, items, routes, pools, pool_grade):
+def _state(current, items, routes, pools, pool_grade, avoided):
     """Return the action for the current leader. The first condition that applies decides."""
     if current is None:
         return {"route": None, "grade": None, "action": None, "reason": None}
@@ -139,9 +141,11 @@ def _state(current, items, routes, pools, pool_grade):
         action = "unknown"
         if unchecked:
             reasons.append("window_UNKNOWN: " + ", ".join(unchecked))
-    elif reached("warn_from") or grade["grade"] == "AMBER":
+    elif reached("warn_from") or grade["grade"] == "AMBER" or avoided:
         action = "warn"
     else:
         action = "continue"
+    # The user can have a reason to finish the work first, so an avoid alone gives only a warning.
+    reasons.extend(f"avoided by choice {name}" for name in avoided)
     return {"route": current, "grade": grade["grade"], "action": action,
             "reason": "; ".join(reasons)}

@@ -14,7 +14,8 @@ _INSTRUCTIONS = ("Call route before starting a worker. For a review, pass the ro
                  "all authors in author to exclude their vendors. If primary is null, "
                  "no route is available. Call status to inspect quota and all policy cells. "
                  "Call leader to see if a leader must hand off. Call failover when a worker "
-                 "stopped. These two only recommend.")
+                 "stopped. These two only recommend. If a result has choices.notes, read and obey "
+                 "them. They are rules of the user that modelier cannot calculate.")
 _TOOLS = [
     {
         "name": "route", "description": "Select a model and effort for one task.",

@@ -273,9 +273,10 @@ Use the first line that applies. The windows are those of the main and extra poo
 | No current leader | `null` |
 | The main pool or an extra pool is `RED`, the pool in `vetoed_by` of the main pool is `RED`, or a window is at or above `stop_from` | `handoff` |
 | The main pool or an extra pool is `UNKNOWN`, or a window in `stop_from` or `warn_from` has no known percentage | `unknown` |
-| The main pool or an extra pool is `AMBER`, or a window is at or above `warn_from` | `warn` |
+| The main pool or an extra pool is `AMBER`, a window is at or above `warn_from`, or a [choice](#choices) without `tiers` and `domains` avoids the route | `warn` |
 | All other cases | `continue` |
 
+- A choice alone is never a reason to hand off, because the user can have a reason to finish the work first.
 - An unknown reading is never a reason to hand off. A veto pool that is `UNKNOWN` or `AMBER` changes nothing.
 - An old reading can cause `handoff` if its percentage is known, because usage does not decrease before the reset. This agrees with the rule that a `RED` pool stays `RED`. After the reset, the percentage is unknown.
 - A window has a known percentage if one or more of the main and extra pools have a known percentage for this name.
@@ -309,7 +310,7 @@ The function calculates this for each action, also for `continue`.
 
 - `next` is `null` if no leader is available. `alternatives` has all other available leaders, in order. `rejected` is in the order of the list.
 - Without a current leader, the four fields of `current` are `null`.
-- The reason of `current` starts with the reason of its pools, as in `select_route`. Then it can have these parts, with `; ` between them: `vetoed_by_<pool>: <reason>`, `<pool> <window> <used>% is at or above stop_from <limit>%`, `window_UNKNOWN: <windows>` and the same text with `warn_from`. Each window that reached a limit has its own part, for example `root weekly 50% is at or above stop_from 40%`.
+- The reason of `current` starts with the reason of its pools, as in `select_route`. Then it can have these parts, with `; ` between them: `vetoed_by_<pool>: <reason>`, `<pool> <window> <used>% is at or above stop_from <limit>%`, `window_UNKNOWN: <windows>` and the same text with `warn_from`. Each window that reached a limit has its own part, for example `root weekly 50% is at or above stop_from 40%`. The last parts are `avoided by choice <id>` for each choice that avoids the current leader, with each action.
 
 ## Failover function
 
@@ -382,7 +383,7 @@ apply_choices(policy: dict, choices: dict | None) -> dict
 
 ### Fields
 
-The file is a UTF-8 JSON object with integer `schema` 1 and the optional lists `pins`, `avoid`, `limits` and `notes`. A list can be empty. An unknown field, a duplicate key and a wrong type are errors, as in a policy.
+The file is a UTF-8 JSON object with integer `schema` 1 and the optional lists `pins`, `avoid`, `limits` and `notes`. A list can be empty and has a maximum of 50 items. An unknown field, a duplicate key and a wrong type are errors, as in a policy.
 
 | List | Necessary fields | Optional fields |
 |---|---|---|
@@ -395,11 +396,12 @@ The file is a UTF-8 JSON object with integer `schema` 1 and the optional lists `
 - `tiers` and `domains` follow the rules of `order`. Without one of them, the item applies to all of its values.
 - `window` is a permitted window name, but not `balance`. `stop_at` is a number from 0 to 100.
 - `date` is a real date in the form `YYYY-MM-DD`. No rule uses `date` or `note`.
+- `note` and `text` have a maximum of 500 characters. With the maximum of 50 notes, the field `choices` of a result stays far below 1 MiB, the limit of the Orca plugin.
 - An unknown route, vendor or pool is not an error. See `unused`.
 
 ### Effect
 
-1. **Avoid.** An item matches its route, each route of its vendor, or each route with its pool as the main pool or an extra pool. Compare vendors as `select_route` does. Remove the matching routes from the cells of its tiers and domains. They do not occur in `rejected`. If the item has no `tiers` and no `domains`, also remove them from `leaders`. An empty cell gives no route and never uses `*`. An empty list of leaders gives `next: null`. A policy that never had `leaders` still gives its error. An avoided route can still be an author, the current leader or the failed route.
+1. **Avoid.** An item matches its route, each route of its vendor, or each route with its pool as the main pool or an extra pool. Compare vendors as `select_route` does. Remove the matching routes from the cells of its tiers and domains. They do not occur in `rejected`. If the item has no `tiers` and no `domains`, also remove them from `leaders`. An empty cell gives no route and never uses `*`. An empty list of leaders gives `next: null`. A policy that never had `leaders` still gives its error. An avoided route can still be an author, the current leader or the failed route. As the current leader, it gets [at least `warn`](#state-of-the-current-leader).
 2. **Pin.** Apply the pins in the order of the file, after the avoid items. In each cell of its tiers and domains, the pin gives its route the next pin position. A second pin for the same route in one cell has no effect. The effort of the pin replaces the effort of the slot. If the cell does not have the route, add a slot at its end. This slot has the highest rank of the cell, and its effort is `null` if the pin has none. A pin never adds a tier or a cell that has no routes in the policy, also not from `*`. A pin has no effect on leaders.
 3. **Limit.** If the percentage of the window is at or above `stop_at`, the window is `RED` and not expiring. This is the last rule for a window, so no other rule changes it. The reason shows it, for example `weekly 82% RED by limit 80%`. If two limits have the same pool and window, the lower one applies. The window is also a required window of the pool, and the pool cannot use the blind exception. Thus an unknown percentage gives `UNKNOWN`. A pool that reached a limit has the rejection `pool_RED` and never uses overflow, also with permission.
 
@@ -423,7 +425,7 @@ If there is a file, the JSON results of `status`, `route`, `leader` and `failove
              "notes": [{"id": "n1", "text": "Ask before a change of the database"}]}}
 ```
 
-- `applied` has the IDs that match this result, in the order `pins`, `avoid`, `limits` and then of the file. A pin matches if it has a position in the cell. An avoid item matches if it removed a route from the cell or stopped a pin. For `leader`, it matches if it removed a leader. A limit matches if its pool is a main, extra or veto pool of the result, also below `stop_at`. `status` has the IDs of all cells.
+- `applied` has the IDs that match this result, in the order `pins`, `avoid`, `limits` and then of the file. A pin matches if it has a position in the cell. An avoid item matches if it removed a route from the cell or stopped a pin. For `leader`, it matches if it removed a leader or avoids the current leader. A limit matches if its pool is a main, extra or veto pool of the result, also below `stop_at`. `status` has the IDs of all cells.
 - `unused` has the IDs of the choices that cannot have an effect with this policy. These are a pin without a position in any cell and an avoid item with an unknown name. A limit of an unknown or unmetered pool is also unused.
 - `notes` has the ID and text of each note.
 - The text output ends with the line `choices: applied p1, l1; unused a1`, then one line `note: <id>: <text>` for each note. Without a match it has `applied none`. Without unused choices it does not have that part.
@@ -973,6 +975,6 @@ The server treats `null` as an omitted field for `params`, the `tools/list` curs
 | `leader` | Optional `current` route ID and optional `exclude` array of route IDs | The `leader --json` object, including `usage_problems`. Read quota only from Orca, with a maximum age of 1800 seconds. |
 | `failover` | Required `tier`, `domain` and `failed` route ID, optional `limit_reached` boolean and `author` array of policy route IDs | The `failover --json` object, including `usage_problems`. Read only the pools for that cell and the failed route, from Orca, with a maximum age of 1800 seconds. |
 
-Each call reads the hook configuration, the policy and the [choices](#choices) again. A success gives the same object in `structuredContent` and as JSON text in `content`. A null primary or a null next leader is a successful result. The tool `leader` recommends only, and its action `unknown` is not a reason to hand off. The tool `failover` also recommends only. Set `limit_reached` only for a clear usage limit message from the provider. A 429 response, a timeout, a login error or a lost process is not such a message. An invalid argument, configuration or policy gives an actionable text result with `isError: true`. The next call can succeed in the same session.
+Each call reads the hook configuration, the policy and the [choices](#choices) again. A success gives the same object in `structuredContent` and as JSON text in `content`. A null primary or a null next leader is a successful result. The server instructions tell the agent to read and obey `choices.notes`, because Modelier cannot calculate them. The tool `leader` recommends only, and its action `unknown` is not a reason to hand off. The tool `failover` also recommends only. Set `limit_reached` only for a clear usage limit message from the provider. A 429 response, a timeout, a login error or a lost process is not such a message. An invalid argument, configuration or policy gives an actionable text result with `isError: true`. The next call can succeed in the same session.
 
 Use integer or string request IDs. A malformed or overlong JSON line gives error `-32700`. An invalid request gives `-32600`, an unknown method gives `-32601` and invalid protocol parameters or an unknown tool give `-32602`. Before initialization, requests other than `initialize` and `ping` give `-32002`.

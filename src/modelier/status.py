@@ -2,7 +2,7 @@
 
 import time
 
-from .choices import apply_choices, load_choices, matches
+from .choices import apply_choices, leader_avoided_by, load_choices, matches
 from .failover import _utc, select_failover
 from .hook import _config
 from .leader import leaders, select_leader
@@ -50,7 +50,8 @@ def cell_choices(policy, tier, domain, failed=None):
 
 def leader_choices(policy, current):
     names = [item["route"] for item in leaders(policy)] + ([] if current is None else [current])
-    return matches(policy, ["leaders"], _route_pools(policy, names))
+    ids = [] if current is None else leader_avoided_by(policy, current)
+    return matches(policy, ["leaders"], _route_pools(policy, names), ids)
 
 
 def _cell_pools(policy, tier, domain):

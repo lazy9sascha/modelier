@@ -91,6 +91,29 @@ class ParseTests(CliCase):
             parse_choices({"schema": 1, "pins": [pin], "notes": [{"id": "x", "text": "a"}]})
         self.assertEqual(str(caught.exception), "choices.notes[0].id: is a duplicate")
 
+    def test_maximum_sizes(self):
+        def item(name, number, text):
+            fields = {"pins": {"route": "cook", "note": text}, "avoid": {"vendor": "cafe", "note": text},
+                      "limits": {**limit("cafe", 80), "note": text}, "notes": {"text": text}}
+            return {"id": f"{name}{number}", **fields[name]}
+
+        names = ("pins", "avoid", "limits", "notes")
+        # An emoji is the longest character in the output: 12 bytes.
+        full = {name: [item(name, number, "\U0001f600" * 500) for number in range(50)] for name in names}
+        field = matches(apply_choices(load_policy(EXAMPLE), parse_choices({"schema": 1, **full})), [], [])
+        self.assertEqual(len(field["choices"]["notes"]), 50)
+        self.assertLess(len(json.dumps(field)), 400000)
+        for name in names:
+            text = "text" if name == "notes" else "note"
+            for items, message in (
+                    ([item(name, number, "a") for number in range(51)],
+                     f"choices.{name}: must have a maximum of 50 items"),
+                    ([item(name, 0, "a"), item(name, 1, "a" * 501)],
+                     f"choices.{name}[1].{text}: must have a maximum of 500 characters")):
+                with self.subTest(message=message), self.assertRaises(PolicyError) as caught:
+                    parse_choices({"schema": 1, name: items})
+                self.assertEqual(str(caught.exception), message)
+
     def test_files(self):
         path = self.folder / "none.json"
         self.assertIsNone(load_choices(path, optional=True))
@@ -218,10 +241,38 @@ class AvoidTests(ChoicesCase):
         changed = self.apply(policy, avoid=[{"vendor": "ash"}, {"pool": "elm"}])
         result = select_leader(changed, "ash", rows, NOW)
         self.assertEqual((result["current"]["action"], result["next"], result["alternatives"], result["rejected"]),
-                         ("continue", None, [], []))
+                         ("warn", None, [], []))
         # A policy that never had leaders keeps its error.
         with self.assertRaisesRegex(PolicyError, "^leaders: "):
             select_leader(self.apply(dict(policy, leaders=[]), avoid=[{"vendor": "ash"}]), None, rows, NOW)
+
+
+    def test_the_current_leader(self):
+        """An avoid gives at least a warning, but never a handoff."""
+        policy = parse_policy(dict(
+            schema=1, settings={"pools": {"ash": {}, "elm": {}, "oak": {}}},
+            routes=build(("ash", 1), ("elm", 2), ("oak", 3))["routes"],
+            cells={"fast": {"*": [{"route": "ash", "rank": 1}]}},
+            leaders=[{"route": "ash"}, {"route": "elm"}]))
+        rows = [reading("elm", 1), reading("oak", 1)]
+        changed = self.apply(policy, avoid=[{"vendor": "ash"}, {"route": "ash", "tiers": ["fast"]},
+                                            {"pool": "ash"}, {"route": "oak"}])
+        for used, action, grade in ((5, "warn", "GREEN"), (70, "warn", "AMBER"), (None, "unknown", "UNKNOWN"),
+                                    (95, "handoff", "RED")):
+            with self.subTest(used=used):
+                before = select_leader(policy, "ash", [*rows, reading("ash", used)], NOW)["current"]
+                result = select_leader(changed, "ash", [*rows, reading("ash", used)], NOW)
+                reason = before["reason"] + "; avoided by choice a1; avoided by choice a3"
+                self.assertEqual(result["current"],
+                                 {"route": "ash", "grade": grade, "action": action, "reason": reason})
+                self.assertEqual(result["next"]["route"], "elm")
+        # The current leader can be a route that is not in the list.
+        self.assertEqual(select_leader(changed, "oak", rows, NOW)["current"]["action"], "warn")
+        self.assertEqual(status.leader_choices(changed, "oak")["choices"]["applied"], ["a1", "a3", "a4"])
+        self.assertEqual(status.leader_choices(changed, None)["choices"]["applied"], ["a1", "a3"])
+        # An avoid for some tasks does not apply to leaders.
+        changed = self.apply(policy, avoid=[{"route": "elm", "domains": ["review"]}])
+        self.assertEqual(select_leader(changed, "elm", rows, NOW)["current"]["action"], "continue")
 
 
 class PinTests(ChoicesCase):
@@ -572,6 +623,12 @@ class CommandTests(CliCase):
         result = self.tool("leader")["structuredContent"]
         self.assertEqual((result["next"], result["choices"]["applied"]), (None, ["a0", "a1", "a2"]))
         self.assertEqual(self.main("leader")[0], 3)
+
+    def test_mcp_instructions(self):
+        request = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "orchard", "version": "1"}}}
+        reply = mcp._Session(self.config).reply(json.dumps(request).encode())
+        self.assertIn("If a result has choices.notes, read and obey them.", reply["result"]["instructions"])
 
     def test_status_shows_the_cells_of_the_choices(self):
         self.save({"schema": 1, "avoid": [{"id": "a1", "vendor": "garden", "tiers": ["fast"], "domains": ["coding"]}]})

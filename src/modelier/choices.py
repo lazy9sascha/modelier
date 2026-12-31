@@ -14,6 +14,9 @@ from .policy import (DOMAINS, TIERS, PolicyError, _items, _number, _object, _rea
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _DATE = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})")
 _TARGETS = ("route", "vendor", "pool")
+# With these, the field choices stays below 1 MiB, which is the limit of the Orca plugin.
+_MAX_ITEMS = 50
+_MAX_TEXT = 500
 
 
 def load_choices(path, *, optional=False) -> Optional[dict]:
@@ -29,10 +32,22 @@ def parse_choices(data) -> dict:
     if type(data["schema"]) is not int or data["schema"] != 1:
         raise PolicyError("choices.schema: must be 1")
     seen = set()
-    return {name: [check(item, path, seen) for item, path in
-                   _items(data.get(name, []), f"choices.{name}", empty=True)]
+    return {name: [check(item, path, seen) for item, path in _list(data.get(name, []), f"choices.{name}")]
             for name, check in (("pins", _parse_pin), ("avoid", _parse_avoid),
                                 ("limits", _parse_limit), ("notes", _parse_note))}
+
+
+def _list(value, path):
+    items = _items(value, path, empty=True)
+    if len(items) > _MAX_ITEMS:
+        raise PolicyError(f"{path}: must have a maximum of {_MAX_ITEMS} items")
+    return items
+
+
+def _long_text(value, path):
+    if len(_text(value, path)) > _MAX_TEXT:
+        raise PolicyError(f"{path}: must have a maximum of {_MAX_TEXT} characters")
+    return value
 
 
 def _parse_pin(value, path, seen):
@@ -66,7 +81,7 @@ def _parse_limit(value, path, seen):
 
 def _parse_note(value, path, seen):
     item = _object(value, path, ("id", "text"), ("date",))
-    return {**_common(item, path, seen), "text": _text(item["text"], f"{path}.text")}
+    return {**_common(item, path, seen), "text": _long_text(item["text"], f"{path}.text")}
 
 
 def _common(item, path, seen):
@@ -77,7 +92,7 @@ def _common(item, path, seen):
         raise PolicyError(f"{path}.id: is a duplicate")
     seen.add(name)
     note, date = item.get("note"), item.get("date")
-    return {"id": name, "note": None if note is None else _text(note, f"{path}.note"),
+    return {"id": name, "note": None if note is None else _long_text(note, f"{path}.note"),
             "date": None if date is None else _date(date, f"{path}.date")}
 
 
@@ -108,7 +123,7 @@ def apply_choices(policy: dict, choices: Optional[dict]) -> dict:
     leaders = []
     matched["leaders"] = set()
     for item in policy.get("leaders", []):
-        ids = {avoid["id"] for avoid in avoided[item["route"]] if avoid["leaders"]}
+        ids = set(_leader_ids(avoided[item["route"]]))
         matched["leaders"] |= ids
         if not ids:
             leaders.append(item)
@@ -135,6 +150,10 @@ def apply_choices(policy: dict, choices: Optional[dict]) -> dict:
             "notes": [{"id": item["id"], "text": item["text"]} for item in choices["notes"]],
         },
     }
+
+
+def _leader_ids(items):
+    return [item["id"] for item in items if item["leaders"]]
 
 
 def _avoids(item, name, route):
@@ -222,15 +241,16 @@ def _limit_pools(pools, items):
     return result, ids
 
 
-def matches(policy: dict, places, pools) -> dict:
+def matches(policy: dict, places, pools, ids=()) -> dict:
     """Return the field choices of a result, or an empty object if no choices apply to the policy.
 
-    places has the cells of the result as pairs of tier and domain, or "leaders".
+    places has the cells of the result as pairs of tier and domain, or "leaders". ids has other IDs
+    that match the result.
     """
     state = policy.get("choices")
     if state is None:
         return {}
-    applied = set().union(*(state["matched"].get(place, ()) for place in places),
+    applied = set(ids).union(*(state["matched"].get(place, ()) for place in places),
                           *(state["limits"].get(pool, ()) for pool in pools))
     return {"choices": {"applied": [name for name in state["ids"] if name in applied],
                         "unused": state["unused"], "notes": state["notes"]}}
@@ -243,3 +263,9 @@ def avoided_by(policy: dict, name: str, tiers, domains) -> list:
         return []
     return [item["id"] for item in state["avoided"][name]
             if set(tiers) <= set(item["tiers"]) and set(domains) <= set(item["domains"])]
+
+
+def leader_avoided_by(policy: dict, name: str) -> list:
+    """Return the IDs of the choices that avoid the route as a leader."""
+    state = policy.get("choices")
+    return [] if state is None else _leader_ids(state["avoided"][name])

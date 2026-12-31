@@ -26,9 +26,10 @@ Put `choices.json` in the folder of the hook configuration. The default folder i
 }
 ```
 
-- `schema` must be `1`. Each list is optional.
+- `schema` must be `1`. Each list is optional and has a maximum of 50 items.
 - Each item needs an `id`. Use each ID one time in the file. An ID has 1 to 64 letters, digits, `_` or `-`.
 - `date` is optional and has the form `YYYY-MM-DD`. `pins`, `avoid` and `limits` can also have a `note`. Modelier does not use these two fields.
+- A `note` or a `text` has a maximum of 500 characters.
 - Use the names of routes, vendors and pools from your policy.
 
 To use a different file, add its path to `config.json`. This file must then exist.
@@ -53,6 +54,7 @@ A pinned route is the first choice for its tasks while it is available. This is 
 Give exactly one of `route`, `vendor` and `pool`.
 
 - Without `tiers` and `domains`, Modelier never selects the route, also not as a leader.
+- If the current leader is a route that you forbid, `modelier leader` gives the action `warn` and the ID of the item. It does not tell the leader to stop immediately. Thus the leader can finish its work first.
 - With `tiers` or `domains`, the item applies only to these tasks. It does not apply to leaders.
 - `pool` forbids each route that uses the pool, also as an extra pool.
 - If you forbid all routes of a task, no route is available for it.
@@ -68,7 +70,7 @@ From `stop_at` percent of the window, the pool is `RED`. Its routes are then not
 
 ## Tell something to the agent: `notes`
 
-Modelier cannot calculate a note. It only shows the text in each result. Keep a note short, and do not write secrets in it.
+Modelier cannot calculate a note. It only shows the text in each result. The MCP server tells agents to read and obey your notes. Do not write secrets in a note.
 
 ## Which choice is stronger
 
