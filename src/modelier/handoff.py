@@ -132,7 +132,8 @@ def _destination(root, chat_worktree_id):
         if path.is_absolute() and path.resolve(strict=True) == root and _in_worktree(worktree_id, root):
             return worktree_id
     except AmbiguousWorktree:
-        raise Stop("Several Orca workspaces share this path. Run the command in a chat in the project.") from None
+        raise Stop("Several Orca workspaces share this path. Set ORCA_WORKTREE_ID to the full workspace ID "
+                   "and run the command again.") from None
     except (Stop, KeyError, TypeError, AttributeError, ValueError, OSError, RuntimeError):
         pass
     raise Stop("Orca could not identify this Git worktree. Check 'orca worktree current'.")

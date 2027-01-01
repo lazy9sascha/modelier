@@ -46,7 +46,7 @@ assert arg("--environment") == "local"
 worktree = "repo::" + root + os.environ.get("FAKE_WORKTREE_SUFFIX", "")
 if action == "worktree":
     assert argv == ["worktree", "current", "--environment", "local", "--json"]
-    if fault=="ambiguous-tree":
+    if fault=="ambiguous-tree" and os.environ.get("ORCA_WORKTREE_ID") != worktree:
         error(code="selector_ambiguous")
     if fault=="unknown-tree":
         error(code="selector_not_found")
@@ -259,16 +259,24 @@ class HandoffTests(unittest.TestCase):
                          "id:repo::" + str(self.tree) + self.env["FAKE_WORKTREE_SUFFIX"])
         self.assertEqual(self.accept(key)["result"], "moved")
 
-    def test_ambiguous_workspace_blocks_outside_leader(self):
+    def test_outside_leader_resolves_ambiguous_workspace_with_full_id(self):
         self.env["OUTSIDE_LEADER"] = "yes"
+        self.env["FAKE_WORKTREE_SUFFIX"] = "::workspace:" + "ab-012" * 6
+        self.env.pop("ORCA_WORKTREE_ID", None)
         for flags in ([], ["--apply"]):
             result = self.call(*self.start, *flags, fault="ambiguous-tree", code=3)
             self.assertEqual(result["result"], "blocked")
-            self.assertIn("a chat in the project", result["message"])
+            self.assertIn("Set ORCA_WORKTREE_ID to the full workspace ID and run the command again.",
+                          result["message"])
             self.assertNotIn(str(self.root), result["message"])
         self.assertEqual(sum(row[:2] == ["worktree", "current"] for row in self.calls()), 2)
         self.assertFalse(self.changes())
         self.assertFalse(list(self.state.glob("modelier/handoff/*.json")))
+        workspace = "repo::" + str(self.tree) + self.env["FAKE_WORKTREE_SUFFIX"]
+        self.env["ORCA_WORKTREE_ID"] = workspace
+        self.invite(fault="ambiguous-tree")
+        launch, = self.changes()
+        self.assertEqual(launch[launch.index("--worktree") + 1], "id:" + workspace)
 
     def test_invite_from_outside_leader_in_project_subdirectory(self):
         self.env["OUTSIDE_LEADER"] = "yes"

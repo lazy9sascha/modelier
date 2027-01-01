@@ -691,9 +691,9 @@ For both a plan and an invitation, use the full worktree ID from the leader's `a
 when the chat is in the current Git worktree. Keep any folder workspace suffix. Skip
 `orca worktree current` in this case because several workspaces can share a Git root.
 If the leader's chat is elsewhere, use `orca worktree current --environment local --json`.
-If the path is ambiguous, stop before launch with exit 3 and tell the user to run the command
-in a chat in the project. Also stop with exit 3 if Orca cannot identify the Git worktree or
-the returned path or ID does not match its root.
+If the path is ambiguous, stop before launch with exit 3 and tell the user to set `ORCA_WORKTREE_ID`
+to the full workspace ID and run the command again. Also stop with exit 3 if Orca cannot identify
+the Git worktree or the returned path or ID does not match its root.
 One `agent launch` asks for the selected agent and model, effort if specified, `--surface chat` and
 `--worktree id:<worktreeId>`. The new chat and any worktree ID in the launch reply must match
 the full destination ID.
