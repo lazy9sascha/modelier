@@ -615,13 +615,13 @@ All quota commands, the hook and MCP read each requested pool with a `reader` on
 `cli.py` has `main(argv=None) -> int`. The installed command `modelier` and `python -m modelier` call it.
 
 ```sh
-modelier route --policy policy.json --tier standard --domain coding [--usage orca] [--json]
+modelier route [--policy FILE [--choices FILE]] --tier standard --domain coding [--usage orca] [--json]
 ```
 
 | Option | Meaning |
 |---|---|
-| `--policy <file>` | The policy file. Necessary. |
-| `--choices <file>` | The [choices](#choices) of the user. Without it, `route` uses no choices. |
+| `--policy <file>` | Read this policy directly and skip the [hook configuration](#hook). By default, use that configuration. |
+| `--choices <file>` | Use these [choices](#choices) with `--policy`. Without `--policy`, the configuration gives the choices. |
 | `--tier`, `--domain` | The type of the task. Necessary. |
 | `--author <route>` | Exclude the vendor of this author route. Repeatable with other authors and `--exclude-vendor`. An unknown route gives exit 2 and an error naming only the option, without its value. |
 | `--exclude-vendor <name>` | A vendor to exclude. The caller can give it more than one time. |
@@ -634,11 +634,11 @@ modelier route --policy policy.json --tier standard --domain coding [--usage orc
 | `--json` | One JSON object. Without it, the output is text for a person. |
 
 - A usage file is a JSON list of normalized readings, or an object with this list in `readings`. An item that is not an object is an error. Each `window` must be a permitted bucket name from `Orca usage`, because its text goes into the output. A missing or different `window` is an error. These rules apply to all readings in the file.
-- Use `orca` by default only when neither source option occurs. Repeating the same source under one option is an error. Only the caller can supply a usage command. The policy cannot specify one.
+- With no source options, use the configured programs and then Orca. Any `--usage` or `--usage-command` replaces this entire default. Repeating the same source under one option is an error. Neither the policy nor the choices file can specify a program.
 - Read files, standard input and programs before Orca. Two of these sources naming the same pool are an error (exit 2), even for old readings or pools outside the cell. Name the pool in the error only if the policy defines it. A single source can give several readings for a pool.
-- Split each program with `shlex.split` and run it without a shell, with standard input at EOF and standard error discarded. Apply all usage file rules to its standard output. Stop the process group immediately after the program exits, on success or error. Also stop the group if the program takes more than 30 seconds or writes more than 1 MiB (1,048,576 bytes) to standard output.
+- Split each `--usage-command` with `shlex.split`. Use configured argument lists directly. Run the programs in parallel under one 30-second deadline (10 seconds for the hook), without a shell, with standard input at EOF and standard error discarded. Apply all usage file rules to its standard output. Stop the process group immediately after the program exits, on success or error. Also stop the group when the deadline expires or the program writes more than 1 MiB (1,048,576 bytes) to standard output.
 - A usage program must not leave processes running in the background. A child that starts its own session leaves the process group. Modelier does not search for or stop processes outside the group.
-- If splitting or starting fails, the program exits unsuccessfully, a limit is exceeded or output is invalid, discard all its readings and continue. Add `{"source": "command 1", "reason": "command_failed"}` to `usage_problems`, numbering only `--usage-command` options from 1. Never include the command text or either output stream in an error. A failed program can cover any pool, so pass all policy pools as `withheld` to disable blind selection for this run.
+- If splitting or starting fails, the program exits unsuccessfully, a limit is exceeded or output is invalid, discard all its readings and continue. Add `{"source": "command 1", "reason": "command_failed"}` to `usage_problems`, numbering programs from 1 in configuration or option order. Never include the command text or either output stream in an error. A failed program can cover any pool, so pass all policy pools as `withheld` to disable blind selection for this run.
 - With `orca`, request only the metered main and extra pools of the cell and direct metered `vetoed_by` pools of main pools that still need readings. Any reading for a pool from another source excludes that pool. Skip Orca if none remain. Take the current time after all reads.
 - Include Orca's `withheld` pools in the set passed to `select_route`. Orca failure alone does not disable blind selection. Omit `withheld` from the output.
 - The JSON output is the result of `select_route` with one more field, `usage_problems`. It lists program failures, [provider failures](#provider-balances) in pool ID order and then the problems of `read_usage`, which keep their `pool` field. With no problems it is an empty list.
@@ -1131,10 +1131,12 @@ can contain an ID or a field path of the models file, but no other text of a fil
 The default file is `$XDG_CONFIG_HOME/modelier/config.json`. If the variable is empty or absent, use `~/.config/modelier/config.json`. The file is a UTF-8 JSON object.
 
 ```json
-{"schema": 1, "policy": "policy.json", "mode": "warn"}
+{"schema": 1, "policy": "policy.json", "mode": "warn", "usage_commands": [["~/bin/trees", "--json"]]}
 ```
 
 Require integer schema 1 and a policy path. Expand a leading `~` and resolve relative policy paths from the configuration directory. The optional mode is `warn` (default) or `block`. The optional field `choices` is the path of the [choices](#choices), with the rules of `policy`. Reject unknown and duplicate keys. A missing or invalid configuration or policy always gives a warning.
+
+The optional `usage_commands` field lists 1 to 8 distinct programs with their arguments. Each item is a nonempty list of strings. The first string must be an absolute program path or start with `~/`. Only this path expands `~`. All other strings are literal arguments. Use a trusted configuration. The hook, status, handoff, MCP tools and the default route, leader and failover commands use the same [usage rules](#command). A program error identifies the program by number and omits its text and output.
 
 ### Shell input
 
@@ -1152,7 +1154,7 @@ MODELIER_TASK=standard/coding orca orchestration worker-start --agent bistro-cli
 
 ### Decision
 
-Use the route with the given agent and model. Read the union of metered pools for all relevant cells once, including extra and direct veto pools. Use [provider readers](#provider-balances) where configured. Give `read_usage` the other pools and their required windows. Apply the usual retry, withheld and missing reading rules, with a maximum age of 1800 seconds. Take the time after the read. Never permit paid extra usage. The hook does not read usage files or run usage programs. The usual blind exception still applies.
+Use the route with the given agent and model. Read the union of metered pools for all relevant cells once, including extra and direct veto pools. Run configured programs first when the union is nonempty. Use [provider readers](#provider-balances) where configured. Give `read_usage` only the remaining pools and their required windows. Apply the usual retry, withheld and missing reading rules, with a maximum age of 1800 seconds. Take the time after the read. Never permit paid extra usage. The hook warns about a failed program and does not read usage files. The usual blind exception still applies.
 
 An invalid task or author, an unknown route, a route outside its cell or a route in `select_route`'s `rejected` list is a violation. Include the rejection reason and the relevant pool grade reason. A route that the [choices](#choices) avoid is also a violation. Without a task, this applies only if the items for the route together cover all tiers and domains. If they cover only some of these tasks, the hook gives a warning with the IDs of the items. A long list of IDs ends with the number of the others. The warning tells the caller to set `MODELIER_TASK`. It never denies the start, because the choice possibly does not apply to the task. If the choices are not valid, the only message is `not checked: cannot process choices`. The hook does not show notes or unused choices. An available route other than the primary gives a warning with the primary agent, model and effort, even if the requested route is outside the first three. A missing or different effort gives a warning with the slot effort. Omit the option for a null effort. The primary recommendation says `no effort` for null and `effort none` for the literal value `none`.
 
@@ -1172,7 +1174,7 @@ Escape nonprintable characters as in the command line output. Limit the message 
 
 `modelier status [--config FILE | --policy FILE [--choices FILE]] [--json]` reads the [hook configuration](#hook). The mode has no effect here. With `--policy`, skip the configuration and read the named policy directly.
 
-Read the union of the metered main pools, their direct metered veto pools and the metered extra pools once. Include a metered veto even if its main pool is unmetered. Skip the read if the union is empty. Take one time after the read. Use [provider readers](#provider-balances) where configured. Give `read_usage` the other pools and their required windows. Apply the usual retry, age and withheld rules, with a maximum age of 1800 seconds. Use `select_route` for each cell. Status and MCP use only provider readers and Orca for quota. They never permit paid extra usage or start an agent. Only MCP `route` with `reserve: true` can write reservation state.
+Read the union of the metered main pools, their direct metered veto pools and the metered extra pools once. Include a metered veto even if its main pool is unmetered. Skip the read if the union is empty. Take one time after the read. Run configured programs first when the union is nonempty. Use [provider readers](#provider-balances) where configured. Give `read_usage` only the remaining pools and their required windows. Apply the usual retry, age and withheld rules, with a maximum age of 1800 seconds. Use `select_route` for each cell. Status and MCP never permit paid extra usage or start an agent. Only MCP `route` with `reserve: true` can write reservation state.
 
 Text output has one line per pool with its grade and reason, then one line per cell with the primary route or `no route is available`. Append one `usage problem: <pool>: <reason>` line for each usage problem, in the same order and format as `route`. With `--json`, write one object.
 

@@ -3,12 +3,15 @@
 import io
 import json
 import os
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from modelier import cli, hook
+from modelier import cli, hook, usage_command
 
 
 TASK = "MODELIER_TASK=standard/coding "
@@ -180,6 +183,57 @@ class HookCase(unittest.TestCase):
     def test_failed_check_warns_even_in_block_mode(self):
         self.orca.side_effect = RuntimeError("PRIVATE")
         self.check(GOOD, "not checked")
+
+    def test_usage_command_config_validation(self):
+        first = ["/bin/PRIVATE"]
+        for items in (None, [], "PRIVATE", [first] * 2, [first, []], [first, "PRIVATE"],
+                      [first, ["PRIVATE"]], [first, ["./PRIVATE"]], [first, ["~/PRIVATE", 1]],
+                      [first, ["/bin/PRIVATE", "bad\0"]], [[*first, str(i)] for i in range(9)]):
+            self.config.write_text(json.dumps(dict(self.settings, usage_commands=items)))
+            self.check(GOOD, "command 2" if isinstance(items, list) and len(items) == 2 else "usage_commands")
+        self.orca.assert_not_called()
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "usage programs require process groups")
+    def test_block_full_pool_from_configured_program(self):
+        (self.root / "python test").symlink_to(sys.executable)
+        program = ["~/python test", "-S", "-c",
+                   "import sys; assert sys.argv[1:] == ['a b', '$HOME', '~/', '*', '']; print(%r)"
+                   % json.dumps([reading("trees", 100)]), "a b", "$HOME", "~/", "*", ""]
+        self.config.write_text(json.dumps(dict(self.settings, usage_commands=[program])))
+        with mock.patch.dict(os.environ, HOME=str(self.root)):
+            self.check(GOOD, "overflow_not_permitted", "weekly 100%", deny=True)
+        self.orca.assert_not_called()
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "usage programs require process groups")
+    def test_programs_run_together_under_one_hook_deadline(self):
+        barrier = threading.Barrier(2, timeout=3)
+        deadlines = []
+        read = usage_command._read_output
+
+        def together(stream, deadline):
+            deadlines.append(deadline)
+            barrier.wait()
+            return read(stream, deadline)
+
+        programs = [[sys.executable, "-S", "-c", "print('[]')", str(i)] for i in range(2)]
+        self.config.write_text(json.dumps(dict(self.settings, usage_commands=programs)))
+        with mock.patch.object(usage_command, "_read_output", side_effect=together):
+            self.assertIsNone(self.event(GOOD))
+        self.assertEqual(len(deadlines), 2)
+        self.assertEqual(deadlines[0], deadlines[1])
+        self.assertLessEqual(deadlines[0] - time.monotonic(), 10)
+
+    @unittest.skipUnless(hasattr(os, "killpg"), "usage programs require process groups")
+    def test_shared_deadline_and_failure_blocks_blind(self):
+        self.data["settings"]["pools"]["trees"] = {"blind": True}
+        self.save()
+        self.usage["readings"] = []
+        programs = [[sys.executable, "-S", "-c", "import time; time.sleep(5)", str(i)] for i in range(8)]
+        self.config.write_text(json.dumps(dict(self.settings, usage_commands=programs)))
+        with mock.patch.object(usage_command, "TIMEOUT", 0.4):
+            start = time.monotonic()
+            self.check(GOOD, "command 1", "command 8", "command_failed", "pool_UNKNOWN", deny=True)
+            self.assertLess(time.monotonic() - start, 2)
 
     def test_unmetered_and_mixed(self):
         self.data["settings"]["pools"]["trees"] = {"unmetered": True}

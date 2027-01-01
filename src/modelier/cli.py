@@ -19,9 +19,8 @@ from .policy import DOMAINS, TIERS, PolicyError, _time, load_policy
 from .scan import ScanError, scan, write_scan
 from .score import ScoreError, lines as score_lines, score, write_scores
 from .status import _failover_pools, _leader_windows, _metered_pools, _required
-from .usage_command import read_command
-from .usage_orca import _NAME, _permitted, read_usage
-from .usage_provider import child_options, read_live
+from .usage_command import UsageError, decode_usage, read_command, read_sources
+from .usage_orca import read_usage
 
 
 _ORCA = "orca"
@@ -74,7 +73,7 @@ def main(argv=None) -> int:
                     _print(line, sys.stdout)
             return 0
         result = _route(args)
-    except (_InputError, PolicyError, ScanError, ScoreError, status.InputError,
+    except (_InputError, UsageError, PolicyError, ScanError, ScoreError, status.InputError,
             choice_commands.EditError, reservations.ReservationError) as error:
         if argv[:1] == ["handoff"]:
             return handoff.invalid("--json" in argv)
@@ -114,7 +113,8 @@ def _parser():
     commands = parser.add_subparsers(dest="command", required=True)
     route = commands.add_parser("route", allow_abbrev=False, exit_on_error=False,
                                 help="select a route for one task")
-    route.add_argument("--policy", required=True, metavar="FILE", help="the policy file")
+    route.add_argument("--policy", metavar="FILE",
+                       help="the policy file (default: the policy of the hook configuration)")
     _add_choices_option(route)
     _add_task_options(route)
     route.add_argument("--allow-overflow", action="append", default=[], metavar="POOL",
@@ -420,8 +420,6 @@ def _leader(args):
 
 def _usage_clock(args):
     """Check the usage options. Return the time of --now, or None for the clock of the system."""
-    if not args.usage and not args.usage_command:
-        args.usage = [_ORCA]
     if len(set(args.usage)) != len(args.usage):
         raise _InputError("--usage: repeated source")
     if len(set(args.usage_command)) != len(args.usage_command):
@@ -430,7 +428,7 @@ def _usage_clock(args):
         return None
     if args.usage_command:
         raise _InputError("--now: is not valid with --usage-command")
-    if _ORCA in args.usage:
+    if not args.usage or _ORCA in args.usage:
         raise _InputError("--now: is not valid with --usage orca")
     return datetime.fromisoformat(_time(args.now, "--now")).timestamp()
 
@@ -490,47 +488,14 @@ def _failover(args):
 
 def _read_sources(args, policy, required):
     """Read the usage options. Orca gives only the pools in required without another source."""
-    readings, problems = [], []
-    covered, withheld = set(), set()
     pools = policy["settings"]["pools"]
-    providers = {name for name, pool in pools.items() if "reader" in pool}
-    if args.now is not None and providers.intersection(required):
+    if args.now is not None and any("reader" in pools[name] for name in required):
         raise _InputError("--now: is not valid with a provider reader")
-
-    def add(batch):
-        # Multiple windows in one source are valid. Even an old reading owns its pool.
-        found = {row["pool"] for row in batch if isinstance(row.get("pool"), str)}
-        overlap = (covered | providers) & found
-        if overlap:
-            known = sorted(overlap.intersection(pools))
-            detail = f" {known[0]!r}" if known else ""
-            raise _InputError(f"--usage: multiple sources for pool{detail}")
-        covered.update(found)
-        readings.extend(batch)
-
-    for source in args.usage:
-        if source != _ORCA:
-            add(_read_file(source))
-    for index, text in enumerate(args.usage_command, 1):
-        content = read_command(text, **child_options(pools))
-        if content is not None:
-            try:
-                batch = _decode_usage(content)
-            except _InputError:
-                pass
-            else:
-                add(batch)
-                continue
-        problems.append({"source": f"command {index}", "reason": "command_failed"})
-        withheld.update(pools)
-
-    remaining = {p: required[p] for p in required if p not in covered}
-    usage = read_live(pools, remaining, orca=read_usage if _ORCA in args.usage else None,
-                      max_age=args.max_age)
-    readings.extend(usage["readings"])
-    problems.extend(usage["problems"])
-    withheld.update(usage["withheld"])
-    return {"readings": readings, "problems": problems, "withheld": withheld}
+    default = not args.usage and not args.usage_command
+    commands = status.usage_commands(policy, required) if default else args.usage_command
+    files = (_read_file(source) for source in args.usage if source != _ORCA)
+    return read_sources(pools, required, commands=commands, files=files, run=read_command,
+                        orca=read_usage if default or _ORCA in args.usage else None, max_age=args.max_age)
 
 
 def _read_file(source) -> list:
@@ -550,34 +515,7 @@ def _read_file(source) -> list:
         reason = getattr(error, "strerror", None) or "the path is not valid"
         raise _InputError(f"--usage: cannot read the source: {reason}") from None
 
-    return _decode_usage(content)
-
-
-def _decode_usage(content):
-    def constant(value):
-        raise _InputError("--usage: is not valid JSON: NaN and Infinity are not permitted") from None
-
-    try:
-        # float() has no digit limit, and grade.py changes each number to a float.
-        data = json.loads(content.decode("utf-8"), parse_int=float, parse_constant=constant)
-    except UnicodeDecodeError:
-        raise _InputError("--usage: is not valid UTF-8") from None
-    except json.JSONDecodeError as error:  # its message can contain a character of the file
-        raise _InputError("--usage: is not valid JSON at "
-                          f"line {error.lineno} column {error.colno}") from None
-    except RecursionError:
-        raise _InputError("--usage: has too many levels of lists or objects") from None
-
-    readings = data.get("readings") if isinstance(data, dict) else data
-    if not isinstance(readings, list):
-        raise _InputError("--usage: must be a list of readings, or an object with this list in readings")
-    for index, reading in enumerate(readings):
-        if not isinstance(reading, dict):
-            raise _InputError(f"--usage: readings[{index}] must be an object")
-        if not _permitted(_NAME, reading.get("window")):  # its text goes into the output
-            raise _InputError(f"--usage: readings[{index}].window must have 1 to 64 ASCII letters, "
-                              "digits, spaces, - or _, and not only spaces")
-    return readings
+    return decode_usage(content)
 
 
 def _lines(result):

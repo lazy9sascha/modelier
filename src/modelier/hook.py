@@ -11,8 +11,8 @@ from .choices import apply_choices, avoided_by, avoids_all_tasks, load_choices
 from .grade import fit_items
 from .policy import DOMAINS, TIERS, _pairs, load_policy
 from .route import _cell, _grade, select_route
+from .usage_command import UsageError, configured_commands, read_sources
 from .usage_orca import read_usage
-from .usage_provider import read_live
 
 
 class _Word(NamedTuple):
@@ -231,6 +231,7 @@ class _Config(NamedTuple):
     choices: Path
     default_choices: bool  # the default file is optional, but a named file must exist
     path: Path
+    usage_commands: tuple
 
 
 def _config(path):
@@ -239,15 +240,16 @@ def _config(path):
         path = Path(home) / "modelier" / "config.json"
     path = Path(path).expanduser()
     data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_pairs)
-    if (not isinstance(data, dict) or set(data) - {"schema", "policy", "mode", "choices"}
+    if (not isinstance(data, dict) or set(data) - {"schema", "policy", "mode", "choices", "usage_commands"}
             or type(data.get("schema")) is not int or data["schema"] != 1
             or not isinstance(data.get("policy"), str) or not data["policy"].strip()
             or not isinstance(data.get("choices", "-"), str) or not data.get("choices", "-").strip()
             or data.get("mode", "warn") not in ("warn", "block")):
         raise ValueError
+    commands = configured_commands(data["usage_commands"]) if "usage_commands" in data else ()
     return _Config(path.parent / Path(data["policy"]).expanduser(), data.get("mode", "warn"),
                    path.parent / Path(data.get("choices", "choices.json")).expanduser(),
-                   "choices" not in data, path)
+                   "choices" not in data, path, commands)
 
 
 class _Check(NamedTuple):
@@ -376,10 +378,16 @@ def run(stream, config, metered_pools):
                 checks.append(check)
                 pools.update(metered_pools(check.policy, check.tier, check.domain))
         required = {name: settings[name]["required_windows"] for name in pools}
-        usage = read_live(settings, required, orca=read_usage, max_age=1800)
+        # Leave a quarter second of the ten-second budget for process group cleanup.
+        usage = read_sources(settings, required, commands=config.usage_commands if required else (),
+                             orca=read_usage, max_age=1800, timeout=9.75)
+        warnings.extend(f"{problem['source']}: {problem['reason']}" for problem in usage["problems"]
+                        if "source" in problem)
         now = time.time()
         for check in checks:
             _check(check, usage, now, warnings, violations)
         return _output(violations + warnings, config.mode == "block" and bool(violations))
+    except UsageError as error:
+        return _output([f"not checked: {error}"])
     except Exception:
         return _output([f"not checked: cannot process {stage}"])

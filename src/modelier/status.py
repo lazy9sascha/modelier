@@ -9,8 +9,8 @@ from .hook import _config
 from .leader import leader_limits, leaders, select_leader
 from .policy import DOMAINS, load_policy
 from .route import _cell, _grade, select_route
+from .usage_command import UsageError, read_sources
 from .usage_orca import read_usage
-from .usage_provider import read_live
 
 
 _MAX_AGE = 1800
@@ -20,6 +20,19 @@ class InputError(Exception):
     """A fixed instruction that is safe to show to the caller."""
 
 
+class _ConfiguredPolicy(dict):
+    """Keep local programs separate from policy fields and out of serialized data."""
+
+    def __init__(self, policy, commands):
+        super().__init__(policy)
+        self.usage_commands = commands
+
+
+def usage_commands(policy, required):
+    """Skip configured programs if there is no metered pool to check."""
+    return getattr(policy, "usage_commands", ()) if required else ()
+
+
 def read_policy(config=None, policy=None, choices=None, *, option="--config"):
     """Load the policy, or the policy of the configuration, and apply the choices of the user.
 
@@ -27,22 +40,26 @@ def read_policy(config=None, policy=None, choices=None, *, option="--config"):
     option is the one that an error names.
     """
     optional = False
+    commands = ()
     if policy is None:
         try:
             config = _config(config)
             policy, choices, optional = config.policy, config.choices, config.default_choices
+            commands = config.usage_commands
+        except UsageError as error:
+            raise InputError(str(error)) from None
         except Exception:
             raise InputError(f"Check the hook configuration or give a valid {option} file.") from None
     try:
         policy = load_policy(policy)
     except Exception:
         raise InputError("Check that the policy file exists and contains a valid Modelier policy.") from None
-    if choices is None:
-        return policy
-    try:
-        return apply_choices(policy, load_choices(choices, optional=optional))
-    except Exception:
-        raise InputError("Check that the choices file exists and contains valid choices.") from None
+    if choices is not None:
+        try:
+            policy = apply_choices(policy, load_choices(choices, optional=optional))
+        except Exception:
+            raise InputError("Check that the choices file exists and contains valid choices.") from None
+    return _ConfiguredPolicy(policy, commands) if commands else policy
 
 
 def cell_choices(policy, tier, domain, failed=None):
@@ -114,7 +131,10 @@ def _failover_pools(policy, tier, domain, failed):
 def _usage(policy, required):
     """Read the pools in required, a dictionary from a pool to its necessary windows."""
     try:
-        return read_live(policy["settings"]["pools"], required, orca=read_usage, max_age=_MAX_AGE)
+        return read_sources(policy["settings"]["pools"], required, commands=usage_commands(policy, required),
+                            orca=read_usage, max_age=_MAX_AGE)
+    except UsageError as error:
+        raise InputError(str(error)) from None
     except Exception:
         raise InputError("Check that Orca can read quota and retry.") from None
 

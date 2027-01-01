@@ -450,7 +450,7 @@ class OptionTests(CommandCase):
         options = {"--policy": str(EXAMPLE), "--tier": "standard", "--domain": "coding"}
         for missing in options:
             rest = [part for item in options.items() if item[0] != missing for part in item]
-            with self.subTest(missing):
+            with self.subTest(missing), mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.folder)):
                 self.assert_error(self.main("route", *rest), missing)
 
     def test_unknown_values_and_options(self):
@@ -802,6 +802,61 @@ class UsageProgramTests(CliCase):
     def emit(self, data):
         return self.program("import sys; print(sys.argv[1])", json.dumps(data))
 
+    def config(self, *commands):
+        (self.folder / "modelier").mkdir(exist_ok=True)
+        return self.file(dict(schema=1, policy=str(EXAMPLE), usage_commands=commands),
+                         "modelier/config.json")
+
+    def test_configured_programs_and_orca_for_all_default_commands(self):
+        self.config(shlex.split(self.emit(LeaderCliCase.USAGE)))
+        self.orca.side_effect = None
+        self.orca.return_value = {"readings": [], "problems": []}
+        cell = ("--tier", "frontier", "--domain", "coding")
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.folder)):
+            for command, args, field in (("route", cell, "primary"), ("leader", (), "next"),
+                                         ("failover", (*cell, "--failed", "chef"), "primary")):
+                with self.subTest(command=command):
+                    code, out, err = self.main(command, *args, "--json")
+                    self.assertEqual((code, err), (0, ""))
+                    self.assertEqual(json.loads(out)[field]["route"], "sommelier")
+        self.orca.assert_called_once_with(["market", "market_direct"], max_age=1800,
+                                          required_windows={"market": [], "market_direct": []})
+
+    def test_explicit_sources_replace_programs_and_policy_skips_config(self):
+        marker = self.folder / "started"
+        self.config(shlex.split(self.program("import sys; open(sys.argv[1], 'w').close()", str(marker))))
+        cell = ("--tier", "frontier", "--domain", "coding")
+        self.orca.side_effect = None
+        self.orca.return_value = {"readings": BOTH, "problems": []}
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.folder)):
+            for options in (("--usage", self.file(BOTH), "--now", TIME), ("--usage-command", self.emit(BOTH)),
+                            ("--usage", "orca"), ("--policy", str(EXAMPLE))):
+                self.assertEqual(self.main("route", *cell, *options)[0], 0)
+            self.assert_error(self.main("route", *cell, "--now", TIME), "--now")
+        self.assertEqual(self.orca.call_count, 2)
+        self.assertFalse(marker.exists())
+
+    def test_status_and_mcp_share_programs_and_private_errors(self):
+        program = shlex.split(self.emit(LeaderCliCase.USAGE))
+        config = self.config(program, ["/missing/" + MARKER])
+        with mock.patch("modelier.status.read_usage", return_value={"readings": [], "problems": []}) as read:
+            code, out, err = self.main("status", "--config", config, "--json")
+            self.assertEqual((code, err), (0, ""))
+            result = json.loads(out)
+            self.assertEqual(result["pools"][0]["grade"], "RED")
+            self.assertEqual(result["usage_problems"], [{"source": "command 2", "reason": "command_failed"}])
+            self.assertNotIn(MARKER, out)
+            self.assertEqual(read.call_args[0][0], ["market", "market_direct"])
+            self.assertEqual(cli.mcp._call(config, "status", {})["structuredContent"], result)
+            _, choices = cli.handoff._selection(cli.status.read_policy(config), "chef", [], False, False)
+            self.assertEqual([item["route"] for item in choices], ["sommelier"])
+            self.config(program, shlex.split(self.emit([reading(MARKER, 10), reading("cellar", 9)])))
+            self.assert_error(self.main("status", "--config", config), "command 2")
+            error = cli.mcp._call(config, "leader", {})
+            self.assertTrue(error["isError"])
+            self.assertIn("command 2", str(error))
+            self.assertNotIn(MARKER, str(error))
+
     def output(self, *args, code=0, **kwargs):
         status, out, err = self.route("--json", *args, **kwargs)
         self.assertEqual((status, err), (code, ""))
@@ -852,7 +907,7 @@ print(%r)
         self.assert_error(self.route("--usage-command", program, "--now", TIME), "--now")
         self.assert_error(self.route("--usage", "orca", "--usage", self.file([]), "--now", TIME),
                           "--now")
-        for key in ("command", "usage_command"):
+        for key in ("command", "usage_command", "usage_commands"):
             policy = self.policy(lambda data: data.update({key: program}))
             self.assert_error(self.route(policy=policy), "unknown field")
         self.assertFalse(marker.exists())
