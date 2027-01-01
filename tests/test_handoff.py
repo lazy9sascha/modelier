@@ -30,8 +30,8 @@ def arg(name):
 def respond(**data):
     print(json.dumps({"ok": True, "result": data}))
     sys.exit(0)
-def error(**data):
-    print(json.dumps({"ok": False, "error": {"data": data, "message": "PRIVATE ERROR"}}))
+def error(code="failed", **data):
+    print(json.dumps({"ok": False, "error": {"code": code, "data": data, "message": "PRIVATE ERROR"}}))
     sys.exit(1)
 
 if action == "list":
@@ -46,8 +46,10 @@ assert arg("--environment") == "local"
 worktree = "repo::" + root + os.environ.get("FAKE_WORKTREE_SUFFIX", "")
 if action == "worktree":
     assert argv == ["worktree", "current", "--environment", "local", "--json"]
+    if fault=="ambiguous-tree":
+        error(code="selector_ambiguous")
     if fault=="unknown-tree":
-        error()
+        error(code="selector_not_found")
     if fault=="empty-tree":
         respond(worktree=None)
     if fault=="missing-id":
@@ -247,14 +249,26 @@ class HandoffTests(unittest.TestCase):
         plain = self.call(*self.start)
         self.assertEqual(plain["result"], "plan")
         self.env["FAKE_WORKTREE_SUFFIX"] = "::workspace:" + "ab-012" * 6
-        self.assertEqual(self.call(*self.start), plain)
+        self.assertEqual(self.call(*self.start, fault="ambiguous-tree"), plain)
         self.assertFalse(self.state.exists())
         self.assertFalse(self.changes())
-        key = self.invite()
+        key = self.invite(fault="ambiguous-tree")
+        self.assertFalse(any(row[:2] == ["worktree", "current"] for row in self.calls()))
         launch, = self.changes()
         self.assertEqual(launch[launch.index("--worktree") + 1],
                          "id:repo::" + str(self.tree) + self.env["FAKE_WORKTREE_SUFFIX"])
         self.assertEqual(self.accept(key)["result"], "moved")
+
+    def test_ambiguous_workspace_blocks_outside_leader(self):
+        self.env["OUTSIDE_LEADER"] = "yes"
+        for flags in ([], ["--apply"]):
+            result = self.call(*self.start, *flags, fault="ambiguous-tree", code=3)
+            self.assertEqual(result["result"], "blocked")
+            self.assertIn("a chat in the project", result["message"])
+            self.assertNotIn(str(self.root), result["message"])
+        self.assertEqual(sum(row[:2] == ["worktree", "current"] for row in self.calls()), 2)
+        self.assertFalse(self.changes())
+        self.assertFalse(list(self.state.glob("modelier/handoff/*.json")))
 
     def test_invite_from_outside_leader_in_project_subdirectory(self):
         self.env["OUTSIDE_LEADER"] = "yes"
@@ -275,6 +289,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.accept(result["key"])["result"], "moved")
 
     def test_unidentified_destination_blocks_plan_and_launch(self):
+        self.env["OUTSIDE_LEADER"] = "yes"
         for fault in ("unknown-tree", "empty-tree", "missing-id", "wrong-id", "wrong-path"):
             for flags in ([], ["--apply"]):
                 with self.subTest(fault=fault, flags=flags):

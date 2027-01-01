@@ -59,6 +59,10 @@ class Stop(Exception):
     """Only fixed messages may reach the caller."""
 
 
+class AmbiguousWorktree(Exception):
+    """Several Orca workspaces match the current directory."""
+
+
 def _check(condition, message):
     if not condition:
         raise Stop(message)
@@ -90,6 +94,8 @@ def _orca(*args, journal=None):
             raise Stop("Check Orca. No valid reply arrived.") from None
         if not reply.returncode and data["ok"] is True:
             return data["result"]
+        if args == ("worktree", "current") and data.get("error", {}).get("code") == "selector_ambiguous":
+            raise AmbiguousWorktree
         if not journal or attempt:
             break
         error = data["error"]["data"]
@@ -110,19 +116,24 @@ def _session(value):
 
 
 def _in_worktree(worktree_id, root):
+    if not isinstance(worktree_id, str) or not worktree_id.isprintable():
+        return False
     path = worktree_id.split("::", 1)[-1]
     tree = Path(re.sub(r"::workspace:[0-9a-f-]{36}\Z", "", path))
     return tree.is_absolute() and tree.resolve() == root
 
 
-def _destination(root):
+def _destination(root, chat_worktree_id):
     try:
+        if _in_worktree(chat_worktree_id, root):
+            return chat_worktree_id
         tree = _orca("worktree", "current")["worktree"]
         path, worktree_id = Path(tree["path"]), tree["id"]
-        if (path.is_absolute() and path.resolve(strict=True) == root and isinstance(worktree_id, str)
-                and worktree_id.isprintable() and _in_worktree(worktree_id, root)):
+        if path.is_absolute() and path.resolve(strict=True) == root and _in_worktree(worktree_id, root):
             return worktree_id
-    except (Stop, KeyError, TypeError, ValueError, OSError, RuntimeError):
+    except AmbiguousWorktree:
+        raise Stop("Several Orca workspaces share this path. Run the command in a chat in the project.") from None
+    except (Stop, KeyError, TypeError, AttributeError, ValueError, OSError, RuntimeError):
         pass
     raise Stop("Orca could not identify this Git worktree. Check 'orca worktree current'.")
 
@@ -398,7 +409,7 @@ def _prepare(args, journal, info):
         _check(_owner(run) in (None, caller) and _matches(route, place), "Check the current leader.")
         if action != "handoff" and not args.owner_request:
             return 3, "stopped", "The current leader has no handoff instruction."
-        worktree_id = _destination(root)
+        worktree_id = _destination(root, place.get("worktreeId"))
     _check(choices, "No eligible next leader. Check quota and choices.")
     pin = {name: choices[0][name] for name in ("route", "agent", "model", "effort")}
     if any(value and (value.startswith("-") or not value.isprintable() or "@" in value)
