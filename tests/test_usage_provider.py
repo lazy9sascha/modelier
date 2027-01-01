@@ -3,6 +3,8 @@
 import io
 import json
 import socket
+import ssl
+import subprocess
 import tempfile
 import threading
 import time
@@ -70,6 +72,85 @@ class Response(io.BytesIO):
         super().__init__(content)
         self.status = status
         self.length = len(content)
+
+
+class ResolverTests(unittest.TestCase):
+    def test_waiting_lookup_leaves_no_process_or_reader_thread(self):
+        # Replace getaddrinfo in both interpreters. A lookup in the parent
+        # would leave a worker waiting for release after the call returns.
+        for count in (1, 16):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as tmp:
+                started = Path(tmp, "started")
+                released = Path(tmp, "release")
+                wait = f"""
+import socket, time, pathlib
+def blocked(*args, **kwargs):
+    pathlib.Path({str(started)!r}).touch()
+    end = time.monotonic() + 3
+    while time.monotonic() < end and not pathlib.Path({str(released)!r}).exists():
+        time.sleep(0.01)
+    return []
+socket.getaddrinfo = blocked
+"""
+                release = threading.Event()
+                children = []
+                popen = subprocess.Popen
+
+                def start(*args, **kwargs):
+                    child = popen(*args, **kwargs)
+                    children.append(child)
+                    return child
+
+                pools = {str(i): pool() for i in range(count)}
+                before = set(threading.enumerate())
+                try:
+                    with patch.object(usage_provider, "os", environ=ENV), \
+                            patch.object(usage_provider, "_TIMEOUT", 0.6), \
+                            patch.object(usage_provider, "_RESOLVER", wait + usage_provider._RESOLVER), \
+                            patch.object(socket, "getaddrinfo", side_effect=lambda *a, **k: release.wait(3)), \
+                            patch.object(subprocess, "Popen", side_effect=start) as launch:
+                        start_time = time.monotonic()
+                        if count == 1:
+                            self.assertIsNone(usage_provider.read_balance("0", pools["0"]))
+                        else:
+                            result = usage_provider.read_live(pools, dict.fromkeys(pools, []),
+                                                              orca=None, max_age=1800)
+                            self.assertEqual(len(result["problems"]), count)
+                            self.assertEqual(result["readings"], [])
+                        self.assertLess(time.monotonic() - start_time, 1.5)
+                        self.assertTrue(started.exists())
+                        self.assertFalse(set(threading.enumerate()) - before)
+                        launch.assert_called_once()
+                        self.assertEqual(launch.call_args.kwargs["env"], {})
+                        self.assertNotIn(MARKER, str(launch.call_args.args))
+                        self.assertIsNotNone(children[0].returncode)
+                        self.assertNotEqual(children[0].returncode, 0)
+                finally:
+                    release.set()
+                    released.touch()
+
+    def test_numeric_connection_reuses_lookup_and_preserves_hostname(self):
+        fake = """
+import socket
+def answer(host, port, **kwargs):
+    assert host == "openrouter.ai" and port == 443
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.7", port))]
+socket.getaddrinfo = answer
+"""
+        with patch.object(usage_provider, "os", environ=ENV), \
+                patch.object(usage_provider, "_RESOLVER", fake + usage_provider._RESOLVER), \
+                patch.object(socket, "getaddrinfo", side_effect=AssertionError), \
+                patch.object(socket, "socket") as factory, \
+                patch.object(ssl.SSLContext, "wrap_socket") as wrap, \
+                patch.object(subprocess, "Popen", wraps=subprocess.Popen) as launch, \
+                patch.object(usage_provider.http.client.HTTPSConnection, "getresponse",
+                             side_effect=[Response(CREDITS), Response({"data": UNCAPPED})]):
+            row = usage_provider.read_balance("wallet", pool("openrouter"))
+            self.assertEqual(row["balance"], 12)
+            launch.assert_called_once()
+            self.assertEqual(factory.return_value.connect.call_args_list, [call(("192.0.2.7", 443))] * 2)
+            self.assertEqual([c.kwargs["server_hostname"] for c in wrap.call_args_list],
+                             ["openrouter.ai"] * 2)
 
 
 class ProviderTests(unittest.TestCase):

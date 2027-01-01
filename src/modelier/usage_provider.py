@@ -16,8 +16,11 @@ import json
 import os
 import re
 import socket
+import subprocess
+import sys
 import threading
 import time
+from concurrent.futures import Future
 from decimal import Decimal
 
 from .grade import _number
@@ -27,6 +30,29 @@ from .policy import _reader
 _TIMEOUT = 5
 _MAX_BYTES = 64 * 1024
 _MAX_WORKERS = 32
+
+# getaddrinfo has no cancellation API. Only this isolated interpreter can
+# block in the resolver. It receives a fixed provider hostname and no keys.
+_RESOLVER = """
+import json, socket, sys
+rows = socket.getaddrinfo(sys.argv[1], 443, type=socket.SOCK_STREAM)
+print(json.dumps([(family, address) for family, _, _, _, address in rows
+                  if family in (socket.AF_INET, socket.AF_INET6)]))
+"""
+
+
+def _resolve(host, batch):
+    if batch.remaining() <= 0:
+        return []
+    command = [sys.executable, "-I", "-S", "-c", _RESOLVER, host]
+    with subprocess.Popen(command, env={}, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        try:
+            output, _ = process.communicate(timeout=max(0, batch.remaining()))
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise  # Popen.__exit__ reaps the child before the worker returns.
+        return json.loads(output) if process.returncode == 0 else []
 
 
 def _object(pairs):
@@ -46,11 +72,47 @@ class _Batch:
     def __init__(self):
         self.deadline = time.monotonic() + _TIMEOUT
         self.lock = threading.Lock()
+        self.lookups = {}
         self.connections = {}
         self.readings = {}
 
     def remaining(self):
         return self.deadline - time.monotonic()
+
+    def addresses(self, host):
+        # At most one resolver per host per batch, including failed lookups.
+        with self.lock:
+            first = host not in self.lookups
+            if first:
+                self.lookups[host] = Future()
+            lookup = self.lookups[host]
+        if first:
+            try:
+                lookup.set_result(_resolve(host, self))
+            except Exception:
+                lookup.set_result([])
+        return lookup.result(timeout=max(0, self.remaining()))
+
+    def connect(self, address, _timeout, _source_address):
+        """Connect to a numeric address. HTTPSConnection keeps the hostname for TLS."""
+        for family, endpoint in self.addresses(address[0]):
+            if self.remaining() <= 0:
+                break
+            # A hostname here would start another lookup inside socket.connect.
+            try:
+                socket.inet_pton(family, endpoint[0])
+                sock = socket.socket(family, socket.SOCK_STREAM)
+            except OSError:
+                continue  # An address family may be unavailable on this machine.
+            try:
+                sock.settimeout(max(0, self.remaining()))
+                sock.connect((endpoint[0], address[1], *endpoint[2:]))
+                # Bound the subsequent TLS handshake by the same deadline.
+                sock.settimeout(max(0, self.remaining()))
+                return sock
+            except OSError:
+                sock.close()
+        raise OSError
 
     def interrupt(self):
         with self.lock:
@@ -73,6 +135,8 @@ def _get(host, path, headers, batch):
         raise TimeoutError
     # A direct HTTPSConnection has no proxy, cookie or redirect handler.
     connection = http.client.HTTPSConnection(host, timeout=remaining)
+    # Use the per-instance connection factory so TLS still verifies host.
+    connection._create_connection = batch.connect
     worker = threading.current_thread()
     try:
         connection.set_debuglevel(0)
@@ -204,7 +268,7 @@ def _read_balances(pools, names):
     for _ in range(min(len(names), _MAX_WORKERS)):
         if batch.remaining() <= 0:
             break
-        worker = threading.Thread(target=fetch, daemon=True)
+        worker = threading.Thread(target=fetch, daemon=False)
         try:
             worker.start()
         except RuntimeError:
@@ -212,11 +276,11 @@ def _read_balances(pools, names):
         workers.append(worker)
     for worker in workers:
         worker.join(max(0, batch.remaining()))
-    if batch.remaining() <= 0:
+    if any(worker.is_alive() for worker in workers):
         batch.interrupt()
-        # Let interrupted reads unwind. Never wait indefinitely for a DNS lookup.
+        # The resolver subprocess can be killed even before a socket exists.
         for worker in workers:
-            worker.join(max(0, batch.remaining() + 0.25))
+            worker.join()
     return batch.readings
 
 
