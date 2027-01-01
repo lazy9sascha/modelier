@@ -1136,7 +1136,7 @@ The default file is `$XDG_CONFIG_HOME/modelier/config.json`. If the variable is 
 
 Require integer schema 1 and a policy path. Expand a leading `~` and resolve relative policy paths from the configuration directory. The optional mode is `warn` (default) or `block`. The optional field `choices` is the path of the [choices](#choices), with the rules of `policy`. Reject unknown and duplicate keys. A missing or invalid configuration or policy always gives a warning.
 
-The optional `usage_commands` field lists 1 to 8 distinct programs with their arguments. Each item is a nonempty list of strings. The first string must be an absolute program path or start with `~/`. Only this path expands `~`. All other strings are literal arguments. Use a trusted configuration. The hook, status, handoff, MCP tools and the default route, leader and failover commands use the same [usage rules](#command). A program error identifies the program by number and omits its text and output.
+The optional `usage_commands` field lists 1 to 8 distinct programs with their arguments. Each item is a nonempty list of strings. The first string must be an absolute program path or start with `~/`. Only this path expands `~`. All other strings are literal arguments. Use a trusted configuration. The hook, status, handoff, MCP tools and the default route, leader and failover commands use the same [usage rules](#command). A program error identifies the program by number and omits its text and output. [Rules for readings](#rules-for-readings) gives the fields that a program must print.
 
 ### Shell input
 

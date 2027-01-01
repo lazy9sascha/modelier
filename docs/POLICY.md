@@ -12,7 +12,7 @@ Modelier rejects the full file if one field is not valid. The error shows the pa
 - A list must not be empty, unless the table permits it.
 - A time zone is `UTC` or an exact name from the time zone data of the system, for example `Asia/Seoul`. `asia/seoul` is an error.
 
-Choose usage programs only on the command line with `--usage-command`. A policy cannot start a usage program. Keep keys in environment variables and out of the policy and arguments.
+Choose usage programs with `usage_commands` in [`config.json`](CONTRACT.md#hook), or on the command line with `--usage-command`. A policy cannot start a usage program. Keep keys in environment variables and out of the policy and arguments.
 
 The policy does not show if Orca can run a route. It also does not contain privacy, capabilities or catalog state. The program that calls Modelier checks these items and removes the routes that it cannot use. It also selects advisory reviewers.
 

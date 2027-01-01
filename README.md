@@ -223,7 +223,7 @@ The plugin also has a skill that tells the leader to run `modelier route` first 
 MODELIER_TASK=standard/coding orca orchestration worker-start --agent bistro-cli --model bistro-petit --effort high --spec-file task.md
 ```
 
-The hook reads quota only from Orca. It is a help for a leader that follows the rules, not a security limit. [The contract](docs/CONTRACT.md#hook) has the details.
+The hook reads quota from the same sources as `modelier route`. It is a help for a leader that follows the rules, not a security limit. [The contract](docs/CONTRACT.md#hook) has the details.
 
 ## Use your own program without Orca
 
@@ -247,6 +247,14 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
   --usage-command 'python3 usage.py'
 ```
 
+To use the program in each command, the hook and the panel, name it one time in `~/.config/modelier/config.json`:
+
+```json
+{"schema": 1, "policy": "policy.json", "usage_commands": [["~/bin/usage.py"]]}
+```
+
+Make the file executable and give it a `#!` line.
+
 Run only programs you trust. A usage program must not leave processes running in the background. Modelier stops the process group when the program exits. This option requires POSIX process groups, available on macOS and Linux. Each program runs without a shell and gets 30 seconds to print up to 1 MiB of usage JSON. A failed program gives a numbered `command_failed` problem and disables blind selection for this run.
 
 Combine sources by repeating the options. Give each pool in only one file or program. Add `--usage orca` to read the remaining pools from Orca.
@@ -268,7 +276,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 
 | Option | Meaning |
 |---|---|
-| `--policy <file>` | The policy file. Necessary. |
+| `--policy <file>` | The policy file. Without it, `route` uses `~/.config/modelier/config.json`. |
 | `--tier <tier>` | `trivial`, `fast`, `standard` or `frontier`. Necessary. |
 | `--domain <domain>` | The kind of work, for example `coding`. Necessary. |
 | `--author <route>` | Exclude the vendor of the route that wrote the work under review. Repeat for each author. You can also use `--exclude-vendor`. |

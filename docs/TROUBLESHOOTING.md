@@ -21,7 +21,7 @@ A rejected line ends with its reason in brackets, for example `rejected: cook: b
 
 ## Reasons in `usage problem`
 
-A usage problem line has the pool, or the number of a `--usage-command`, and then the reason.
+A usage problem line has the pool, or the number of a usage program, and then the reason.
 
 | Line | Cause | What to do |
 |---|---|---|
@@ -30,7 +30,7 @@ A usage problem line has the pool, or the number of a `--usage-command`, and the
 | `usage problem: cellar: missing` | Orca gave no window for the pool, or its status is `fetching`. | Wait, then run the command again. |
 | `usage problem: cellar: unavailable` | The provider status in Orca is not `ok` and not `fetching`. | Check the account in Orca, then run again. |
 | `usage problem: bistro: command_failed` | Modelier could not read valid usage from Orca twice. | Check that Orca runs, then run again. |
-| `usage problem: command 1: command_failed` | The first `--usage-command` program failed, took more than 30 seconds, printed more than 1 MiB, or printed invalid JSON. Modelier discards all of its readings. | Fix the program, or remove the option. |
+| `usage problem: command 1: command_failed` | The first program of `usage_commands` or `--usage-command` failed, took more than 30 seconds (10 in the hook), printed more than 1 MiB, or printed invalid JSON. Modelier discards all of its readings. | Fix the program, or remove it from the configuration or the command. |
 
 ## Policy file errors
 
