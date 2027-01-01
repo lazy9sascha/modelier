@@ -2,8 +2,10 @@
 
 import io
 import json
+import socket
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
@@ -18,6 +20,7 @@ from modelier.policy import PolicyError, parse_policy
 NOW = 1893456000
 MARKER = "PRIVATE-TEST"
 ENV = {"DEEPSEEK_MEADOW": MARKER, "OPENROUTER_FOREST": "FICTION", "OTHER": "keep"}
+UNCAPPED = {"limit": None, "limit_remaining": None, "effective_budget": None}
 CREDITS = {"data": {"total_credits": 16.1, "total_usage": 4.1}}
 USD = {"currency": "USD", "total_balance": "3.50"}
 CNY = {"currency": "CNY", "total_balance": "25.00"}
@@ -92,7 +95,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(actual["grade"], grade)
 
     def test_openrouter_addresses_and_key(self):
-        self.replies(CREDITS, {"data": {"limit": None, "limit_remaining": None}})
+        self.replies(CREDITS, {"data": UNCAPPED})
         self.check(pool("openrouter"), 12, "GREEN")
         self.assertEqual(self.transport.call_count, 2)
         for args, kwargs in self.transport.call_args_list:
@@ -106,24 +109,40 @@ class ProviderTests(unittest.TestCase):
 
     def test_smaller_of_remaining_cap_and_account_credit(self):
         for remaining, amount, grade in [(0, 0, "RED"), (2, 2, "RED"), (7, 7, "AMBER"), (20, 12, "GREEN")]:
-            self.replies(CREDITS, {"data": {"limit": 30, "limit_remaining": remaining, "usage": 50}})
+            self.replies(CREDITS, {"data": dict(UNCAPPED, limit=30, limit_remaining=remaining, usage=50)})
             self.check(pool("openrouter"), amount, grade)
         self.replies({"data": {"total_credits": 2.2, "total_usage": 0.2}},
-                     {"data": {"limit_remaining": 5}})
+                     {"data": dict(UNCAPPED, limit=5, limit_remaining=5)})
         self.check(pool("openrouter"), 2, "RED")
+
+    def test_effective_budget_can_block_even_an_uncapped_key(self):
+        for left, cap, amount, grade in [(-2, None, 0, "RED"), (0, None, 0, "RED"),
+                                         (0.5, None, 0.5, "RED"), (3, 10, 3, "AMBER"),
+                                         (10, 5, 5, "AMBER"), (50, 20, 12, "GREEN")]:
+            key = dict(limit=cap, limit_remaining=cap, effective_budget={"remaining_usd": left})
+            self.replies(CREDITS, {"data": key})
+            self.check(pool("openrouter"), amount, grade)
+
+    def test_effective_budget_must_be_explicit_and_valid(self):
+        self.replies(CREDITS, {"data": {"limit": None, "limit_remaining": None}})
+        self.check(pool("openrouter"), None, "UNKNOWN")
+        for bad in (False, 3, "0", [], {}, *({"remaining_usd": value} for value in
+                                           (True, None, "5", {}, 1e16))):
+            self.replies(CREDITS, {"data": dict(UNCAPPED, effective_budget=bad)})
+            self.check(pool("openrouter"), None, "UNKNOWN")
 
     def test_no_partial_openrouter_reading(self):
         for bad in ({}, {"limit": 5}, {"limit": 5, "limit_remaining": None},
                     {"limit_remaining": -1}, {"limit_remaining": False}, {"limit_remaining": "9"},
                     {"limit": 5, "limit_remaining": 7}, {"limit": None, "limit_remaining": 4},
                     {"currency": "CNY", "limit_remaining": 7}):
-            self.replies(CREDITS, {"data": bad})
+            self.replies(CREDITS, {"data": dict(bad, effective_budget=None)})
             self.check(pool("openrouter"), None, "UNKNOWN")
         self.replies(CREDITS, Response(MARKER, 403))
         self.check(pool("openrouter"), None, "UNKNOWN")
         for credits, used in [(True, 0), (-1, 0), (42, -1), (42, 43), ("20", 1), (1e16, 1)]:
             self.replies({"data": {"total_credits": credits, "total_usage": used}},
-                         {"data": {"limit_remaining": 9}})
+                         {"data": dict(UNCAPPED, limit=10, limit_remaining=9)})
             self.check(pool("openrouter"), None, "UNKNOWN")
 
     def test_deepseek_currency_and_address(self):
@@ -187,16 +206,82 @@ class ProviderTests(unittest.TestCase):
     def test_deadline_even_when_connect_stalls(self):
         release = threading.Event()
         self.connection.connect.side_effect = lambda: release.wait(2)
+        self.connection.close.side_effect = release.set
         try:
             with patch.object(usage_provider, "_TIMEOUT", 0.05):
                 self.check(pool(), None, "UNKNOWN")
+            self.assertTrue(release.is_set())
         finally:
             release.set()
         self.connection.request.assert_not_called()
 
+    def test_silent_providers_share_one_deadline(self):
+        names = [f"pool{i:02d}" for i in range(16)]
+        pools = {name: pool() for name in names}
+        waiting = threading.Barrier(len(names))
+        workers = []
+
+        def connect(host, **kwargs):
+            client, peer = socket.socketpair()
+            self.addCleanup(peer.close)
+            self.addCleanup(client.close)
+            client.settimeout(2)
+            connection = Mock(sock=client, close=client.close)
+
+            def wait_for_headers():
+                workers.append(threading.current_thread())
+                waiting.wait(timeout=1)
+                client.recv(1)
+                raise OSError
+
+            connection.getresponse.side_effect = wait_for_headers
+            return connection
+
+        self.transport.side_effect = connect
+        start = time.monotonic()
+        with patch.object(usage_provider, "_TIMEOUT", 0.3):
+            result = usage_provider.read_live(pools, dict.fromkeys(names, []), orca=None, max_age=1800)
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertEqual(len(set(workers)), len(names))
+        self.assertFalse(any(t.is_alive() for t in workers))
+        self.assertEqual(result["problems"], [dict(pool=n, reason="provider_failed") for n in names])
+
+    def test_deadline_interrupts_a_response_that_owns_the_socket(self):
+        client, peer = socket.socketpair()
+        self.addCleanup(peer.close)
+        self.addCleanup(client.close)
+        client.settimeout(2)
+        peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{")
+        workers = []
+
+        def response():
+            workers.append(threading.current_thread())
+            reply = usage_provider.http.client.HTTPResponse(client)
+            reply.begin()
+            # Match HTTPConnection.getresponse when the server sends Connection: close.
+            self.connection.sock = None
+            client.close()
+            return reply
+
+        self.connection.sock = client
+        self.connection.getresponse.side_effect = response
+        with patch.object(usage_provider, "_TIMEOUT", 0.1):
+            self.check(pool(), None, "UNKNOWN")
+        self.assertEqual(len(workers), 1)
+        self.assertFalse(workers[0].is_alive())
+        self.assertEqual(client.fileno(), -1)
+        self.connection.close.assert_called_once()
+
     def test_failure_is_local_and_excludes_orca_fallback(self):
         pools = {"a": pool(), "b": pool("openrouter"), "c": {}, "d": pool()}
-        self.replies(OSError(MARKER), CREDITS, {"data": {"limit_remaining": 9}})
+        self.replies(CREDITS, {"data": dict(UNCAPPED, limit=10, limit_remaining=9)})
+
+        def connect(host, **kwargs):
+            if host == "api.deepseek.com":
+                raise OSError(MARKER)
+            return self.connection
+
+        self.transport.side_effect = connect
         orca = Mock(return_value=dict(readings=[], problems=[], withheld=["c"]))
         result = usage_provider.read_live(pools, {"a": [], "b": [], "c": ["weekly"]},
                                           orca=orca, max_age=90)

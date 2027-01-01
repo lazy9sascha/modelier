@@ -71,8 +71,8 @@ One run can use more than one source, because one user can have subscriptions in
 }
 ```
 
-4. Run `modelier status --policy policy.json`. Look for the amount and grade next to your pool. At or below the minimum, Modelier returns `RED`. For OpenRouter, the amount is the smaller of account credit and the key's remaining cap. For DeepSeek, only the [matching currency](https://api-docs.deepseek.com/api/get-user-balance/) counts.
-5. If the pool shows `UNKNOWN` and `provider_failed`, check the variable, key permissions, currency and connection. Modelier omits the provider's error text to keep the key private. Other pools still work.
+4. Run `modelier status --policy policy.json`. Look for the amount and grade next to your pool. At or below the minimum, Modelier returns `RED`. For OpenRouter, the lowest amount wins among account credit, the key's remaining cap and its [effective budget](https://openrouter.ai/docs/api_reference/limits). A workspace or guardrail budget can block requests even on a key without a cap. An exhausted or overdrawn budget counts as zero. For DeepSeek, only the [matching currency](https://api-docs.deepseek.com/api/get-user-balance/) counts.
+5. If the pool shows `UNKNOWN` and `provider_failed`, check the variable, key permissions, currency and connection. Modelier omits the provider's error text to keep the key private. Other pools still work. The readers share a five-second deadline. An OpenRouter response must report the effective budget or explicitly say there is none.
 
 The same reader runs automatically for route, leader, failover, the hook and MCP. You can still supply other pools by file or program. Omit pools that have a reader from those sources. For an offline test with `--now`, remove `reader` and `balance.currency` from a copy of the policy and supply a [balance reading](POLICY.md#prepaid-balance).
 

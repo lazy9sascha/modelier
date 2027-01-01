@@ -4,6 +4,7 @@ OpenRouter account credit, current key and access requirements:
 https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits
 https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key
 https://openrouter.ai/docs/api_reference/limits
+https://openrouter.ai/openapi.json
 
 DeepSeek balance and API key:
 https://api-docs.deepseek.com/api/get-user-balance/
@@ -14,6 +15,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import threading
 import time
 from decimal import Decimal
@@ -24,6 +26,7 @@ from .policy import _reader
 
 _TIMEOUT = 5
 _MAX_BYTES = 64 * 1024
+_MAX_WORKERS = 32
 
 
 def _object(pairs):
@@ -37,17 +40,52 @@ def _invalid(value):
     raise ValueError
 
 
-def _get(host, path, headers, deadline):
-    remaining = deadline - time.monotonic()
+class _Batch:
+    """One deadline for the entire set of balances, including both OpenRouter requests."""
+
+    def __init__(self):
+        self.deadline = time.monotonic() + _TIMEOUT
+        self.lock = threading.Lock()
+        self.connections = {}
+        self.readings = {}
+
+    def remaining(self):
+        return self.deadline - time.monotonic()
+
+    def interrupt(self):
+        with self.lock:
+            active = list(self.connections.values())
+        for connection, sock in active:
+            try:
+                if not isinstance(sock, socket.socket):
+                    connection.close()  # No connected socket yet.
+                else:
+                    # Interrupt TCP without changing the TLS state of the reader.
+                    # close() alone can block on the buffered response.
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+            except OSError:
+                pass  # The peer or the reading thread already closed it.
+
+
+def _get(host, path, headers, batch):
+    remaining = batch.remaining()
     if remaining <= 0:
         raise TimeoutError
     # A direct HTTPSConnection has no proxy, cookie or redirect handler.
     connection = http.client.HTTPSConnection(host, timeout=remaining)
+    worker = threading.current_thread()
     try:
         connection.set_debuglevel(0)
+        with batch.lock:
+            if batch.remaining() <= 0:
+                raise TimeoutError
+            batch.connections[worker] = (connection, None)
         connection.connect()
-        if time.monotonic() >= deadline:
-            raise TimeoutError
+        with batch.lock:
+            if batch.remaining() <= 0:
+                raise TimeoutError
+            # HTTPResponse can take ownership and clear connection.sock.
+            batch.connections[worker] = (connection, getattr(connection, "sock", None))
         connection.request("GET", path, headers=headers)
         with connection.getresponse() as response:
             if response.status != 200:
@@ -59,6 +97,8 @@ def _get(host, path, headers, deadline):
             if len(body) > _MAX_BYTES or (size is not None and len(body) != size):
                 raise ValueError
     finally:
+        with batch.lock:
+            batch.connections.pop(worker, None)
         connection.close()
     data = json.loads(body.decode("utf-8"), object_pairs_hook=_object,
                       parse_int=Decimal, parse_float=Decimal, parse_constant=_invalid)
@@ -73,9 +113,9 @@ def _usd(value):
     return value
 
 
-def _openrouter(headers, deadline):
+def _openrouter(headers, batch):
     def fetch(path):
-        reply = _get("openrouter.ai", path, headers, deadline)
+        reply = _get("openrouter.ai", path, headers, batch)
         data = reply["data"]
         if (reply.get("currency", "USD") != "USD" or data.get("currency", "USD") != "USD"
                 or "error" in data):
@@ -89,16 +129,27 @@ def _openrouter(headers, deadline):
     available = total - used
     key = fetch("/api/v1/key")
     remaining = key["limit_remaining"]
-    if remaining is None and key["limit"] is None:
-        return float(available)
-    remaining = _usd(remaining)
-    if "limit" in key and remaining > _usd(key["limit"]):
-        raise ValueError
-    return float(min(available, remaining))
+    if remaining is None:
+        if key["limit"] is not None:
+            raise ValueError
+    else:
+        remaining = _usd(remaining)
+        if "limit" in key and remaining > _usd(key["limit"]):
+            raise ValueError
+        available = min(available, remaining)
+
+    # The response schema requires this field even when no budget applies.
+    budget = key["effective_budget"]
+    if budget is not None:
+        left = budget["remaining_usd"]
+        if not isinstance(left, Decimal):
+            raise ValueError
+        available = min(available, _usd(max(Decimal(0), left)))
+    return float(available)
 
 
-def _deepseek(headers, deadline, currency):
-    reply = _get("api.deepseek.com", "/user/balance", headers, deadline)
+def _deepseek(headers, batch, currency):
+    reply = _get("api.deepseek.com", "/user/balance", headers, batch)
     rows = reply["balance_infos"]
     if not isinstance(rows, list) or not isinstance(reply["is_available"], bool):
         raise ValueError
@@ -111,40 +162,67 @@ def _deepseek(headers, deadline, currency):
     return amount
 
 
-def read_balance(name, pool):
-    """Return one normalized reading for a validated pool, or None on any failure."""
-    deadline = time.monotonic() + _TIMEOUT
-    reading = None
+def _balance(name, pool, batch):
+    # Check the provider prefix here too, even for a direct Python call.
+    reader = _reader(pool["reader"], "reader")
+    key = os.environ[reader["key_env"]]
+    if not re.fullmatch(r"[!-~]+", key):
+        raise ValueError
+    headers = {"Authorization": "Bearer " + key}
+    currency = pool["balance"]["currency"]
+    if reader["provider"] == "openrouter" and currency == "USD":
+        amount = _openrouter(headers, batch)
+    elif reader["provider"] == "deepseek" and currency in ("CNY", "USD"):
+        amount = _deepseek(headers, batch, currency)
+    else:
+        raise ValueError
+    return dict(pool=name, window="balance", balance=amount, observed_ts=time.time())
+
+
+def _read_balances(pools, names):
+    if not names:
+        return {}
+    batch = _Batch()
+    pending = iter(names)
 
     def fetch():
-        nonlocal reading
-        try:
-            # Check the provider prefix here too, even for a direct Python call.
-            reader = _reader(pool["reader"], "reader")
-            key = os.environ[reader["key_env"]]
-            if not re.fullmatch(r"[!-~]+", key):
-                return
-            headers = {"Authorization": "Bearer " + key}
-            currency = pool["balance"]["currency"]
-            if reader["provider"] == "openrouter" and currency == "USD":
-                amount = _openrouter(headers, deadline)
-            elif reader["provider"] == "deepseek" and currency in ("CNY", "USD"):
-                amount = _deepseek(headers, deadline, currency)
-            else:
-                return
-            reading = dict(pool=name, window="balance", balance=amount, observed_ts=time.time())
-        except Exception:
-            # Exceptions can contain headers, environment names and raw response bodies.
-            return
+        while True:
+            with batch.lock:
+                name = next(pending, None)
+                if name is None or batch.remaining() <= 0:
+                    return
+            try:
+                reading = _balance(name, pools[name], batch)
+            except Exception:
+                # Never expose headers, environment names or raw response bodies.
+                continue
+            with batch.lock:
+                if batch.remaining() > 0:
+                    batch.readings[name] = reading
 
-    # Socket timeouts alone do not bound DNS or a response that keeps trickling in.
-    worker = threading.Thread(target=fetch, daemon=True)
-    try:
-        worker.start()
-        worker.join(max(0, deadline - time.monotonic()))
-    except RuntimeError:
-        return None
-    return reading if time.monotonic() <= deadline else None
+    workers = []
+    for _ in range(min(len(names), _MAX_WORKERS)):
+        if batch.remaining() <= 0:
+            break
+        worker = threading.Thread(target=fetch, daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            break
+        workers.append(worker)
+    for worker in workers:
+        worker.join(max(0, batch.remaining()))
+    if batch.remaining() <= 0:
+        batch.interrupt()
+        # Let interrupted reads unwind. Never wait indefinitely for a DNS lookup.
+        for worker in workers:
+            worker.join(max(0, batch.remaining() + 0.25))
+    return batch.readings
+
+
+def read_balance(name, pool):
+    """Return one normalized reading for a validated pool, or None on any failure."""
+    return _read_balances({name: pool}, [name]).get(name)
 
 
 def child_options(pools):
@@ -158,18 +236,17 @@ def child_options(pools):
 def read_live(pools, required, *, orca, max_age):
     """Read each requested pool from its own provider or, if enabled, from Orca."""
     readings, problems = [], []
-    other = {}
-    for name in sorted(required):
-        if "reader" not in pools[name]:
-            other[name] = required[name]
-            continue
-        reading = read_balance(name, pools[name])
+    names = sorted(name for name in required if "reader" in pools[name])
+    balances = _read_balances(pools, names)
+    for name in names:
+        reading = balances.get(name)
         if reading is None:
             problems.append({"pool": name, "reason": "provider_failed"})
         else:
             readings.append(reading)
 
     withheld = []
+    other = {name: required[name] for name in sorted(required) if "reader" not in pools[name]}
     if orca and other:
         usage = orca(list(other), max_age=max_age, required_windows=other, **child_options(pools))
         readings.extend(usage["readings"])
