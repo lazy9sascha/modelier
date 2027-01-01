@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import redirect_stderr, redirect_stdout
 from functools import partial
 from pathlib import Path
@@ -75,6 +76,47 @@ class Response(io.BytesIO):
 
 
 class ResolverTests(unittest.TestCase):
+    def test_surviving_resolvers_do_not_hold_reader_threads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            release = Path(tmp, "release")
+            stub = f"""
+import pathlib, socket, sys, time
+def blocked(*args, **kwargs):
+    while not pathlib.Path({str(release)!r}).exists():
+        time.sleep(0.01)
+    sys.exit(0)
+socket.getaddrinfo = blocked
+"""
+            children = []
+
+            def survive(child):
+                children.append(child)
+
+            before = set(threading.enumerate())
+            with patch.object(usage_provider, "os", environ=ENV), \
+                    patch.object(usage_provider, "_TIMEOUT", 1), \
+                    patch.object(usage_provider, "_RESOLVER", stub + usage_provider._RESOLVER), \
+                    patch.object(socket, "getaddrinfo", side_effect=AssertionError), \
+                    patch.object(subprocess.Popen, "kill", survive):
+                callers = ThreadPoolExecutor(max_workers=16)
+                try:
+                    calls = [callers.submit(usage_provider.read_balance, str(i), pool())
+                             for i in range(16)]
+                    done, pending = wait(calls, timeout=2)
+                    self.assertFalse(pending)
+                    callers.shutdown()
+                    self.assertTrue(all(task.result() is None for task in done))
+                    self.assertFalse(release.exists())
+                    self.assertEqual(len(children), 16)
+                    self.assertTrue(all(child.poll() is None for child in children))
+                    self.assertTrue(all(child.stdout.closed for child in children))
+                    self.assertFalse(set(threading.enumerate()) - before)
+                finally:
+                    release.touch()
+                    callers.shutdown()
+                    for child in children:
+                        child.wait(timeout=3)
+
     def test_waiting_lookup_leaves_no_process_or_reader_thread(self):
         # Replace getaddrinfo in both interpreters. A lookup in the parent
         # would leave a worker waiting for release after the call returns.

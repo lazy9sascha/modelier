@@ -28,6 +28,7 @@ from .policy import _reader
 
 
 _TIMEOUT = 5
+_CLEANUP = 0.25
 _MAX_BYTES = 64 * 1024
 _MAX_WORKERS = 32
 
@@ -45,14 +46,19 @@ def _resolve(host, batch):
     if batch.remaining() <= 0:
         return []
     command = [sys.executable, "-I", "-S", "-c", _RESOLVER, host]
-    with subprocess.Popen(command, env={}, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
-        try:
-            output, _ = process.communicate(timeout=max(0, batch.remaining()))
-        except subprocess.TimeoutExpired:
-            process.kill()
-            raise  # Popen.__exit__ reaps the child before the worker returns.
+    # Popen.__exit__ waits indefinitely, even after kill(). Let the batch
+    # reap timed-out resolvers after their reader threads have finished.
+    process = subprocess.Popen(command, env={}, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        output, _ = process.communicate(timeout=max(0, batch.remaining()))
         return json.loads(output) if process.returncode == 0 else []
+    finally:
+        process.stdout.close()
+        if process.returncode is None:
+            with batch.lock:
+                batch.unreaped.append(process)
+            process.kill()
 
 
 def _object(pairs):
@@ -73,6 +79,7 @@ class _Batch:
         self.deadline = time.monotonic() + _TIMEOUT
         self.lock = threading.Lock()
         self.lookups = {}
+        self.unreaped = []
         self.connections = {}
         self.readings = {}
 
@@ -276,11 +283,17 @@ def _read_balances(pools, names):
         workers.append(worker)
     for worker in workers:
         worker.join(max(0, batch.remaining()))
+    # One cleanup allowance for the whole batch, never one per wait.
+    stop = min(batch.deadline, time.monotonic()) + _CLEANUP
     if any(worker.is_alive() for worker in workers):
         batch.interrupt()
-        # The resolver subprocess can be killed even before a socket exists.
         for worker in workers:
-            worker.join()
+            worker.join(max(0, stop - time.monotonic()))
+    for process in batch.unreaped:
+        try:
+            process.wait(timeout=max(0, stop - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass  # The kernel has not finished terminating this child.
     return batch.readings
 
 
