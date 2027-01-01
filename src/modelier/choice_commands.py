@@ -111,6 +111,7 @@ def show(path, *, optional=False) -> dict:
     """Return all items as the file has them. With optional, there can be no file."""
     data = {} if optional and not os.path.lexists(path) else _read(path)
     return {"schema": 1, "action": "show", "file": str(path),
+            **({"priority": data["priority"]} if "priority" in data else {}),
             **{name: data.get(name, []) for name in _PREFIX}}
 
 
@@ -119,6 +120,18 @@ def _read(path) -> dict:
     data = _read_json(path, "choices")
     parse_choices(data)
     return data
+
+
+def set_priority(path, priority, *, others=None) -> dict:
+    """Change only the priority, keeping the lists and their IDs."""
+    parse_choices({"schema": 1, "priority": priority})
+    with _locked(path, others or {}, create=True) as target:
+        previous = _previous(target)
+        data = {"schema": 1} if previous is None else _read(target)
+        if data.get("priority") != priority:
+            data["priority"] = priority
+            _save(target, data, previous)
+        return {"schema": 1, "action": "priority", "file": str(path), "priority": priority}
 
 
 def add(policy, path, name, item, *, others=None) -> dict:
@@ -131,7 +144,7 @@ def add(policy, path, name, item, *, others=None) -> dict:
         data = {"schema": 1} if previous is None else _read(target)
         items = data.setdefault(name, [])
         parsed = parse_choices(data)
-        ids = {row["id"] for rows in parsed.values() for row in rows}
+        ids = {row["id"] for field in _PREFIX for row in parsed[field]}
         number = 1
         while f"{_PREFIX[name]}{number}" in ids:
             number += 1
@@ -403,9 +416,14 @@ def _applying_limit(applied, limits, pool, window):
 
 
 def lines(result):
+    if result["action"] == "priority":
+        yield f"priority: {result['priority']}"
+        return
     if result["action"] == "show":
         yield f"file: {result['file']}"
         rows = [_describe(name, item) for name in _PREFIX for item in result[name]]
+        if "priority" in result:
+            rows.insert(0, f"priority: {result['priority']}")
         yield from rows or ["no choices"]
         return
     name, item, action = result["list"], result["item"], result["action"]

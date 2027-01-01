@@ -230,6 +230,8 @@ select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: floa
 
 ### Steps
 
+These steps describe the default priority, `balance`. See [Priority](#priority) for the two other orders.
+
 1. **Cell.** Take the cell of the domain. If the tier has no such cell, take `*`. If neither exists, no route is available.
 2. **Pool grade.** Use `grade_pool` for the main pool and each extra pool. If a required window is missing or the age from a window's `observed_ts` exceeds either `max_age` limit, the pool is `UNKNOWN`. A pool that is `RED` stays `RED`.
 3. **Rejection.** A route in `blocked` has its reason from this object. For the other routes, skip the `UNKNOWN` rejection for each main or extra pool that qualifies for the blind exception. Use the first reason that applies:
@@ -438,7 +440,7 @@ apply_choices(policy: dict, choices: dict | None) -> dict
 
 ### Fields
 
-The file is a UTF-8 JSON object with integer `schema` 1 and the optional lists `pins`, `avoid`, `limits` and `notes`. A list can be empty and has a maximum of 50 items. An unknown field, a duplicate key and a wrong type are errors, as in a policy.
+The file is a UTF-8 JSON object with integer `schema` 1, the optional string `priority` and the optional lists `pins`, `avoid`, `limits` and `notes`. A list can be empty and has a maximum of 50 items. An unknown field, a duplicate key and a wrong type are errors, as in a policy.
 
 | List | Necessary fields | Optional fields |
 |---|---|---|
@@ -454,6 +456,16 @@ The file is a UTF-8 JSON object with integer `schema` 1 and the optional lists `
 - A route, vendor, pool or effort with a character that is not printable is an error, as in the commands. A tier, domain or window with such a character is not a permitted value. A `note` or `text` can have such characters.
 - `note` and `text` have a maximum of 500 characters. With the maximum of 50 notes, the field `choices` of a result stays far below 1 MiB, the limit of the Orca plugin.
 - An unknown route, vendor or pool is not an error. See `unused`.
+
+### Priority
+
+The hook, status, MCP tools, `route` and `failover` use the same priority for task routes. It has no effect on leader selection. Only these values are valid.
+
+- `balance` is the default. Use all [selection steps](#steps) as written.
+- `performance` uses the rank from step 4 as the score, rounded to two decimals. The full rank still breaks ties. Omit quota and session penalties and skip `order` and `prefer`. Permitted paid overflow keeps its extra cost from step 5.
+- `saving` puts routes with an unmetered main pool first in the sort of step 8. Within each group use the usual order and scores.
+
+All priorities keep the same checks for availability, paid use, pins and excluded vendors. With `performance` and `saving`, put unpinned emergency routes after all usual routes, even in the second pass. A pin keeps its position as described below.
 
 ### Effect
 
@@ -499,6 +511,7 @@ If there is a file, the JSON results of `status`, `route`, `leader` and `failove
 
 ```sh
 modelier choices
+modelier choices priority VALUE
 modelier choices pin ROUTE [--tier T]... [--domain D]... [--effort E] [--note TEXT]
 modelier choices avoid (--route ROUTE | --vendor NAME | --pool ID) [--tier T]... [--domain D]... [--note TEXT]
 modelier choices limit POOL --window W --stop-at N [--note TEXT]
@@ -508,7 +521,7 @@ modelier choices remove ID
 
 Each form also takes `[--policy FILE --choices FILE]` and `[--json]`, before or after the name of the action. `--tier` and `--domain` also take more than one value. `choice_commands.py` does the work of this command. Only the command line changes the file. The MCP server and the hook never do. No action reads quota, or changes the policy, the configuration or the usage.
 
-**Files.** Without `--policy`, use the policy and the choices file of the [hook configuration](#hook). `--policy` and `--choices` must occur together. `choices` without an action does not read the policy. It shows no choices if the default file does not exist. A different file that does not exist is an error, as in other commands. `pin`, `avoid`, `limit` and `note` make the file and its folder. `remove` does not.
+**Files.** Without `--policy`, use the policy and the choices file of the [hook configuration](#hook). `--policy` and `--choices` must occur together. `choices` without an action does not read the policy. It shows no choices if the default file does not exist. A different file that does not exist is an error, as in other commands. `priority`, `pin`, `avoid`, `limit` and `note` make the file and its folder. `remove` does not.
 
 **Checks.** An action that changes the file needs a valid policy, and a present file that is valid. It does not change a file that is not valid, and the error names the field. The route, vendor or pool of a new item must be in the policy. Compare vendors as `select_route` does. The error has a maximum of five similar names of the policy, and never the text of the user. An effort and a window name are not checked, and a warning says this. A route, vendor, pool, window, effort or ID with a character that is not printable is an error. A note or a text can have such a character. The file keeps it, and the text output shows it as an escape.
 
@@ -533,6 +546,12 @@ An item that is not in this table is `added`. Two sets of tiers or domains are t
 
 ```json
 {"schema": 1, "action": "show", "file": "choices.json", "pins": [], "avoid": [], "limits": [], "notes": []}
+```
+
+If the file has a priority, the output also has `priority`. The text shows it just after the file name. The command `choices priority VALUE` writes only that field, even for an explicit `balance`. It skips the write if the field already has that value. It prints `priority: saving` for `saving`, or the following JSON with `--json`.
+
+```json
+{"schema": 1, "action": "priority", "file": "choices.json", "priority": "saving"}
 ```
 
 The items are as the file has them. The other actions give:

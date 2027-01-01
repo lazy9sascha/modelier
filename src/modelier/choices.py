@@ -29,14 +29,20 @@ def load_choices(path, *, optional=False) -> Optional[dict]:
 
 
 def parse_choices(data) -> dict:
-    """Return new, complete choices with all defaults. Raise PolicyError if data is not valid."""
-    data = _object(data, "choices", ("schema",), ("pins", "avoid", "limits", "notes"))
+    """Return the four lists and any explicit priority. Raise PolicyError if data is not valid."""
+    data = _object(data, "choices", ("schema",), ("priority", "pins", "avoid", "limits", "notes"))
     if type(data["schema"]) is not int or data["schema"] != 1:
         raise PolicyError("choices.schema: must be 1")
+    result = {}
+    if "priority" in data:
+        if data["priority"] not in ("performance", "balance", "saving"):
+            raise PolicyError("choices.priority: must be performance, balance or saving")
+        result["priority"] = data["priority"]
     seen = set()
-    return {name: [check(item, path, seen) for item, path in _list(data.get(name, []), f"choices.{name}")]
-            for name, check in (("pins", _parse_pin), ("avoid", _parse_avoid),
-                                ("limits", _parse_limit), ("notes", _parse_note))}
+    for name, check in (("pins", _parse_pin), ("avoid", _parse_avoid),
+                        ("limits", _parse_limit), ("notes", _parse_note)):
+        result[name] = [check(item, path, seen) for item, path in _list(data.get(name, []), f"choices.{name}")]
+    return result
 
 
 def _list(value, path):
@@ -154,6 +160,7 @@ def apply_choices(policy: dict, choices: Optional[dict]) -> dict:
         "leaders": leaders,
         "leaders_avoided": leaders_avoided,
         "choices": {
+            **({"priority": choices["priority"]} if "priority" in choices else {}),
             "ids": [item["id"] for name in ("pins", "avoid", "limits") for item in choices[name]],
             "matched": matched, "limits": limits, "avoided": avoided, "unused": unused,
             "notes": [{"id": item["id"], "text": item["text"]} for item in choices["notes"]],

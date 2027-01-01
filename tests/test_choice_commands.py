@@ -65,6 +65,23 @@ class EditCase(CliCase):
 
 
 class AddTests(EditCase):
+    def test_priority(self):
+        self.assertNotIn("priority", self.change())
+        self.assertEqual(self.choices("priority", "balance"), (0, "priority: balance\n", ""))
+        self.assertEqual(self.data(), {"schema": 1, "priority": "balance"})
+        self.assertEqual(self.choices()[1], f"file: {self.path}\npriority: balance\n")
+        self.change("note", "Ask first")
+        previous = self.path.read_bytes()
+        self.assertEqual(self.change("priority", "saving"),
+                         {"schema": 1, "action": "priority", "file": str(self.path), "priority": "saving"})
+        self.assertEqual(self.change()["priority"], "saving")
+        self.assertEqual(self.data(), dict(json.loads(previous), priority="saving"))
+        self.change("priority", "saving")
+        self.assertEqual(self.path.with_name("choices.json.bak").read_bytes(), previous)
+        self.change("priority", "performance")
+        self.change("remove", "n1")
+        self.assertEqual(self.data()["priority"], "performance")
+
     def test_each_item(self):
         for arguments, name, item, effect in (
                 (("pin", "cook"), "pins", {"id": "p1", "route": "cook"}, {"cells": 44}),
@@ -291,6 +308,7 @@ class ErrorTests(EditCase):
     def test_bad_values(self):
         limit = ("limit", "bistro", "--window", "weekly", "--stop-at")
         for arguments, text in (
+                (("priority", MARKER), "choices.priority: must be performance, balance or saving"),
                 ((*limit, "101"), "argument --stop-at: must be a number from 0 to 100"),
                 ((*limit, "-1"), "--stop-at"),
                 ((*limit, "nan"), "argument --stop-at: must be a number from 0 to 100"),
@@ -340,7 +358,7 @@ class ErrorTests(EditCase):
                            ({"schema": 1, "mode": 1}, "choices.mode: is an unknown field"),
                            ('{"schema": 1, "schema": 1}', "schema: is a duplicate key")):
             self.write(data)
-            for arguments in ((), ("note", "b"), ("pin", "cook"), ("remove", "n1")):
+            for arguments in ((), ("note", "b"), ("pin", "cook"), ("remove", "n1"), ("priority", "saving")):
                 with self.subTest(data=data, arguments=arguments):
                     self.refuse(text, *arguments)
         self.path.unlink()

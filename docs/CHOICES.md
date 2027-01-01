@@ -1,6 +1,6 @@
 # Your choices
 
-The file `choices.json` keeps your preferred models, forbidden models, limits and notes. The policy is a different file. Thus a new policy never removes your choices.
+The file `choices.json` keeps your priority, preferred models, forbidden models, limits and notes. The policy is a different file. Thus a new policy never removes your choices.
 
 [The contract](CONTRACT.md#choices) has the exact rules. This page shows the commands that change the file, and the fields of the file.
 
@@ -8,6 +8,7 @@ The file `choices.json` keeps your preferred models, forbidden models, limits an
 
 ```sh
 modelier choices                      # show all choices
+modelier choices priority VALUE
 modelier choices pin ROUTE [--tier T ...] [--domain D ...] [--effort E] [--note TEXT]
 modelier choices avoid (--route ROUTE | --vendor NAME | --pool ID) [--tier T ...] [--domain D ...] [--note TEXT]
 modelier choices limit POOL --window W --stop-at N [--note TEXT]
@@ -35,9 +36,21 @@ effect: 11 of 44 cells match
 - A warning names each task that has no route left.
 - `--json` gives one object.
 
+## Choose how Modelier orders routes
+
+Run `modelier choices priority saving` to use unmetered pools first. Run `modelier choices` to see the saved priority. If it shows no priority, Modelier uses `balance`.
+
+| Value | Which available route comes first |
+|---|---|
+| `performance` | The best rank in the policy. Quota and session penalties, `order` and `prefer` have no effect. |
+| `balance` | The usual choice, with rank, quota, sessions and the order rules of the policy. |
+| `saving` | A route whose main pool has `unmetered: true`. Within each group, Modelier uses the usual order. |
+
+The priority has no ID. Use `modelier choices priority balance` to restore the default. Pins still come first. All limits, exclusions and checks for paid usage still apply. The priority does not affect leader selection.
+
 ## For a leader
 
-When the user states a lasting preference, save it with one of these commands. Then tell the user the item and its ID. Read each warning and tell the user.
+When the user states a lasting preference, save it with one of these commands. Then tell the user the priority or the item and its ID. Read each warning and tell the user.
 
 A preference for only the present task does not go into the file. If you do not know if a preference is lasting, ask the user.
 
@@ -50,6 +63,7 @@ The commands make the file and its folder. If you write the file yourself, put `
 ```json
 {
   "schema": 1,
+  "priority": "saving",
   "pins": [
     {"id": "p1", "route": "bistro/petit", "tiers": ["standard"], "domains": ["coding"], "effort": "high", "note": "Good results", "date": "2030-01-01"}
   ],
@@ -123,12 +137,12 @@ Modelier cannot calculate a note. It only shows the text in each result. The MCP
 
 | Use | Choices |
 |---|---|
-| `choices`, `status`, `leader` and `failover` without `--policy` | The file of the configuration |
+| `choices`, `route`, `status`, `leader` and `failover` without `--policy` | The file of the configuration |
 | The hook and all MCP tools | The file of the configuration |
 | Each command with `--policy FILE` | None |
 | Each command with `--policy FILE --choices FILE` | The file in `--choices` |
 
-The command `route` always needs `--policy`. Thus give it `--choices` too, or use the MCP tool `route`. The command `choices` does not accept `--policy` without `--choices`.
+The command `choices` does not accept `--policy` without `--choices`.
 
 The hook knows the task of a worker only from `MODELIER_TASK`. Without it, these rules apply:
 

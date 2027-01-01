@@ -47,6 +47,11 @@ class ParseTests(CliCase):
         self.assertEqual(parse_choices({"schema": 1}), {"pins": [], "avoid": [], "limits": [], "notes": []})
         self.assertEqual(parse_choices({"schema": 1, "pins": []}), parse_choices({"schema": 1}))
 
+    def test_invalid_priority(self):
+        for value in (None, True, 1, {}, [], "", "Saving", "speed"):
+            with self.subTest(value=value), self.assertRaisesRegex(PolicyError, "choices.priority"):
+                parse_choices({"schema": 1, "priority": value})
+
     def test_errors_name_the_field(self):
         pin, avoid = {"id": "x", "route": "cook"}, {"id": "x", "vendor": "cafe"}
         stop = {"id": "x", **limit("cafe", 80)}
@@ -168,6 +173,55 @@ class ChoicesCase(RouteCase):
     def order(self, policy, *readings, **options):
         return self.names(self.select(policy, *readings, **options) if readings
                           else self.fresh(policy, **options))
+
+
+class PriorityTests(ChoicesCase):
+    def test_performance_uses_adjusted_rank_only(self):
+        policy = build(("ash", 30), ("elm", 10), ("oak", 20),
+                       adjust=[{"route": "ash", "add": -25}],
+                       order=[dict(route="oak", after=[], before="*", when_grade=["GREEN"])],
+                       prefer=[dict(groups=[["elm"]])])
+        rows = [reading("ash", 70), reading("elm", 0), reading("oak", 0)]
+        self.assert_routes(self.select(policy, *rows), "elm", "oak", "ash")
+        changed = apply_choices(policy, dict(choices(), priority="performance"))
+        result = self.select(changed, *rows, sessions={"ash": 10})
+        self.assert_routes(result, ("ash", 5), ("elm", 10), ("oak", 20))
+        self.assertEqual(result["primary"]["grade"], "AMBER")
+
+    def test_saving_keeps_the_order_within_each_group(self):
+        policy = build(("ash", 1), ("elm", 10), ("oak", 20),
+                       pools={"elm": {"unmetered": True}, "oak": {"unmetered": True}},
+                       prefer=[dict(groups=[["ash"], ["oak"]])])
+        changed = apply_choices(policy, dict(choices(), priority="saving"))
+        self.assert_routes(self.fresh(changed), "oak", "elm", "ash")
+
+    def test_pins_emergencies_and_overflow(self):
+        policy = build(("ash", 1, {"emergency": True}), ("elm", 2), ("oak", 3), ("fir", 4),
+                       pools={"ash": {"unmetered": True}, "elm": {"overflow": True}})
+        rows = [reading("elm", 95), reading("oak", 10), reading("fir", 70)]
+        for priority in ("performance", "saving"):
+            parsed = choices(pins=[{"route": "elm"}, {"route": "fir"}])
+            changed = apply_choices(policy, dict(parsed, priority=priority))
+            result = self.select(changed, *rows)
+            self.assert_rejected(result, ("elm", "overflow_not_permitted"))
+            self.assert_routes(result, "fir", "oak", "ash")
+            result = self.select(changed, *rows, allow_overflow=["elm"])
+            self.assert_routes(result, "fir", "oak", "elm")
+            self.assertTrue(result["alternatives"][-1]["overflow"])
+
+    def test_priority_cannot_restore_an_unavailable_route(self):
+        pools = {"ash": {"unmetered": True, "vetoed_by": "fir"}, "elm": {"unmetered": True}}
+        policy = build(("ash", 1), ("elm", 2), ("oak", 3), ("fir", 4), ("ivy", 5), ("yew", 6),
+                       ("bay", 7), pools=pools)
+        policy["routes"]["elm"]["extra_pools"] = ["ivy"]
+        parsed = choices(avoid=[{"route": "bay"}], limits=[limit("oak", 40)])
+        for priority in ("performance", "saving"):
+            changed = apply_choices(policy, dict(parsed, priority=priority))
+            result = self.select(changed, reading("fir", 99), reading("oak", 40), exclude_vendors=["yew"])
+            self.assert_routes(result)
+            self.assert_rejected(result, ("ash", "vetoed_by_fir"), ("elm", "limited_by_ivy"),
+                                 ("oak", "pool_RED"), ("fir", "pool_RED"), ("ivy", "pool_UNKNOWN"),
+                                 ("yew", "excluded_vendor"))
 
 
 class AvoidTests(ChoicesCase):
@@ -616,6 +670,42 @@ class CommandTests(CliCase):
         self.assertEqual(self.tool("route", tier="standard", domain="coding")["structuredContent"], expected)
         expected = dict(select_leader(policy, "chef", BOTH, NOW, max_age=1800), usage_problems=[])
         self.assertEqual(self.main("leader", "--current", "chef", "--json")[1], json.dumps(expected) + "\n")
+
+    def test_one_policy_gives_three_primary_routes_across_commands(self):
+        def change(data):
+            data["cells"]["standard"]["coding"][0]["rank"] = 40
+            del data["order"]
+
+        self.file({"schema": 1, "policy": self.policy(change)}, "modelier/config.json")
+        self.usage["readings"] = [reading("bistro", 70), reading("cellar", 0)]
+        task = ["--tier", "standard", "--domain", "coding"]
+        self.save({"schema": 1})
+        default = self.main("route", *task, "--json")
+        leader = self.main("leader", "--json")
+        for priority, expected in (("performance", "cook"), ("balance", "sommelier"), ("saving", "gardener")):
+            with self.subTest(priority=priority):
+                self.assertEqual(self.main("choices", "priority", priority)[0], 0)
+                route = self.main("route", *task, "--json")
+                if priority == "balance":
+                    self.assertEqual(route, default)
+                primary = json.loads(route[1])["primary"]
+                self.assertEqual(primary["route"], expected)
+                self.assertEqual(self.main("leader", "--json"), leader)
+                failover = self.main("failover", *task, "--failed", "grocer", "--json")
+                self.assertEqual(json.loads(failover[1])["primary"], primary)
+                for name, args in (("route", {}), ("failover", {"failed": "grocer"})):
+                    tool = self.tool(name, tier="standard", domain="coding", **args)
+                    self.assertEqual(tool["structuredContent"]["primary"], primary)
+                for status_result in (json.loads(self.main("status", "--json")[1]),
+                                      self.tool("status")["structuredContent"]):
+                    cell = next(row for row in status_result["cells"]
+                                if (row["tier"], row["domain"]) == ("standard", "coding"))
+                    self.assertEqual(cell["primary"], primary)
+                warning = self.start("garden-cli", "garden-sprout")
+                if expected == "gardener":
+                    self.assertIsNone(warning)
+                else:
+                    self.assertIn(f"model {primary['model']}", warning)
 
     def test_the_configuration_gives_the_choices(self):
         before = {command: json.loads(self.main(command, *options, "--json")[1])

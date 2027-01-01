@@ -202,6 +202,7 @@ def _add_choices_commands(commands):
         _add_edit_options(command, argparse.SUPPRESS)
         return command
 
+    action("priority", "select performance, balance or saving").add_argument("priority", metavar="VALUE")
     pin = action("pin", "prefer a route")
     pin.add_argument("route", metavar="ROUTE")
     avoid = action("avoid", "forbid a route, a vendor or a pool")
@@ -287,6 +288,8 @@ def _choices(args):
                   else status.read_policy(policy=config.policy))
         if args.action == "remove":
             result = choice_commands.remove(policy, path, args.id, others=others)
+        elif args.action == "priority":
+            result = choice_commands.set_priority(path, args.priority, others=others)
         else:
             result = choice_commands.add(policy, path, *_new_item(args, policy), others=others)
     if args.json:
