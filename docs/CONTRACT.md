@@ -668,24 +668,32 @@ modelier handoff --rescue --run R --current ROUTE [--limit-reached] [--apply] [-
 modelier handoff --cancel K [--json]
 ```
 
-Run the first three forms in an Orca chat in the Git worktree. Without `--apply` they only read.
+Run the first three forms from the project Git worktree or a subdirectory in a live Orca chat.
+The current directory selects the project. Without `--apply` these forms only read.
 A plan reserves nothing. The fourth form closes an open journal immediately and makes no Orca call.
 Only this CLI command can transfer a Run. The MCP server, panel, hook and timers cannot start it.
 Workers continue throughout. Never create a Run or start, stop or repeat a worker during a transfer.
 
 **Invite.** Give the full Run ID and the route of the current leader. Use the default hook configuration,
 policy, choices and quota as in [leader](#leader-command). Use the same local host and state directory
-in both chats. The caller of `run-current` must hold R. For `continue`, `warn` or `unknown`, stop.
+in both chats. The current leader's chat can belong to any folder, including one outside Git.
+Check its session identity and route. The caller of `run-current` must hold R.
+For `continue`, `warn` or `unknown`, stop.
 Use `--owner-request` only when the owner directly requested the handoff. This flag bypasses only
 that action check. Use the first eligible leader. No form permits paid overflow.
 
 F must be a regular file inside this worktree, at most 65536 bytes. Its final component cannot be a
 symbolic link. Its resolved relative path can contain up to 512 letters, digits, underscores, spaces,
-dots, slashes and hyphens. Modelier checks no content. Keep the file available until the new leader reads it.
+dots, slashes and hyphens. A file outside the worktree gives exit 2 with a specific message that
+omits the path. Modelier checks no content. Keep the file available until the new leader reads it.
+
+For both a plan and an invitation, use `orca worktree current --environment local --json` to get
+the destination. If Orca cannot identify the Git root or the worktree ID does not match it, stop
+before launch with exit 3. Keep the full ID including any folder workspace suffix because several
+workspaces can share a Git root.
 One `agent launch` asks for the selected agent and model, effort if specified, `--surface chat` and
-`--worktree id:<worktreeId>`. Use the full ID from the outgoing chat's `agent show` reply. Keep the
-folder workspace suffix because several workspaces can share a Git root. The new chat and any
-worktree ID in the launch reply must match that full ID.
+`--worktree id:<worktreeId>`. The new chat and any worktree ID in the launch reply must match
+the full destination ID.
 The fixed prompt gives the relative brief path and the accept command with K. It permits coordination
 only after `moved`. The result must identify a new structured chat and give `journaled` for prompt
 delivery. If neither the launch reply nor `agent show` gives the model, return `invited` with a
@@ -693,7 +701,9 @@ delivery. If neither the launch reply nor `agent show` gives the model, return `
 conflicts with the plan leaves the journal `uncertain` and prevents acceptance. When invited, the
 outgoing chat must stop coordinating.
 
-**Accept.** K identifies one invitation. Only its recipient can take R. The caller must be an unbound
+**Accept.** K identifies one invitation. Only its recipient can take R. The chat must be in the
+current Git worktree and its full Orca worktree ID must match the hash in the journal.
+An invitation without this hash cannot be accepted. The caller must be an unbound
 chat, because `run-use` can release its other Runs. Check the old generation and any visible owner
 with `run-show`. Check that the original route, agent, model and effort are still eligible. An omitted
 model permits acceptance. A conflict reported by the invited chat during `--accept K --apply` marks
@@ -704,7 +714,8 @@ visible owner. Show open task IDs and statuses, active dispatches and the Git br
 Include connected workers and follow the pages. Use the dispatch status, because a finished worker
 can still have an active terminal.
 
-**Rescue.** Use a different, unbound non-worker chat for the first eligible leader. Use `--current`
+**Rescue.** The old chat can belong to any folder. Use a different, unbound non-worker chat in the
+current Git worktree for the first eligible leader. Use `--current`
 for the old route and leader selection for the new route, even when an agent has several models.
 Check each chat's agent and any reported model against its route. Do not substitute another route
 based on the chat fields.
@@ -719,8 +730,9 @@ main agent state must be `idle` or `done`. Use the same transfer and checks as i
 `$XDG_STATE_HOME/modelier/handoff`, by default `~/.local/state/modelier/handoff`. Use directory mode
 0700 and file mode 0600. K has 64 lowercase hexadecimal digits. Its first half selects the file by
 Run ID and its second half is random. Keep only the key, Run and session IDs, generation, policy
-route names and launch settings, state, step and any retry ID. Do not save account data, prompts,
-briefs or Orca receipts. Hold the lock during changes. Atomically write `uncertain` before each Orca
+route names and launch settings, the SHA-256 hash of the destination worktree ID, state, step and any
+retry ID. Do not save paths, account data, prompts, briefs or Orca receipts.
+Hold the lock during changes. Atomically write `uncertain` before each Orca
 change. The states `invited` and `uncertain` block a second handoff, including rescue.
 
 On a lost reply with an Orca recovery ID, retry the identical command once using only

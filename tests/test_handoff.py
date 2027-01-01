@@ -22,7 +22,8 @@ argv = sys.argv[1:]
 action = argv[1] if argv[0] in ("agent", "orchestration", "account") else argv[0]
 fault = os.environ.get("FAULT", "")
 caller = os.environ["ORCA_AGENT_SESSION_ID"]
-with open("calls", "a") as log:
+root = os.environ["PROJECT"]
+with open(Path(root) / "calls", "a") as log:
     print(json.dumps(argv), file=log)
 def arg(name):
     return argv[argv.index(name)+1]
@@ -42,9 +43,19 @@ if action == "list":
     respond(rateLimits={name:usage(name, value) for name, value in json.loads(os.environ["USAGE"]).items()},
             accountId="PRIVATE ACCOUNT")
 assert arg("--environment") == "local"
-root = str(Path.cwd())
 worktree = "repo::" + root + os.environ.get("FAKE_WORKTREE_SUFFIX", "")
-holder = Path("owner").read_text()
+if action == "worktree":
+    assert argv == ["worktree", "current", "--environment", "local", "--json"]
+    if fault=="unknown-tree":
+        error()
+    if fault=="empty-tree":
+        respond(worktree=None)
+    if fault=="missing-id":
+        respond(worktree=dict(path=root))
+    respond(worktree=dict(id="repo::/" if fault=="wrong-id" else worktree,
+                          path="/" if fault=="wrong-path" else root))
+owner = Path(root) / "owner"
+holder = owner.read_text()
 run = dict(id="run_sample", coordinator_handle="orca_session_id:" + holder,
            consumer_generation=1 if holder=="old" else 2)
 if fault in ("hidden", "no-holder"):
@@ -67,12 +78,18 @@ if action == "show":
         place["model"] = "ash-two"
     if fault=="other-workspace" and who=="new":
         place["worktreeId"] = "repo::" + root
-    if fault=="wrong-tree":
+    if who=="old" and os.environ.get("OUTSIDE_LEADER"):
+        place["worktreeId"] = "folder::" + os.environ["HOME"]
+    if fault=="wrong-session":
+        place["orcaSessionId"] = "other"
+    if fault=="wrong-tree" and who=="new":
         place["worktreeId"] = "repo::/"
     if fault=="busy-main":
         place["mainAgentState"] = "working"
     respond(kind=kind, places=[place])
 if action == "run-current":
+    if fault=="wrong-owner":
+        respond(run=dict(run, coordinator_handle="other"))
     if fault=="lost-current" and holder=="new":
         error()
     if fault=="already":
@@ -94,7 +111,7 @@ if action in ("launch","run-use"):
         sys.exit(0)
     if action=="run-use":
         assert arg("--id")=="run_sample"
-        Path("owner").write_text(caller)
+        owner.write_text(caller)
     if fault=="lost-"+action:
         error()
     if fault=="unsafe":
@@ -177,17 +194,18 @@ class HandoffTests(unittest.TestCase):
         binary = self.root / "orca"
         binary.write_text("#!" + sys.executable + " -S\n" + ORCA)
         binary.chmod(0o700)
-        self.env = dict(os.environ, HOME=str(self.root), XDG_CONFIG_HOME=str(self.config.parent),
+        self.env = dict(os.environ, HOME=str(self.root), PROJECT=str(self.tree),
+                        XDG_CONFIG_HOME=str(self.config.parent),
                         XDG_STATE_HOME=str(self.state), ORCA_CLI_COMMAND=str(binary), ORCA_TERMINAL_HANDLE="",
                         PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
 
     def save_policy(self):
         (self.config / "policy.json").write_text(json.dumps(self.policy))
 
-    def spawn(self, *args, caller="old", fault="", machine=True):
+    def spawn(self, *args, caller="old", fault="", machine=True, cwd=None):
         env = dict(self.env, ORCA_AGENT_SESSION_ID=caller, FAULT=fault, USAGE=json.dumps(self.usage))
         return subprocess.Popen([sys.executable, "-B", "-m", "modelier", "handoff", *args,
-                                 *(["--json"] if machine else [])], cwd=self.tree, env=env,
+                                 *(["--json"] if machine else [])], cwd=cwd or self.tree, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def call(self, *args, code=0, **kwargs):
@@ -238,6 +256,59 @@ class HandoffTests(unittest.TestCase):
                          "id:repo::" + str(self.tree) + self.env["FAKE_WORKTREE_SUFFIX"])
         self.assertEqual(self.accept(key)["result"], "moved")
 
+    def test_invite_from_outside_leader_in_project_subdirectory(self):
+        self.env["OUTSIDE_LEADER"] = "yes"
+        self.env["FAKE_WORKTREE_SUFFIX"] = "::workspace:" + "ab-012" * 6
+        subdir = self.tree / "subdir"
+        subdir.mkdir()
+        args = [*self.base, "--brief-file", "../" + self.brief.name]
+        self.assertEqual(self.call(*args, cwd=subdir)["result"], "plan")
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.changes())
+        result = self.call(*args, "--apply", cwd=subdir)
+        self.assertEqual(result["result"], "invited")
+        launch, = self.changes()
+        self.assertEqual(launch[launch.index("--worktree")+1],
+                         "id:repo::" + str(self.tree) + self.env["FAKE_WORKTREE_SUFFIX"])
+        self.assertIn('"./brief file.md"', launch[launch.index("--prompt")+1])
+        self.assertEqual(self.journal()["state"], "invited")
+        self.assertEqual(self.accept(result["key"])["result"], "moved")
+
+    def test_unidentified_destination_blocks_plan_and_launch(self):
+        for fault in ("unknown-tree", "empty-tree", "missing-id", "wrong-id", "wrong-path"):
+            for flags in ([], ["--apply"]):
+                with self.subTest(fault=fault, flags=flags):
+                    result = self.call(*self.start, *flags, fault=fault, code=3)
+                    self.assertEqual(result["result"], "blocked")
+                    self.assertIn("orca worktree current", result["message"])
+                    self.assertNotIn(str(self.root), result["message"])
+        self.assertFalse(self.changes())
+        self.assertFalse(list(self.state.glob("modelier/handoff/*.json")))
+
+    def test_accept_checks_invited_workspace_and_git_root(self):
+        self.env["FAKE_WORKTREE_SUFFIX"] = "::workspace:" + "ab-012" * 6
+        key = self.invite()
+        for fault in ("wrong-tree", "other-workspace"):
+            self.call("--accept", key, caller="new", fault=fault, code=3)
+            self.accept(key, fault=fault, code=3)
+        other = self.root / "other"
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        self.accept(key, cwd=other, code=3)
+        self.assertEqual(self.journal()["state"], "invited")
+        self.assertEqual(len(self.changes()), 1)
+        self.assertEqual(self.accept(key)["result"], "moved")
+
+    def test_legacy_invitation_without_destination_can_only_be_cancelled(self):
+        key = self.invite()
+        data = self.journal()
+        del data["worktree_hash"]
+        path, = self.state.glob("modelier/handoff/*.json")
+        path.write_text(json.dumps(data))
+        self.accept(key, code=3)
+        self.call(*self.start, "--apply", code=4)
+        self.assertEqual(self.call("--cancel", key)["result"], "cancelled")
+        self.assertEqual(len(self.changes()), 1)
+
     def test_launch_into_other_workspace_at_same_path(self):
         self.env["FAKE_WORKTREE_SUFFIX"] = "::workspace:" + "ab-012" * 6
         result = self.call(*self.start, "--apply", fault="other-workspace", code=4)
@@ -253,7 +324,7 @@ class HandoffTests(unittest.TestCase):
                 self.env["FAKE_WORKTREE_SUFFIX"] = value
                 result = self.call(*self.start, code=3)
                 self.assertEqual(result["result"], "blocked")
-                self.assertEqual(result["message"], "Use a single chat in this worktree.")
+                self.assertIn("orca worktree current", result["message"])
         self.assertFalse(self.state.exists())
         self.assertFalse(self.changes())
 
@@ -335,7 +406,8 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(len(self.changes()), 1)
 
     def test_identity_and_cancel(self):
-        for fault in ("terminal-caller", "wrong-tree", "wrong-current", "worker"):
+        self.env["OUTSIDE_LEADER"] = "yes"
+        for fault in ("terminal-caller", "wrong-session", "wrong-current", "wrong-owner", "worker", "wrong-old-model"):
             self.call(*self.start, "--apply", fault=fault, code=3)
         key = self.invite()
         self.call("--accept", key, "--apply", caller="wrong", code=3)
@@ -391,7 +463,9 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(retry, use + ["--retry-request", "same-id"])
 
     def test_rescue(self):
-        for fault in ("worker", "busy", "busy-main", "no-holder", "already", "wrong-old-model", "wrong-show-model"):
+        self.env["OUTSIDE_LEADER"] = "yes"
+        for fault in ("worker", "busy", "busy-main", "no-holder", "already", "wrong-old-model",
+                      "wrong-show-model", "wrong-tree"):
             self.call(*self.rescue, "--apply", caller="new", fault=fault, code=3)
         self.env["ORCA_TERMINAL_HANDLE"] = "structworker_fake"
         self.call(*self.rescue, "--apply", caller="new", code=3)
@@ -493,7 +567,11 @@ class HandoffTests(unittest.TestCase):
         link = self.tree / "link"
         link.symlink_to(outside)
         self.brief.write_bytes(b"x"*65537)
-        for file in (outside, link, self.tree, self.brief, "missing", "bad\nname"):
+        for file in (outside, link, "../outside"):
+            result = self.call(*self.base, "--brief-file", str(file), "--apply", code=2)
+            self.assertEqual(result["result"], "invalid")
+            self.assertEqual(result["message"], "Use a brief file inside the current Git worktree.")
+        for file in (self.tree, self.brief, "missing", "bad\nname"):
             self.call(*self.base, "--brief-file", str(file), "--apply", code=2)
         for args in ([], self.base, [*self.start, "--limit-reached"], [*self.rescue, "--owner-request"],
                      [*self.start, "--app"], [*self.start, "--allow-overflow", "fir"],

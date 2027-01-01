@@ -109,25 +109,39 @@ def _session(value):
     return value
 
 
-def _chat(session, root):
+def _in_worktree(worktree_id, root):
+    path = worktree_id.split("::", 1)[-1]
+    tree = Path(re.sub(r"::workspace:[0-9a-f-]{36}\Z", "", path))
+    return tree.is_absolute() and tree.resolve() == root
+
+
+def _destination(root):
+    try:
+        tree = _orca("worktree", "current")["worktree"]
+        path, worktree_id = Path(tree["path"]), tree["id"]
+        if (path.is_absolute() and path.resolve(strict=True) == root and isinstance(worktree_id, str)
+                and worktree_id.isprintable() and _in_worktree(worktree_id, root)):
+            return worktree_id
+    except (Stop, KeyError, TypeError, ValueError, OSError, RuntimeError):
+        pass
+    raise Stop("Orca could not identify this Git worktree. Check 'orca worktree current'.")
+
+
+def _chat(session):
     result = _orca("agent", "show", "orca_session_id:" + session)
     place, = result["places"]
-    path = place["worktreeId"].split("::", 1)[-1]
-    tree = Path(re.sub(r"::workspace:[0-9a-f-]{36}\Z", "", path))
     _check(result["kind"] == place["kind"] == "chat" and place.get("agent")
-           and _session(place["orcaSessionId"]) == session
-           and tree.is_absolute() and tree.resolve() == root,
-           "Use a single chat in this worktree.")
+           and _session(place["orcaSessionId"]) == session, "Use a single Orca chat.")
     return place
 
 
-def _caller(root):
+def _caller():
     caller = _orca("status")["caller"]
     session = _session(caller["orcaSessionId"])
     handle = os.environ.get("ORCA_TERMINAL_HANDLE", "")
     _check(caller["live"] is True and not caller.get("worker") and not handle.startswith("structworker_")
            and session == _session(os.environ["ORCA_AGENT_SESSION_ID"]), "Use a live non-worker chat.")
-    return session, _chat(session, root)
+    return session, _chat(session)
 
 
 def _owner(run):
@@ -189,8 +203,12 @@ def _snapshot(run):
     return dict(tasks=tasks, workers=list(_workers(run)), git=_git("status", "--short", "--branch"))
 
 
+def _digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
 def _index(run):
-    return hashlib.sha256(run.encode()).hexdigest()[:32]
+    return _digest(run)[:32]
 
 
 class Journal:
@@ -271,16 +289,23 @@ def _matches(item, *sources):
     return True
 
 
+class OutsideBrief(ValueError):
+    """The resolved brief path leaves the project."""
+
+
 def _brief(path, root):
     file = Path(path)
-    name = file.resolve(strict=True).relative_to(root).as_posix()
+    resolved = file.resolve(strict=True)
+    if not resolved.is_relative_to(root):
+        raise OutsideBrief
+    name = resolved.relative_to(root).as_posix()
     if (file.is_symlink() or not file.is_file() or file.stat().st_size > 65536
             or not re.fullmatch(r"[\w./ -]{1,512}", name)):
         raise ValueError
     return name
 
 
-def _launch(journal, root, worktree_id, brief, item):
+def _launch(journal, worktree_id, brief, item):
     """Invite the selected leader and return whether Orca reported its model."""
     prompt = (f'Read the brief file "./{brief}". Run modelier handoff --accept {journal.data["key"]} '
               '--apply --json. Coordinate only if it succeeds with result moved.')
@@ -288,14 +313,14 @@ def _launch(journal, root, worktree_id, brief, item):
             "--surface", "chat", "--worktree", "id:" + worktree_id, "--prompt", prompt]
     if item["effort"] is not None:
         args.extend(["--effort", item["effort"]])
-    journal.save("uncertain", step="launch")
+    journal.save("uncertain", step="launch", worktree_hash=_digest(worktree_id))
     result = _orca(*args, journal=journal)
     outcome = result["outcome"]
     _check(outcome["kind"] == "structured", "Orca did not open a chat. Inspect the terminal.")
     new = _session(outcome["sessionId"])
     _check(new != journal.data["old"], "Orca returned the old leader.")
     journal.save("uncertain", new=new)
-    place = _chat(new, root)
+    place = _chat(new)
     _check(result.get("worktreeId", worktree_id) == place["worktreeId"] == worktree_id,
            "Orca reported a different worktree.")
     receipt = result.get("receipt", {})
@@ -327,12 +352,16 @@ def _take(journal):
 def _prepare(args, journal, info):
     data = journal.data
     root = Path(_git("rev-parse", "--show-toplevel")).resolve(strict=True)
-    caller, place = _caller(root)
+    caller, place = _caller()
+    if args.accept or args.rescue:
+        _check(_in_worktree(place["worktreeId"], root), "Use a chat in this Git worktree.")
     current = data["current"] if args.accept else args.current
     policy = status.read_policy()
     route = policy["routes"][current]
     if args.accept:
         _check(data["state"] == "invited" and caller == data["new"], "Only the invited chat can accept.")
+        _check(data.get("worktree_hash") == _digest(place["worktreeId"]),
+               "Use the Orca worktree recorded in the invitation.")
         if not _matches(data["pin"], place):
             if args.apply:
                 journal.save("uncertain")
@@ -357,7 +386,7 @@ def _prepare(args, journal, info):
                 old = data["new"]
             else:
                 old = _old_chat(run)
-            chat = _chat(old, root)
+            chat = _chat(old)
             _check(_matches(route, chat), "Check the route of the old chat.")
             _check(old != caller and chat["state"] in ("done", "idle")
                    and chat.get("mainAgentState", chat["state"]) in ("done", "idle"),
@@ -369,6 +398,7 @@ def _prepare(args, journal, info):
         _check(_owner(run) in (None, caller) and _matches(route, place), "Check the current leader.")
         if action != "handoff" and not args.owner_request:
             return 3, "stopped", "The current leader has no handoff instruction."
+        worktree_id = _destination(root)
     _check(choices, "No eligible next leader. Check quota and choices.")
     pin = {name: choices[0][name] for name in ("route", "agent", "model", "effort")}
     if any(value and (value.startswith("-") or not value.isprintable() or "@" in value)
@@ -387,7 +417,7 @@ def _prepare(args, journal, info):
             raise ValueError
         info["key"] = key
         if not args.rescue:
-            reported = _launch(journal, root, place["worktreeId"], _brief(args.brief_file, root), pin)
+            reported = _launch(journal, worktree_id, _brief(args.brief_file, root), pin)
             if not reported:
                 info["warning"] = "Orca did not report the model. Check the model in the invited chat."
             return 0, "invited", "Stop coordinating. Only the invited chat can accept."
@@ -435,6 +465,8 @@ def command(args):
                 _brief(args.brief_file, Path(_git("rev-parse", "--show-toplevel")).resolve())
         journal = Journal(key[:32] if key else _index(args.run))
         code, result, message = _execute(args, journal, key, info)
+    except OutsideBrief:
+        return _emit(args.json, 2, "invalid", "Use a brief file inside the current Git worktree.")
     except Exception as error:
         if journal and journal.pending:
             code, result = 4, "uncertain"
