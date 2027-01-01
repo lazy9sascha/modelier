@@ -44,11 +44,12 @@ class Reservations(CliCase):
 
     def args(self, rows=None):
         return ("--policy", self.file(self.data, "menu.json"), "--usage",
-                self.file(self.rows if rows is None else rows), "--now", TIME)
+                self.file(self.rows if rows is None else rows))
 
     def pick(self, *flags, rows=None, code=0):
-        return self.result(self.rows if rows is None else rows, *flags,
-                           policy=self.file(self.data, "menu.json"), code=code)
+        actual, out, err = self.route(*self.args(rows), *flags, "--json")
+        self.assertEqual((actual, err), (code, ""))
+        return json.loads(out)
 
     def command(self, *args):
         code, out, err = self.main(*args, "--json")
@@ -75,8 +76,23 @@ class Reservations(CliCase):
         self.data["settings"]["reservations"] = dict(config, tiers={"fast": {"5h": 2}})
         self.assert_error(self.route(*self.args(), "--reserve"), "tiers.standard")
         self.data["settings"]["reservations"] = dict(config, tiers={"standard": {"5h": 2}})
-        self.assert_error(self.route(*self.args(), "--reserve"), "percentage")
+        self.assert_error(self.route(*self.args(), "--reserve"), "percentage for pool pear, window weekly")
         self.assertFalse(self.state.exists())
+
+    def test_missing_percentage_names_the_extra_pool_and_window(self):
+        self.data["routes"]["pear"]["extra_pools"] = ["vine"]
+        self.data["settings"]["pools"]["vine"] = {}
+        rows = [reading("pear", 5), reading("vine", 8, "monthly")]
+        self.assert_error(self.route(*self.args(rows), "--reserve"), "pool vine, window monthly")
+        self.assertFalse(self.state.exists())
+
+    def test_reserve_rejects_test_time_without_pruning(self):
+        self.pick("--reserve")
+        before = self.state.read_bytes()
+        result = self.route(*self.args(), "--reserve", "--now", "2031-01-01T00:00:00Z")
+        self.assert_error(result, "--reserve cannot be used with --now")
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertEqual(self.pick("--now", TIME)["primary"]["pool"], "plum")
 
     def test_no_config_ignores_state_and_output_is_unchanged(self):
         args = self.args()
@@ -98,6 +114,13 @@ class Reservations(CliCase):
             result = self.result(self.rows, tier="fast", policy=self.file(self.data, "menu.json"))
             self.assertEqual(result["primary"]["pool"], "plum")
 
+    def test_relative_state_home_is_ignored(self):
+        with mock.patch.dict(os.environ, XDG_STATE_HOME="relative"):
+            path = self.folder / ".local" / "state" / "modelier" / "reservations.json"
+            self.assertEqual(reservations._path(), path)
+            self.pick("--reserve")
+            self.assertTrue(path.is_file())
+
     def test_reserve_show_release_and_no_selection(self):
         self.assertEqual(self.main("reservations"), (0, "no open reservations\n", ""))
         self.assertIsNone(self.pick("--reserve", rows=[], code=3)["primary"])
@@ -110,7 +133,7 @@ class Reservations(CliCase):
         self.assertEqual(self.state.read_bytes(), content)
         self.assertEqual(self.command("reservations")["reservations"], [
             dict(id=ident, tier="standard", created_ts=NOW, expires_ts=NOW + 120,
-                 pools={"pear": {"weekly": 10}})])
+                 pools={"pear": {"weekly": 10, "5h": 7.5}}, unobserved={"pear": ["5h"]})])
         self.assertIn(ident, self.main("reservations")[1])
         code, out, err = self.route(*self.args(), "--reserve")
         self.assertEqual((code, err), (0, ""))
@@ -132,11 +155,48 @@ class Reservations(CliCase):
         with mock.patch("time.time", return_value=NOW + 120):
             self.assertEqual(self.command("reservations")["reservations"], [])
         self.assertEqual(len(json.loads(self.state.read_text())), 1)
-        args = self.args()[:-2]
+        args = self.args()
         with mock.patch("time.time", return_value=NOW + 120):
             result = self.command("route", *args, "--tier", "standard", "--domain", "coding", "--reserve")
         self.assertEqual(result["primary"]["pool"], "pear")
         self.assertEqual(len(json.loads(self.state.read_text())), 1)
+
+    def test_absent_window_counts_once_it_appears_and_cannot_settle(self):
+        amounts = {"weekly": 2, "5h": 30}
+        self.data["settings"]["reservations"]["tiers"]["standard"] = amounts
+        rows = [reading("pear", 20), reading("plum", 60), reading("plum", 20, "5h")]
+        ids = []
+        for _ in range(4):
+            result = self.pick("--reserve", rows=rows)
+            self.assertEqual(result["primary"]["pool"], "pear")
+            self.assertNotIn("5h", result["primary"]["reason"])
+            self.assertEqual(len(result["warnings"]), 1)
+            self.assertIn("pear, window 5h", result["warnings"][0])
+            ids.append(result["reservation_id"])
+        for item in self.command("reservations")["reservations"]:
+            self.assertEqual(item["pools"], {"pear": amounts})
+        rows.append(reading("pear", 5, "5h"))
+        final = [dict(row, observed_ts=NOW + 1, included_reservations=ids) for row in rows]
+        with mock.patch("time.time", return_value=NOW + 1):
+            result = self.pick("--reserve", rows=final)
+            self.assertEqual(result["primary"]["pool"], "plum")
+            self.assertEqual(result["rejected"][0]["reason"], "pool_RED")
+            self.assertEqual(result["warnings"], [])
+            self.assertEqual(len(self.command("reservations")["reservations"]), 5)
+            self.assertTrue(self.command("release", ids[0])["released"])
+            self.assertTrue(self.command("release", ids[1])["released"])
+            pear = [row for row in final if row["pool"] == "pear"]
+            self.assertIn("5h 65%", self.pick(rows=pear)["primary"]["reason"])
+        with mock.patch("time.time", return_value=NOW + 120):
+            self.assertIn("5h 5%", self.pick(rows=final)["primary"]["reason"])
+
+    def test_release_before_a_new_reading_stops_counting_immediately(self):
+        rows = [reading("pear", 78, observed=NOW - 300), reading("plum", 82)]
+        ident = self.pick("--reserve", rows=rows)["reservation_id"]
+        self.assertEqual(self.pick(rows=rows)["primary"]["pool"], "plum")
+        self.command("release", ident)
+        self.assertEqual(self.pick(rows=rows)["primary"]["reason"], "weekly 78%")
+        self.assertEqual(self.pick(rows=[reading("pear", 88), rows[1]])["primary"]["pool"], "plum")
 
     def test_all_pools_privacy_permissions_and_no_percentages(self):
         self.data["routes"]["pear"]["extra_pools"] = ["vine", "garden", "seed", "sky"]
@@ -147,8 +207,12 @@ class Reservations(CliCase):
         result = self.pick("--reserve", rows=rows)
         self.assertTrue(result["primary"]["blind"])
         item, = json.loads(self.state.read_text())
-        self.assertEqual(set(item), {"id", "tier", "created_ts", "expires_ts", "pools"})
-        self.assertEqual(item["pools"], {"pear": {"weekly": 10}, "vine": {"5h": 7.5},
+        self.assertEqual(set(item), {"id", "tier", "created_ts", "expires_ts", "pools", "unobserved"})
+        self.assertEqual(item["unobserved"], {"pear": ["5h"], "vine": ["weekly"]})
+        self.assertEqual(len(result["warnings"]), 2)
+        self.assertIn("vine, window weekly", result["warnings"][1])
+        amounts = {"weekly": 10, "5h": 7.5}
+        self.assertEqual(item["pools"], {"pear": amounts, "vine": amounts,
                                          "garden": {}, "seed": {}, "sky": {}})
         self.assertNotIn(MARKER, self.state.read_text())
         if os.name == "posix":
@@ -162,15 +226,16 @@ class Reservations(CliCase):
     def test_only_explicit_final_use_on_all_fresh_window_bases_settles(self):
         self.data["routes"]["pear"]["extra_pools"] = ["vine"]
         self.data["settings"]["pools"]["vine"] = {}
-        rows = [reading("pear", 10), reading("pear", 10, "5h"), reading("vine", 10)]
+        rows = [reading("pear", 10), reading("pear", 10, "5h"), reading("vine", 10), reading("vine", 10, "5h")]
         ident = self.pick("--reserve", rows=rows)["reservation_id"]
         newer = [dict(row, used_pct=30, observed_ts=NOW + 1) for row in rows]
         final = [dict(row, included_reservations=[ident]) for row in newer]
         policy = parse_policy(self.data)
 
         def select(batch, **options):
-            return reservations.route(policy, "standard", "coding",
-                                      lambda: dict(readings=batch, problems=[]), NOW + 2, **options)
+            with mock.patch("time.time", return_value=NOW + 2):
+                return reservations.route(policy, "standard", "coding",
+                                          lambda: dict(readings=batch, problems=[]), **options)
 
         for batch in (newer, final[:2] + newer[2:], [dict(row, observed_ts=NOW) for row in final],
                       [dict(row, included_reservations=ident) for row in final],
@@ -237,6 +302,7 @@ class Reservations(CliCase):
         item, = json.loads(self.state.read_bytes())
         for damaged in (b"\xff", b"{", b"{}", b'[{"id":1,"id":2}]', json.dumps([item, item]).encode(),
                         json.dumps([dict(item, text=MARKER)]).encode(),
+                        json.dumps([dict(item, unobserved={"pear": ["other"]})]).encode(),
                         json.dumps([dict(item, pools={"pear": {"weekly": -1}})]).encode()):
             self.state.write_bytes(damaged)
             result = self.pick()
@@ -290,6 +356,7 @@ class Reservations(CliCase):
         child = """
 import sys, time
 from modelier import cli, reservations
+time.time = lambda: 1893456000
 read = reservations._read
 def slow(*args):
     items = read(*args)

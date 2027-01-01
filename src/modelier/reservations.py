@@ -13,7 +13,7 @@ import time
 from .choice_commands import EditError, _locked, _replace
 from .grade import grade_pool
 from .policy import (MAX_RESERVATION_SECONDS, TIERS, PolicyError, _items, _mapping, _number, _object,
-                     _percentages, _read_json, _text)
+                     _percentages, _read_json, _text, _unique, _window_name)
 from .route import _MAX_NOW, _MIN_NOW, _check_clock, _grade, select_route
 
 
@@ -27,14 +27,16 @@ class ReservationError(Exception):
 
 
 def _path():
-    root = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
-    return Path(root) / "modelier" / "reservations.json"
+    root = Path(os.environ.get("XDG_STATE_HOME", ""))
+    if not root.is_absolute():
+        root = Path.home() / ".local" / "state"
+    return root / "modelier" / "reservations.json"
 
 
 def _validate(items):
     seen = set()
     for item, field in _items(items, "reservations", empty=True):
-        _object(item, field, _FIELDS)
+        _object(item, field, _FIELDS, ("unobserved",))
         ident = _text(item["id"], field)
         if not _ID.fullmatch(ident) or ident in seen or item["tier"] not in TIERS:
             raise ReservationError(_BAD_FILE)
@@ -46,6 +48,9 @@ def _validate(items):
         for pool, windows in item["pools"].items():
             _text(pool, field)
             if not all(_percentages(windows, field).values()):
+                raise ReservationError(_BAD_FILE)
+        for pool, names in _mapping(item.get("unobserved", {}), field).items():
+            if not set(_unique(names, field, _window_name)) <= item["pools"].get(pool, {}).keys():
                 raise ReservationError(_BAD_FILE)
 
 
@@ -108,6 +113,9 @@ def _included(policy, readings, now, max_age):
 
 
 def _settled(item, reports):
+    if item.get("unobserved"):
+        # A window without an initial reading lasts until release or expiry.
+        return False
     keys = [(item["id"], pool, name) for pool, windows in item["pools"].items() for name in windows]
     return bool(keys) and all(reports.get(key, 0) > item["created_ts"] for key in keys)
 
@@ -127,24 +135,33 @@ def _new(policy, tier, primary, readings, now):
     config = policy["settings"]["reservations"]
     amounts = config["tiers"][tier]
     route = policy["routes"][primary["route"]]
-    pools = {}
+    pools, unobserved = {}, {}
     for pool in (route["pool"], *route["extra_pools"]):
         windows = grade_pool(pool, readings, policy["settings"], now)["windows"]
-        pools[pool] = {}
-        for name, window in windows.items():
-            if window["used_pct"] is None:
-                continue
+        known = {name for name, window in windows.items() if window["used_pct"] is not None}
+        if not known:  # unmetered, balance only or blind
+            pools[pool] = {}
+            continue
+        for name in sorted(known):
             if name not in amounts:
                 raise ReservationError(f"To reserve quota, give settings.reservations.tiers.{tier} "
-                                       "a percentage for each selected window.")
-            pools[pool][name] = amounts[name]
-    return {"id": secrets.token_hex(12), "tier": tier, "created_ts": now,
+                                       f"a percentage for pool {pool}, window {name}.")
+        pools[pool] = dict(amounts)
+        missing = [name for name in amounts if name not in known]
+        if missing:
+            unobserved[pool] = missing
+    item = {"id": secrets.token_hex(12), "tier": tier, "created_ts": now,
             "expires_ts": now + config["ttl_seconds"], "pools": pools}
+    if unobserved:
+        item["unobserved"] = unobserved
+    return item
 
 
 def route(policy, tier, domain, read_usage, now=None, *, reserve=False, **options):
     """Check the request before starting usage programs. Never run them under the lock."""
     config = policy["settings"].get("reservations")
+    if reserve and now is not None:
+        raise ReservationError("--reserve cannot be used with --now.")
     if reserve and (not config or tier not in config["tiers"]):
         raise ReservationError("To reserve quota, set settings.reservations.ttl_seconds "
                                f"and settings.reservations.tiers.{tier} in the policy.")
@@ -183,6 +200,10 @@ def _select(policy, tier, domain, readings, now, reserve, options):
             item = _new(policy, tier, result["primary"], readings, now)
             _save(path, [*items, item])
             result["reservation_id"] = item["id"]
+            for pool, names in item.get("unobserved", {}).items():
+                for name in names:
+                    result["warnings"].append(f"Pool {pool}, window {name} has no reading. "
+                                              "The reservation is saved but cannot count yet.")
         return result
 
 

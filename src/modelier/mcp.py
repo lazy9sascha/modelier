@@ -10,7 +10,8 @@ from .policy import DOMAINS, TIERS, PolicyError
 
 _MAX_LINE = 1024 * 1024
 _VERSIONS = ("2025-11-25", "2025-06-18")
-_INSTRUCTIONS = ("Call route before starting a worker. For a review, pass the route IDs of "
+_INSTRUCTIONS = ("Call route before starting a worker. If the policy has reservations, set "
+                 "reserve to true for a real start. For a review, pass the route IDs of "
                  "all authors in author to exclude their vendors. If primary is null, "
                  "no route is available. Call status to inspect quota and all policy cells. "
                  "Call leader to see if a leader must hand off. Call failover when a worker "

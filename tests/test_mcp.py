@@ -86,6 +86,8 @@ class McpCase(unittest.TestCase):
             self.assertEqual(result["capabilities"], {"tools": {}})
             self.assertEqual(result["serverInfo"]["name"], "modelier")
             self.assertLess(len(result["instructions"]), 600)
+            self.assertIn("If the policy has reservations, set reserve to true for a real start.",
+                          result["instructions"])
             for word in ("route", "worker", "author", "review"):
                 self.assertIn(word, result["instructions"])
             self.assertEqual((ping["id"], ping["result"]), ("fruit", {}))
