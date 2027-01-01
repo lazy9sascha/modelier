@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { fullName, modelNames, poolName, reasonText } from './names.ts'
+import { fullName, modelNames, poolName, poolNames, reasonText } from './names.ts'
 
 const on = (model: string, agent = 'bistro-cli') => ({ model, agent })
 
@@ -36,6 +36,36 @@ test('gives a readable name to an ID that a rule knows in full', () => {
       'GLM 9.3'
     ]
   )
+})
+
+test('gives a readable name to another ID that a rule knows in full', () => {
+  assert.deepEqual(
+    names(
+      'gemini-pro-orchestrator',
+      'gemini-pro-orchestrator-neon',
+      'gemini-pro-orchestrator-argon',
+      'step-5',
+      'hy4-flash'
+    ),
+    [
+      'Gemini Pro Orchestrator',
+      'Gemini Pro Orchestrator (Neon)',
+      'Gemini Pro Orchestrator (Argon)',
+      'Step 5',
+      'HY4 Flash'
+    ]
+  )
+})
+
+test('shows an ID with more words than a rule knows as it is', () => {
+  const ids = [
+    'gemini-pro-orchestrator-x',
+    'gemini-pro-orchestrator-neon-x',
+    'gemini-pro-orchestrator-argon-x',
+    'step-5-flash',
+    'hy4-flash-x'
+  ]
+  assert.deepEqual(names(...ids), ids)
 })
 
 test('shows an ID that no rule knows without its provider prefix', () => {
@@ -129,6 +159,17 @@ test('gives each known service a readable name', () => {
     constructor: 'constructor'
   }
   for (const [id, name] of Object.entries(ids)) assert.equal(poolName(id), name)
+})
+
+test('gives each pool in one list a readable name', () => {
+  const ids = ['claude', 'codex', 'grok', 'bistro']
+  assert.deepEqual(ids.map(poolNames(ids)), ['Claude', 'Codex', 'Grok', 'bistro'])
+  assert.deepEqual(['codex', 'codex'].map(poolNames(['codex', 'codex'])), ['Codex', 'Codex'])
+})
+
+test('shows the full pool ID if its name is the name of a different ID', () => {
+  const ids = ['codex', 'Codex']
+  assert.deepEqual(ids.map(poolNames(ids)), ids)
 })
 
 test('names the services in the reason of a route', () => {

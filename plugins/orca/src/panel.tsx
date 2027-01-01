@@ -27,7 +27,7 @@ import {
   type PanelContext,
   type Tone
 } from 'orca'
-import { fullName, modelNames, poolName, reasonText, type Model } from './names.ts'
+import { fullName, modelNames, poolName, poolNames, reasonText, type Model } from './names.ts'
 import type { Cell, Leader, Pool, ReadError, Route, State, Status, Window } from './protocol.ts'
 import { gradeText, problemText, tierText, windowText, words, type Words } from './words.ts'
 
@@ -336,8 +336,7 @@ function WindowUse({ t, pool, window }: { t: Words; pool: string; window: Window
   )
 }
 
-function PoolCard({ t, pool }: { t: Words; pool: Pool }) {
-  const title = poolName(pool.pool)
+function PoolCard({ t, pool, title }: { t: Words; pool: Pool; title: string }) {
   return (
     <Card key={pool.pool} title={title}>
       <Stack gap="sm">
@@ -469,7 +468,11 @@ export default function Panel() {
           <Tab value="usage" label={t.usage}>
             <Stack gap="sm">
               {redLast(data.pools).map((pool) => (
-                <PoolCard t={t} pool={pool} />
+                <PoolCard
+                  t={t}
+                  pool={pool}
+                  title={poolNames(data.pools.map((each) => each.pool))(pool.pool)}
+                />
               ))}
               {data.pools.length === 0 && (
                 <Text muted size="sm">

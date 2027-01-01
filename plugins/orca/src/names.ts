@@ -16,9 +16,15 @@ const RULES: [RegExp, (...parts: (string | undefined)[]) => string][] = [
   ],
   [form('gpt-#(?:-([a-z]+))?'), (v, name) => `GPT-${v}${name ? ` ${title(name)}` : ''}`],
   [form('gemini-#-([a-z]+)'), (v, name) => `Gemini ${v} ${title(name!)}`],
+  [
+    /^gemini-pro-orchestrator(?:-(neon|argon))?$/,
+    (name) => `Gemini Pro Orchestrator${name ? ` (${title(name)})` : ''}`
+  ],
   [form('grok-#'), (v) => `Grok ${v}`],
   [form('deepseek-v#-([a-z]+)'), (v, name) => `DeepSeek V${v} ${title(name!)}`],
-  [form('glm-#(?:-([a-z]+))?'), (v, name) => `GLM ${v}${name ? ` ${title(name)}` : ''}`]
+  [form('glm-#(?:-([a-z]+))?'), (v, name) => `GLM ${v}${name ? ` ${title(name)}` : ''}`],
+  [form('step-#'), (v) => `Step ${v}`],
+  [/^hy4-flash$/, () => 'HY4 Flash']
 ]
 
 function readable(bare: string): string {
@@ -84,6 +90,15 @@ const POOLS: Record<string, string> = {
 
 /** An ID that is not in the table stays as it is. */
 export const poolName = (id: string): string => (Object.hasOwn(POOLS, id) ? POOLS[id] : id)
+
+/** The name for each of `ids`. Two different IDs never have the same name. */
+export function poolNames(ids: string[]): (id: string) => string {
+  const names = new Map([...new Set(ids)].map((id) => [id, poolName(id)]))
+  const count = new Map<string, number>()
+  for (const name of names.values()) count.set(name, (count.get(name) ?? 0) + 1)
+  for (const [id, name] of names) if (count.get(name)! > 1) names.set(id, id)
+  return (id) => names.get(id) ?? poolName(id)
+}
 
 /** The reason of a route: the first pool, then `; <pool>: <reason>` for each extra pool. */
 export function reasonText(reason: string): string {
