@@ -37,11 +37,13 @@ if action == "list":
     def usage(name, used):
         if used is None:
             return dict(provider=name, status="unavailable")
-        return dict(provider=name, status="ok", updatedAt=time.time()*1000, weekly=dict(usedPercent=used))
+        return dict(provider=name, status="ok", updatedAt=time.time()*1000, weekly=dict(usedPercent=used),
+                    session=dict(usedPercent=used, windowMinutes=300) if name=="bistro" else None)
     respond(rateLimits={name:usage(name, value) for name, value in json.loads(os.environ["USAGE"]).items()},
             accountId="PRIVATE ACCOUNT")
 assert arg("--environment") == "local"
 root = str(Path.cwd())
+worktree = "repo::" + root + os.environ.get("FAKE_WORKTREE_SUFFIX", "")
 holder = Path("owner").read_text()
 run = dict(id="run_sample", coordinator_handle="orca_session_id:" + holder,
            consumer_generation=1 if holder=="old" else 2)
@@ -55,11 +57,16 @@ if action == "show":
         error()
     kind = "terminal" if fault=="terminal-caller" else "chat"
     agent = "ash" if who=="old" else ("elm" if who=="third" else "fir")
-    place = dict(orcaSessionId=who, kind=kind, agent=agent, worktreeId="repo::"+root,
-                 model=agent+"-one", state="working" if who!="old" or fault=="busy" else "done")
-    place["worktreeId"] += os.environ.get("FAKE_WORKTREE_SUFFIX", "")
-    if fault in ("unknown-model","receipt-model"):
-        del place["model"]
+    if fault=="bistro":
+        agent = "bistro-cli" if who=="old" else "cellar-cli"
+    place = dict(orcaSessionId=who, kind=kind, agent=agent, worktreeId=worktree,
+                 state="working" if who!="old" or fault=="busy" else "done")
+    if fault=="wrong-show-model" and who=="new":
+        place["model"] = "fir-two"
+    if fault=="wrong-old-model" and who=="old":
+        place["model"] = "ash-two"
+    if fault=="other-workspace" and who=="new":
+        place["worktreeId"] = "repo::" + root
     if fault=="wrong-tree":
         place["worktreeId"] = "repo::/"
     if fault=="busy-main":
@@ -101,7 +108,7 @@ if action in ("launch","run-use"):
             error(**{"operationId" if action=="launch" else "orchestrationRequestId": "same-id"})
         assert arg(flag)=="same-id" and data["retry"]=="same-id"
     if action=="launch":
-        assert arg("--surface")=="chat" and arg("--worktree")=="path:"+root
+        assert arg("--surface")=="chat" and arg("--worktree")=="id:"+worktree
         outcome = dict(kind="terminal" if fault=="terminal" else "structured",
                        sessionId="third" if arg("--agent")=="elm" else "new")
         if fault=="wrong-model":
@@ -110,7 +117,10 @@ if action in ("launch","run-use"):
             outcome["effort"]="minimal"
         if fault=="receipt-model":
             outcome["effective"]={"model":arg("--model")}
-        respond(outcome=outcome, worktreeId="repo::/" if fault=="launch-tree" else "repo::"+root,
+        if fault=="other-workspace":
+            worktree = "repo::" + root
+        respond(outcome=outcome, worktreeId="repo::/" if fault=="launch-tree" else worktree,
+                receipt={"mode":"structured","preferred":"chat","reason":"requested","detail":"chat"},
                 prompt={"outcome":"failed" if fault=="delivery" else "journaled"})
     respond(run=dict(run, consumer_generation=2, coordinator_handle=caller),
             previousCoordinator=dict(address="orca_session_id:" + ("other" if fault=="previous" else "old"),
@@ -222,6 +232,18 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.call(*self.start), plain)
         self.assertFalse(self.state.exists())
         self.assertFalse(self.changes())
+        key = self.invite()
+        launch, = self.changes()
+        self.assertEqual(launch[launch.index("--worktree") + 1],
+                         "id:repo::" + str(self.tree) + self.env["FAKE_WORKTREE_SUFFIX"])
+        self.assertEqual(self.accept(key)["result"], "moved")
+
+    def test_launch_into_other_workspace_at_same_path(self):
+        self.env["FAKE_WORKTREE_SUFFIX"] = "::workspace:" + "ab-012" * 6
+        result = self.call(*self.start, "--apply", fault="other-workspace", code=4)
+        self.assertEqual(result["result"], "uncertain")
+        self.accept(result["key"], code=3)
+        self.assertEqual(len(self.changes()), 1)
 
     def test_invalid_folder_workspace_suffix(self):
         suffix = "::workspace:" + "ab-012" * 6
@@ -241,7 +263,10 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(plan["result"], "plan")
         self.assertFalse(self.state.exists())
         self.assertFalse(self.changes())
-        key = self.invite(fault="hidden")
+        invitation = self.call(*self.start, "--apply", fault="hidden")
+        self.assertEqual(invitation["result"], "invited")
+        self.assertIn("model", invitation["warning"])
+        key = invitation["key"]
         launch, = self.changes()
         for flag, value in [("--model", "fir-one"), ("--effort", "high"), ("--agent", "fir")]:
             self.assertEqual(launch[launch.index(flag)+1], value)
@@ -285,8 +310,9 @@ class HandoffTests(unittest.TestCase):
     def test_model_from_receipt_and_explicit_current(self):
         self.policy["routes"]["shade"] = dict(agent="ash", model="ash-two", pool="ash", vendor="ash")
         self.save_policy()
-        key = self.invite(fault="receipt-model")
-        self.assertEqual(self.accept(key, fault="receipt-model")["result"], "moved")
+        invitation = self.call(*self.start, "--apply", fault="receipt-model")
+        self.assertNotIn("warning", invitation)
+        self.assertEqual(self.accept(invitation["key"])["result"], "moved")
 
     def test_accept_rechecks_quota_and_policy(self):
         key = self.invite()
@@ -295,6 +321,16 @@ class HandoffTests(unittest.TestCase):
         self.usage["fir"] = 10
         self.policy["leaders"][1]["effort"] = "medium"
         self.save_policy()
+        self.accept(key, code=3)
+        self.assertEqual(len(self.changes()), 1)
+
+    def test_conflict_first_reported_by_invited_chat(self):
+        key = self.invite()
+        self.call("--accept", key, caller="new", fault="wrong-show-model", code=3)
+        self.assertEqual(self.journal()["state"], "invited")
+        result = self.accept(key, fault="wrong-show-model", code=4)
+        self.assertEqual(result["result"], "uncertain")
+        self.assertEqual(self.journal()["state"], "uncertain")
         self.accept(key, code=3)
         self.assertEqual(len(self.changes()), 1)
 
@@ -318,7 +354,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(len(self.changes()), 1)
 
     def test_uncertain_launch(self):
-        for fault in ("terminal", "wrong-model", "unknown-model", "wrong-effort",
+        for fault in ("terminal", "wrong-model", "wrong-show-model", "wrong-effort",
                       "delivery", "lost-launch", "broken-launch", "twice-launch", "lost-show",
                       "launch-tree", "unsafe"):
             with self.subTest(fault=fault):
@@ -355,7 +391,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(retry, use + ["--retry-request", "same-id"])
 
     def test_rescue(self):
-        for fault in ("worker", "busy", "busy-main", "no-holder", "already"):
+        for fault in ("worker", "busy", "busy-main", "no-holder", "already", "wrong-old-model", "wrong-show-model"):
             self.call(*self.rescue, "--apply", caller="new", fault=fault, code=3)
         self.env["ORCA_TERMINAL_HANDLE"] = "structworker_fake"
         self.call(*self.rescue, "--apply", caller="new", code=3)
@@ -367,6 +403,26 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(result["result"], "moved")
         self.assertIn("Stop the old chat", result["warning"])
         self.assertEqual([x[1] for x in self.changes()], ["run-use"])
+
+    def test_rescue_uses_explicit_current_and_selected_leader_for_shared_agents(self):
+        example = Path(__file__).resolve().parents[1] / "examples" / "policy.json"
+        self.policy = json.loads(example.read_text())
+        self.usage = dict(bistro=96, cellar=10, market=10, market_direct=10)
+        args = ["--rescue", "--run", "run_sample", "--current", "chef"]
+        for extra in (False, True):
+            if extra:
+                self.policy["routes"]["server"] = dict(self.policy["routes"]["sommelier"], model="cellar-two")
+                self.policy["leaders"].append({"route": "server"})
+            self.save_policy()
+            result = self.call(*args, caller="new", fault="bistro")
+            self.assertEqual(result["result"], "plan")
+            self.assertEqual(result["next"]["route"], "sommelier")
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.changes())
+
+    def test_rescue_cannot_substitute_an_alternative_for_the_selected_leader(self):
+        self.call(*self.rescue, "--apply", caller="third", code=3)
+        self.assertFalse(self.changes())
 
     def test_rescue_proof(self):
         self.policy["leaders"][0]["stop_from"] = {"weekly": 30}

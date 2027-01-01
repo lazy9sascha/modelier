@@ -271,12 +271,6 @@ def _matches(item, *sources):
     return True
 
 
-def _rescue_route(policy, place):
-    matches = [name for name, route in policy["routes"].items() if _matches(route, place)]
-    _check(len(matches) == 1, "Check the model of each rescue chat.")
-    return matches[0]
-
-
 def _brief(path, root):
     file = Path(path)
     name = file.resolve(strict=True).relative_to(root).as_posix()
@@ -286,11 +280,12 @@ def _brief(path, root):
     return name
 
 
-def _launch(journal, root, brief, item):
+def _launch(journal, root, worktree_id, brief, item):
+    """Invite the selected leader and return whether Orca reported its model."""
     prompt = (f'Read the brief file "./{brief}". Run modelier handoff --accept {journal.data["key"]} '
               '--apply --json. Coordinate only if it succeeds with result moved.')
     args = ["agent", "launch", "--agent", item["agent"], "--model", item["model"],
-            "--surface", "chat", "--worktree", "path:" + str(root), "--prompt", prompt]
+            "--surface", "chat", "--worktree", "id:" + worktree_id, "--prompt", prompt]
     if item["effort"] is not None:
         args.extend(["--effort", item["effort"]])
     journal.save("uncertain", step="launch")
@@ -301,15 +296,15 @@ def _launch(journal, root, brief, item):
     _check(new != journal.data["old"], "Orca returned the old leader.")
     journal.save("uncertain", new=new)
     place = _chat(new, root)
-    _check(result.get("worktreeId", place["worktreeId"]) == place["worktreeId"],
+    _check(result.get("worktreeId", worktree_id) == place["worktreeId"] == worktree_id,
            "Orca reported a different worktree.")
     receipt = result.get("receipt", {})
     sources = [place, outcome, result, receipt, receipt.get("effective", {}), result.get("effective", {}),
                outcome.get("effective", {})]
-    _check(_matches(item, *sources) and any(s.get("model") for s in sources),
-           "Orca returned a different or unconfirmed model or effort. Inspect the new chat.")
+    _check(_matches(item, *sources), "Orca returned a different agent, model or effort.")
     _check(result["prompt"]["outcome"] == "journaled", "Orca did not confirm the prompt.")
     journal.save("invited")
+    return any(source.get("model") for source in sources)
 
 
 def _take(journal):
@@ -338,6 +333,10 @@ def _prepare(args, journal, info):
     route = policy["routes"][current]
     if args.accept:
         _check(data["state"] == "invited" and caller == data["new"], "Only the invited chat can accept.")
+        if not _matches(data["pin"], place):
+            if args.apply:
+                journal.save("uncertain")
+            raise Stop("Orca returned a different agent, model or effort.")
     exclude = data["exclude"] if args.accept else args.exclude
     action, choices = _selection(policy, current, exclude, args.rescue, args.limit_reached)
     info["action"] = action
@@ -349,8 +348,8 @@ def _prepare(args, journal, info):
             old = data["old"]
             _check(run["consumer_generation"] == data["generation"] and _owner(run) in (None, old),
                    "The Run owner changed. Check both chats.")
-            choices = [item for item in choices if _matches(item, place)
-                       and all(item[name] == data["pin"][name] for name in ("route", "agent", "model", "effort"))]
+            choices = [item for item in choices
+                       if all(item[name] == data["pin"][name] for name in ("route", "agent", "model", "effort"))]
         else:
             info["warning"] = _WARNING
             if (not _owner(run) and data.get("state") == "moved"
@@ -359,13 +358,11 @@ def _prepare(args, journal, info):
             else:
                 old = _old_chat(run)
             chat = _chat(old, root)
-            _check(_rescue_route(policy, chat) == current, "Check the route of the old chat.")
+            _check(_matches(route, chat), "Check the route of the old chat.")
             _check(old != caller and chat["state"] in ("done", "idle")
                    and chat.get("mainAgentState", chat["state"]) in ("done", "idle"),
                    "The old chat must match the route and have no active turn.")
-            target = _rescue_route(policy, place)
-            choices = [item for item in choices if item["route"] == target and _matches(item, place)]
-            _check(len(choices) == 1, "Use a chat that identifies one eligible leader.")
+            _check(choices and _matches(choices[0], place), "Use a chat for the selected next leader.")
     else:
         old = caller
         run = _run(args.run, "run-current")
@@ -390,7 +387,9 @@ def _prepare(args, journal, info):
             raise ValueError
         info["key"] = key
         if not args.rescue:
-            _launch(journal, root, _brief(args.brief_file, root), pin)
+            reported = _launch(journal, root, place["worktreeId"], _brief(args.brief_file, root), pin)
+            if not reported:
+                info["warning"] = "Orca did not report the model. Check the model in the invited chat."
             return 0, "invited", "Stop coordinating. Only the invited chat can accept."
         journal.data["new"] = caller
     info.update(_take(journal))

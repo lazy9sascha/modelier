@@ -682,23 +682,32 @@ that action check. Use the first eligible leader. No form permits paid overflow.
 F must be a regular file inside this worktree, at most 65536 bytes. Its final component cannot be a
 symbolic link. Its resolved relative path can contain up to 512 letters, digits, underscores, spaces,
 dots, slashes and hyphens. Modelier checks no content. Keep the file available until the new leader reads it.
-One `agent launch` asks for the selected agent and model, effort if specified, `--surface chat` and the
-current worktree. Its fixed prompt gives the relative brief path and the accept command with K.
-It permits coordination only after `moved`. The result must identify a new structured chat, give
-`journaled` for prompt delivery and confirm the selected model in the launch result or `agent show`.
-Any conflicting agent, model or specified effort stops the transfer. When invited, the outgoing chat
-must stop coordinating.
+One `agent launch` asks for the selected agent and model, effort if specified, `--surface chat` and
+`--worktree id:<worktreeId>`. Use the full ID from the outgoing chat's `agent show` reply. Keep the
+folder workspace suffix because several workspaces can share a Git root. The new chat and any
+worktree ID in the launch reply must match that full ID.
+The fixed prompt gives the relative brief path and the accept command with K. It permits coordination
+only after `moved`. The result must identify a new structured chat and give `journaled` for prompt
+delivery. If neither the launch reply nor `agent show` gives the model, return `invited` with a
+`warning`. Check the model in the invited chat. A reported agent, model or specified effort that
+conflicts with the plan leaves the journal `uncertain` and prevents acceptance. When invited, the
+outgoing chat must stop coordinating.
 
 **Accept.** K identifies one invitation. Only its recipient can take R. The caller must be an unbound
 chat, because `run-use` can release its other Runs. Check the old generation and any visible owner
-with `run-show`. Check that the original route, agent, model and effort are still eligible.
+with `run-show`. Check that the original route, agent, model and effort are still eligible. An omitted
+model permits acceptance. A conflict reported by the invited chat during `--accept K --apply` marks
+the journal `uncertain` before any change to the Run.
 Use `run-use --id R` and then `run-current`. Require the old address and generation in
 `previousCoordinator`, the same Run and a matching higher generation in both replies, and no other
 visible owner. Show open task IDs and statuses, active dispatches and the Git branch and changes.
 Include connected workers and follow the pages. Use the dispatch status, because a finished worker
 can still have an active terminal.
 
-**Rescue.** Use a different, unbound non-worker chat that matches one eligible leader.
+**Rescue.** Use a different, unbound non-worker chat for the first eligible leader. Use `--current`
+for the old route and leader selection for the new route, even when an agent has several models.
+Check each chat's agent and any reported model against its route. Do not substitute another route
+based on the chat fields.
 Require a RED main, extra or direct veto pool of the old route, or `--limit-reached` with the same
 meaning as in [failover](#failover-command). A 429 response, timeout, login error or lost process
 does not qualify. A leader threshold alone cannot authorize rescue. With the flag, exclude candidates
@@ -723,8 +732,9 @@ It closes only the journal. It leaves the chats, workers and actual Run binding 
 
 **Results.** With `--json`, standard output has one object, including on error. Each object has
 `schema` 1, `result` and `message`. As available, it adds the leader `action`, `next` with
-`route`, `agent`, `model` and `effort`, the journal `key` and a rescue `warning`. A successful
-cancellation can give the chat address in `inspect`. Errors omit session and Run IDs.
+`route`, `agent`, `model` and `effort`, the journal `key` and a `warning` for rescue or an invitation
+with an unreported model. A successful cancellation can give the chat address in `inspect`.
+Errors omit session and Run IDs.
 Only `moved` gives `tasks` (id and status), `workers` (dispatch, task and state) and `git`
 (the short Git status with the branch). Text output shows the same fields.
 
@@ -739,9 +749,9 @@ Only `moved` gives `tasks` (id and status), `workers` (dispatch, task and state)
 
 - Caller identification by `status` and `ORCA_AGENT_SESSION_ID`, worker detection by the structured worker
   handle or caller flag, chat state, worktree identity and the presence of model and effort fields.
-  Some read-only replies omit the model. In this case, the outgoing leader identifies its own route
-  with `--current`. For rescue each chat must match one policy route. A launch without model
-  confirmation stays open.
+  Orca 1.4.329 can omit the model from both the launch and chat replies. In that case, the invitation
+  warns that Modelier cannot verify the actual model. Folder workspace selection by full ID also
+  needs a live launch test.
 - A chat Run can have a null `coordinator_handle`. For rescue, use a previous `moved` record of this
   generation or a single consistent root dispatch creator from active tasks created in this generation.
   Without such evidence, stop. The interpretation of these fields and generation changes needs a live test.
