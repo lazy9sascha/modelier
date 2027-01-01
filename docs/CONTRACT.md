@@ -659,6 +659,99 @@ modelier leader [--policy FILE [--choices FILE]] [--current ROUTE] [--exclude RO
 - The JSON output is the result of `select_leader` with `usage_problems`. The text output has one line for the current leader, the next leader, each alternative, each rejected leader and each usage problem.
 - Exit 0: the result is complete, also when the action is `handoff`. Exit 3: no next leader is available, and the text has the line `no next leader is available`. Exit 2: an option, the policy or the usage file is not valid, or the policy has no `leaders`.
 
+### Handoff command
+
+```sh
+modelier handoff --run R --current ROUTE --brief-file F [--exclude ROUTE]... [--owner-request] [--apply] [--json]
+modelier handoff --accept K [--apply] [--json]
+modelier handoff --rescue --run R --current ROUTE [--limit-reached] [--apply] [--json]
+modelier handoff --cancel K [--json]
+```
+
+Run the first three forms in an Orca chat in the Git worktree. Without `--apply` they only read.
+A plan reserves nothing. The fourth form closes an open journal immediately and makes no Orca call.
+Only this CLI command can transfer a Run. The MCP server, panel, hook and timers cannot start it.
+Workers continue throughout. Never create a Run or start, stop or repeat a worker during a transfer.
+
+**Invite.** Give the full Run ID and the route of the current leader. Use the default hook configuration,
+policy, choices and quota as in [leader](#leader-command). Use the same local host and state directory
+in both chats. The caller of `run-current` must hold R. For `continue`, `warn` or `unknown`, stop.
+Use `--owner-request` only when the owner directly requested the handoff. This flag bypasses only
+that action check. Use the first eligible leader. No form permits paid overflow.
+
+F must be a regular file inside this worktree, at most 65536 bytes. Its final component cannot be a
+symbolic link. Its resolved relative path can contain up to 512 letters, digits, underscores, spaces,
+dots, slashes and hyphens. Modelier checks no content. Keep the file available until the new leader reads it.
+One `agent launch` asks for the selected agent and model, effort if specified, `--surface chat` and the
+current worktree. Its fixed prompt gives the relative brief path and the accept command with K.
+It permits coordination only after `moved`. The result must identify a new structured chat, give
+`journaled` for prompt delivery and confirm the selected model in the launch result or `agent show`.
+Any conflicting agent, model or specified effort stops the transfer. When invited, the outgoing chat
+must stop coordinating.
+
+**Accept.** K identifies one invitation. Only its recipient can take R. The caller must be an unbound
+chat, because `run-use` can release its other Runs. Check the old generation and any visible owner
+with `run-show`. Check that the original route, agent, model and effort are still eligible.
+Use `run-use --id R` and then `run-current`. Require the old address and generation in
+`previousCoordinator`, the same Run and a matching higher generation in both replies, and no other
+visible owner. Show open task IDs and statuses, active dispatches and the Git branch and changes.
+Include connected workers and follow the pages. Use the dispatch status, because a finished worker
+can still have an active terminal.
+
+**Rescue.** Use a different, unbound non-worker chat that matches one eligible leader.
+Require a RED main, extra or direct veto pool of the old route, or `--limit-reached` with the same
+meaning as in [failover](#failover-command). A 429 response, timeout, login error or lost process
+does not qualify. A leader threshold alone cannot authorize rescue. With the flag, exclude candidates
+whose veto pool belongs to the old route. Check the old chat with `agent show`. Its state and any
+main agent state must be `idle` or `done`. Use the same transfer and checks as in accept.
+**Stop the old chat.** It can resume after its reset. Modelier never cancels its turn.
+
+**Journal and recovery.** Each Run has one JSON file and a separate lock in
+`$XDG_STATE_HOME/modelier/handoff`, by default `~/.local/state/modelier/handoff`. Use directory mode
+0700 and file mode 0600. K has 64 lowercase hexadecimal digits. Its first half selects the file by
+Run ID and its second half is random. Keep only the key, Run and session IDs, generation, policy
+route names and launch settings, state, step and any retry ID. Do not save account data, prompts,
+briefs or Orca receipts. Hold the lock during changes. Atomically write `uncertain` before each Orca
+change. The states `invited` and `uncertain` block a second handoff, including rescue.
+
+On a lost reply with an Orca recovery ID, retry the identical command once using only
+`--retry-launch` with the operation ID or `--retry-request` with the orchestration request ID.
+Respect a refusal to retry. Without an ID, after interruption, or if confirmation fails, inspect
+the workspace, both chats and the actual Run owner. A transfer can have taken effect even on error.
+Never launch again or bind back to resolve uncertainty. Use `--cancel K` only after inspection.
+It closes only the journal. It leaves the chats, workers and actual Run binding unchanged.
+
+**Results.** With `--json`, standard output has one object, including on error. Each object has
+`schema` 1, `result` and `message`. As available, it adds the leader `action`, `next` with
+`route`, `agent`, `model` and `effort`, the journal `key` and a rescue `warning`. A successful
+cancellation can give the chat address in `inspect`. Errors omit session and Run IDs.
+Only `moved` gives `tasks` (id and status), `workers` (dispatch, task and state) and `git`
+(the short Git status with the branch). Text output shows the same fields.
+
+| Exit | Result | Meaning |
+|---|---|---|
+| 0 | `plan`, `invited`, `moved`, `cancelled` | The requested step succeeded. Only `moved` permits the new chat to coordinate. |
+| 2 | `invalid` | Check options, configuration, brief, local files or required response fields. |
+| 3 | `stopped`, `blocked` | The leader action or a prerequisite stopped the command before an Orca change. |
+| 4 | `invited`, `uncertain` | A handoff is already open or an Orca change lacks confirmation. Inspect before proceeding. |
+
+**Orca integration limits.** Tests use a false program. The following behaviors have no real transfer test.
+
+- Caller identification by `status` and `ORCA_AGENT_SESSION_ID`, worker detection by the structured worker
+  handle or caller flag, chat state, worktree identity and the presence of model and effort fields.
+  Some read-only replies omit the model. In this case, the outgoing leader identifies its own route
+  with `--current`. For rescue each chat must match one policy route. A launch without model
+  confirmation stays open.
+- A chat Run can have a null `coordinator_handle`. For rescue, use a previous `moved` record of this
+  generation or a single consistent root dispatch creator from active tasks created in this generation.
+  Without such evidence, stop. The interpretation of these fields and generation changes needs a live test.
+- Structured launch, terminal fallback, prompt delivery, the exact model, provider billing, error IDs,
+  replay and receipt fields, and the timing of early acceptance.
+- Transfer from a live or stopped chat, the previous address, preservation of assignments and mailbox,
+  and completeness of task and worker pages. The lock covers Modelier callers sharing its state.
+  Orca offers no conditional owner check on `run-use`. Another client can change the owner or a turn
+  can resume between checks. A mismatch after the call leaves the journal open.
+
 ### Failover command
 
 ```sh

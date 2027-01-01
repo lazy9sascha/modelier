@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from datetime import datetime
 
-from . import choice_commands, hook, mcp, reservations, status
+from . import choice_commands, handoff, hook, mcp, reservations, status
 from .choices import add_choices, apply_choices, load_choices
 from .failover import select_failover
 from .leader import select_leader
@@ -42,6 +42,8 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     try:
         args = _parse_args(argv)
+        if args.command == "handoff":
+            return handoff.command(args)
         if args.command == "mcp":
             return mcp.run(args.config)
         if args.command == "status":
@@ -74,6 +76,8 @@ def main(argv=None) -> int:
         result = _route(args)
     except (_InputError, PolicyError, ScanError, ScoreError, status.InputError,
             choice_commands.EditError, reservations.ReservationError) as error:
+        if argv[:1] == ["handoff"]:
+            return handoff.invalid("--json" in argv)
         if argv[:2] == ["hook", "claude-code"]:
             print(json.dumps(hook._output(["not checked: invalid hook options"])))
             return 0
@@ -131,6 +135,7 @@ def _parser():
     leader.add_argument("--exclude", action="append", default=[], metavar="ROUTE",
                         help="a route that must not lead next; can be given more than one time")
     _add_usage_options(leader)
+    handoff.add_parser(commands)
     failover = commands.add_parser("failover", allow_abbrev=False, exit_on_error=False,
                                    help="select a new route for a stopped worker")
     failover.add_argument("--policy", metavar="FILE",
