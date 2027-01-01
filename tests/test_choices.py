@@ -195,6 +195,28 @@ class PriorityTests(ChoicesCase):
         changed = apply_choices(policy, dict(choices(), priority="saving"))
         self.assert_routes(self.fresh(changed), "oak", "elm", "ash")
 
+    def test_non_blind_emergency_precedes_blind_routes(self):
+        policy = build(("ash", 1, {"emergency": True}), ("fern", 2), ("elm", 3), ("oak", 4),
+                       pools={"fern": {"blind": True}}, agents={"elm": "tree", "oak": "tree"})
+        for priority in ("balance", "performance", "saving"):
+            with self.subTest(priority=priority):
+                changed = apply_choices(policy, dict(choices(), priority=priority))
+                self.assert_routes(self.select(changed, reading("ash", 0)), "ash", "fern")
+                rows = [reading(name, 0) for name in ("ash", "elm", "oak")]
+                # The second pass also takes the other usual route of the same agent.
+                rest = ("ash", "oak") if priority == "balance" else ("oak", "ash")
+                self.assert_routes(self.select(changed, *rows), "elm", *rest)
+
+    def test_saving_checks_every_extra_pool(self):
+        policy = build(("ash", 1), ("elm", 5), ("oak", 20),
+                       pools={"elm": {"unmetered": True}, "oak": {"unmetered": True},
+                              "garden": {"unmetered": True}, "orchard": {}})
+        policy["routes"]["elm"]["extra_pools"] = ["garden", "orchard"]
+        policy["routes"]["oak"]["extra_pools"] = ["garden"]
+        changed = apply_choices(policy, dict(choices(), priority="saving"))
+        result = self.select(changed, reading("ash", 0), reading("orchard", 0))
+        self.assert_routes(result, "oak", "ash", "elm")
+
     def test_pins_emergencies_and_overflow(self):
         policy = build(("ash", 1, {"emergency": True}), ("elm", 2), ("oak", 3), ("fir", 4),
                        pools={"ash": {"unmetered": True}, "elm": {"overflow": True}})

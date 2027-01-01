@@ -44,9 +44,11 @@ Run `modelier choices priority saving` to use unmetered pools first. Run `modeli
 |---|---|
 | `performance` | The best rank in the policy. Quota and session penalties, `order` and `prefer` have no effect. |
 | `balance` | The usual choice, with rank, quota, sessions and the order rules of the policy. |
-| `saving` | A route whose main pool has `unmetered: true`. Within each group, Modelier uses the usual order. |
+| `saving` | A route whose main pool and all extra pools have `unmetered: true`. A single metered pool puts the route in the metered group. |
 
-The priority has no ID. Use `modelier choices priority balance` to restore the default. Pins still come first. All limits, exclusions and checks for paid usage still apply. The priority does not affect leader selection.
+Pins still come first. For all three priorities, Modelier fills the remaining places with non-blind routes before it uses a blind route. Even an emergency route with a good reading comes before a blind route without a reading.
+
+The priority has no ID. Use `modelier choices priority balance` to restore the default. All limits, exclusions and checks for paid usage still apply. The priority does not affect leader selection.
 
 ## For a leader
 

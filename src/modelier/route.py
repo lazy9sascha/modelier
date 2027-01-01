@@ -78,19 +78,20 @@ def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: 
                     if item["route"] == slot["route"] and _in_scope(item, tier, domain)
                     and _in_time(item, now))
         rank = round(rank, 6)  # equal sums must be equal ranks, also 0.1 + 0.2 and 0.3
-        count = 0 if priority == "performance" else _session_count(sessions, route["pool"])
-        score = _score(rank, grade, pool, count, priority)
+        count = _session_count(sessions, route["pool"])
         group = fallback if grade["blind"] else available
         group.append({
             "rank": rank,
-            "defer_metered": priority == "saving" and not pool["unmetered"],
+            "defer_emergency": priority != "balance" and emergency,
+            "defer_metered": priority == "saving" and any(
+                not pools[name]["unmetered"] for name in (route["pool"], *route["extra_pools"])),
             "emergency": emergency,
             # A pin never prefers paid extra usage. The usual order applies to such a route.
             "pin": None if grade["grade"] == "RED" else slot.get("pin"),
             "result": {
                 "route": slot["route"], "agent": route["agent"], "model": route["model"],
                 "effort": slot["effort"], "vendor": route["vendor"], "pool": route["pool"],
-                "grade": grade["grade"], "score": score,
+                "grade": grade["grade"], "score": _score(rank, grade, pool, count, priority),
                 "blind": grade["blind"], "overflow": grade["grade"] == "RED",
                 "reason": grade["reason"],
             },
@@ -107,8 +108,7 @@ def select_route(policy: dict, tier: str, domain: str, readings: Iterable, now: 
             if _in_scope(item, tier, domain):
                 _apply_prefer(item, movable + movable_fallback, policy["routes"], grades)
                 break
-    selected = sorted(_select(available) + _select(fallback),
-                      key=lambda route: (_pin(route), priority != "balance" and route["emergency"]))
+    selected = sorted(_select(available) + _select(fallback), key=_pin)
     selected = [route["result"] for route in selected[:_MAX_SELECTED]]
     return {
         "schema": 1, "tier": tier, "domain": domain,
@@ -238,13 +238,15 @@ def _round(score):
 
 
 def _score(rank, grade, pool, count, priority):
-    limits = pool["session_penalty"]
-    prefix = "expiring_" if grade["expiring"] else ""
-    score = rank + min(limits[prefix + "each"] * count, limits[prefix + "max"])
+    score = rank
+    if priority != "performance":
+        limits = pool["session_penalty"]
+        prefix = "expiring_" if grade["expiring"] else ""
+        score += min(limits[prefix + "each"] * count, limits[prefix + "max"])
+        if grade["grade"] != "RED":
+            score += grade["penalty"] + (_AMBER_PENALTY if grade["amber"] else 0)
     if grade["grade"] == "RED":  # only a route that uses permitted overflow gets here
         score += _OVERFLOW_PENALTY + _OVERFLOW_WEIGHT * min(grade["used_pct"], _MAX_OVERFLOW_USED)
-    elif priority != "performance":
-        score += grade["penalty"] + (_AMBER_PENALTY if grade["amber"] else 0)
     return _round(score)
 
 
@@ -311,7 +313,7 @@ def _select(available):
     """Take the pinned routes and one route for each other agent, then fill the free positions."""
     # The sort is stable, so the order of the cell decides the last ties.
     ordered = sorted(available, key=lambda route: (
-        _pin(route), route["defer_metered"], route["result"]["score"], route["rank"]))
+        _pin(route), route["defer_emergency"], route["defer_metered"], route["result"]["score"], route["rank"]))
     first, agents = [], set()
     for route in ordered:
         if route["pin"] is not None or (
@@ -319,7 +321,7 @@ def _select(available):
             agents.add(route["result"]["agent"])
             first.append(route)
     rest = [route for route in ordered if route not in first]
-    return first + rest
+    return (first + rest)[:_MAX_SELECTED]
 
 
 def _warnings(exclude_vendors, routes):

@@ -463,9 +463,9 @@ The hook, status, MCP tools, `route` and `failover` use the same priority for ta
 
 - `balance` is the default. Use all [selection steps](#steps) as written.
 - `performance` uses the rank from step 4 as the score, rounded to two decimals. The full rank still breaks ties. Omit quota and session penalties and skip `order` and `prefer`. Permitted paid overflow keeps its extra cost from step 5.
-- `saving` puts routes with an unmetered main pool first in the sort of step 8. Within each group use the usual order and scores.
+- `saving` puts unmetered routes first in the sort of step 8. A route qualifies only if its main pool and all extra pools have `unmetered: true`. Within each group use the usual order and scores.
 
-All priorities keep the same checks for availability, paid use, pins and excluded vendors. With `performance` and `saving`, put unpinned emergency routes after all usual routes, even in the second pass. A pin keeps its position as described below.
+All priorities keep the same checks for availability, paid use, pins and excluded vendors. Pins keep their positions as described below. For all other routes, complete both passes for non-blind routes before selecting any blind route. With `performance` and `saving`, sort emergency routes after usual routes within each of these two groups, even in the second pass.
 
 ### Effect
 
