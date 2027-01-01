@@ -57,6 +57,7 @@ if action == "show":
     agent = "ash" if who=="old" else ("elm" if who=="third" else "fir")
     place = dict(orcaSessionId=who, kind=kind, agent=agent, worktreeId="repo::"+root,
                  model=agent+"-one", state="working" if who!="old" or fault=="busy" else "done")
+    place["worktreeId"] += os.environ.get("FAKE_WORKTREE_SUFFIX", "")
     if fault in ("unknown-model","receipt-model"):
         del place["model"]
     if fault=="wrong-tree":
@@ -213,6 +214,26 @@ class HandoffTests(unittest.TestCase):
 
     def accept(self, key, **kwargs):
         return self.call("--accept", key, "--apply", caller="new", **kwargs)
+
+    def test_folder_workspace_plan(self):
+        plain = self.call(*self.start)
+        self.assertEqual(plain["result"], "plan")
+        self.env["FAKE_WORKTREE_SUFFIX"] = "::workspace:" + "ab-012" * 6
+        self.assertEqual(self.call(*self.start), plain)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.changes())
+
+    def test_invalid_folder_workspace_suffix(self):
+        suffix = "::workspace:" + "ab-012" * 6
+        for value in (suffix[:-1], suffix + "a", suffix.replace("workspace", "folder"),
+                      suffix + "/child", suffix[:-1] + "A", suffix + "\n"):
+            with self.subTest(suffix=value):
+                self.env["FAKE_WORKTREE_SUFFIX"] = value
+                result = self.call(*self.start, code=3)
+                self.assertEqual(result["result"], "blocked")
+                self.assertEqual(result["message"], "Use a single chat in this worktree.")
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.changes())
 
     def test_plan_and_transfer(self):
         plan = self.call(*self.start)

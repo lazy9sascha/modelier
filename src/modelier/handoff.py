@@ -112,7 +112,8 @@ def _session(value):
 def _chat(session, root):
     result = _orca("agent", "show", "orca_session_id:" + session)
     place, = result["places"]
-    tree = Path(place["worktreeId"].split("::", 1)[-1])
+    path = place["worktreeId"].split("::", 1)[-1]
+    tree = Path(re.sub(r"::workspace:[0-9a-f-]{36}\Z", "", path))
     _check(result["kind"] == place["kind"] == "chat" and place.get("agent")
            and _session(place["orcaSessionId"]) == session
            and tree.is_absolute() and tree.resolve() == root,
