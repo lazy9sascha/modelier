@@ -105,6 +105,7 @@ def read_sources(pools, required, *, commands, orca, max_age, files=(), run=read
     """Merge files and programs before asking providers and Orca for remaining pools."""
     readings, problems = [], []
     covered, withheld = set(), set()
+    sources = {}
     providers = {name for name, pool in pools.items() if "reader" in pool}
 
     def add(batch, source="--usage"):
@@ -117,6 +118,7 @@ def read_sources(pools, required, *, commands, orca, max_age, files=(), run=read
             raise UsageError(f"{source}: multiple sources for pool{detail}")
         covered.update(found)
         readings.extend(batch)
+        return found
 
     for batch in files:
         add(batch)
@@ -128,17 +130,30 @@ def read_sources(pools, required, *, commands, orca, max_age, files=(), run=read
             except UsageError:
                 pass
             else:
-                add(batch, source)
+                found = add(batch, source)
+                sources.update(dict.fromkeys(found.intersection(required), "program"))
                 continue
         problems.append({"source": source, "reason": "command_failed"})
         withheld.update(pools)
 
     remaining = {p: required[p] for p in required if p not in covered}
-    usage = read_live(pools, remaining, orca=orca, max_age=max_age)
+    # read_live merges only readings and problems. Keep Orca's display metadata separately.
+    plans = {}
+
+    def read_orca(*args, **kwargs):
+        result = orca(*args, **kwargs)
+        plans.update(result.get("plans", {}))
+        return result
+
+    usage = read_live(pools, remaining, orca=read_orca if orca else None, max_age=max_age)
+    for row in usage["readings"]:
+        name = row["pool"]
+        if name in remaining:
+            sources[name] = pools[name]["reader"]["provider"] if name in providers else "orca"
     readings.extend(usage["readings"])
     problems.extend(usage["problems"])
     withheld.update(usage["withheld"])
-    return {"readings": readings, "problems": problems, "withheld": withheld}
+    return {"readings": readings, "problems": problems, "withheld": withheld, "plans": plans, "sources": sources}
 
 
 def decode_usage(content):

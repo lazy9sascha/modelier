@@ -99,13 +99,3 @@ export function poolNames(ids: string[]): (id: string) => string {
   for (const [id, name] of names) if (count.get(name)! > 1) names.set(id, id)
   return (id) => names.get(id) ?? poolName(id)
 }
-
-/** The reason of a route: the first pool, then `; <pool>: <reason>` for each extra pool. */
-export function reasonText(reason: string): string {
-  return reason
-    .split('; ')
-    .map((part, index) =>
-      index === 0 ? part : part.replace(/^([^:]+): /, (_, id: string) => `${poolName(id)}: `)
-    )
-    .join('; ')
-}

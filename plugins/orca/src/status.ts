@@ -1,7 +1,20 @@
-// Reads the objects of `modelier status --json` and `modelier leader --json`. It refuses a wrong
-// type, also in a field that the plugin does not show, and copies only the fields that the plugin
-// shows.
-import { isPriority, type Cell, type Leader, type Pool, type Priority, type Problem } from './protocol.ts'
+// Reads the objects of `modelier status --json`, `modelier leader --json` and
+// `modelier choices --json`. It refuses a wrong type, also in a field that the plugin does not
+// show, and copies only the fields that the plugin shows.
+import {
+  isPriority,
+  type AvoidChoice,
+  type Cell,
+  type Choices,
+  type Leader,
+  type LimitChoice,
+  type NoteChoice,
+  type PinChoice,
+  type Pool,
+  type Priority,
+  type Problem,
+  type Rules
+} from './protocol.ts'
 import type { Rejected, Route, Status, Window } from './protocol.ts'
 
 export class UnknownSchema extends Error {}
@@ -20,12 +33,15 @@ export const LIMITS = {
   warnings: 20,
   problems: 100,
   /** Characters as JSON writes them, so a quote or a backslash counts as two. */
-  text: 256
+  text: 256,
+  /** Notes and choice comments in `choices.json`, counted in value characters. */
+  note: 500
 }
 
 type Json = Record<string, unknown>
 
 const GRADES = new Set(['GREEN', 'AMBER', 'RED', 'DEGRADED', 'UNKNOWN'])
+const CHOICE_LISTS = new Set(['pins', 'avoid', 'limits', 'notes'])
 const TIME =
   /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/
 
@@ -40,9 +56,22 @@ function list(value: unknown, max: number): unknown[] {
   return value
 }
 
-function text(value: unknown): string {
+function text(value: unknown, max = LIMITS.text): string {
   if (typeof value !== 'string') throw new Error('text')
-  if (JSON.stringify(value).length - 2 > LIMITS.text) throw new TooMuch()
+  if (JSON.stringify(value).length - 2 > max) throw new TooMuch()
+  return value
+}
+
+function codePoints(value: string): number {
+  let count = 0
+  for (const _ of value) count += 1
+  return count
+}
+
+/** Counts Unicode code points (matching Python `len()`), not UTF-16 units or JSON escapes. */
+function choiceText(value: unknown, max = LIMITS.note): string {
+  if (typeof value !== 'string') throw new Error('text')
+  if (codePoints(value) > max) throw new TooMuch()
   return value
 }
 
@@ -76,6 +105,10 @@ function orNull<T>(value: unknown, read: (value: unknown) => T): T | null {
   return value === null ? null : read(value)
 }
 
+function optional<T>(value: unknown, read: (value: unknown) => T): T | undefined {
+  return value === undefined ? undefined : read(value)
+}
+
 function window(value: unknown): Window {
   const item = object(value)
   return {
@@ -89,24 +122,53 @@ function pool(value: unknown): Pool {
   const item = object(value)
   orNull(item.pace, text)
   text(item.reason)
-  return {
+  const result: Pool = {
     pool: text(item.pool),
+    plan: orNull(item.plan ?? null, text),
     grade: grade(item.grade),
     expiring: flag(item.expiring),
     unmetered: flag(item.unmetered),
     windows: list(item.windows, LIMITS.windows).map(window)
   }
+  if (item.source !== undefined) result.source = orNull(item.source, text)
+  return result
+}
+
+function quietHours(value: unknown): [number, number] {
+  const pair = list(value, 2)
+  if (pair.length !== 2) throw new Error('quiet_hours')
+  return [number(pair[0]), number(pair[1])]
+}
+
+function hookMode(value: unknown): 'warn' | 'block' {
+  const mode = text(value)
+  if (mode !== 'warn' && mode !== 'block') throw new Error('mode')
+  return mode
+}
+
+function rules(value: unknown): Rules {
+  const item = object(value)
+  const parsed: Rules = {}
+  if (item.amber !== undefined) parsed.amber = number(item.amber)
+  if (item.red !== undefined) parsed.red = number(item.red)
+  if (item.daily_pct !== undefined) parsed.dailyPct = number(item.daily_pct)
+  if (item.expiring_hours !== undefined) parsed.expiringHours = number(item.expiring_hours)
+  if (item.expiring_max_pct !== undefined) parsed.expiringMaxPct = number(item.expiring_max_pct)
+  if (item.quiet_hours !== undefined) parsed.quietHours = orNull(item.quiet_hours, quietHours)
+  if (item.timezone !== undefined) parsed.timezone = text(item.timezone)
+  if (item.mode !== undefined) parsed.mode = orNull(item.mode, hookMode)
+  return parsed
 }
 
 function route(value: unknown): Route {
   const item = object(value)
   text(item.vendor)
-  text(item.pool)
   number(item.score)
   flag(item.blind)
   flag(item.overflow)
   return {
     route: text(item.route),
+    pool: text(item.pool),
     agent: text(item.agent),
     model: text(item.model),
     effort: orNull(item.effort, text),
@@ -130,7 +192,7 @@ function cell(value: unknown): Cell {
   return {
     tier: text(item.tier),
     domain: text(item.domain),
-    warnings: list(item.warnings, LIMITS.warnings).map(text),
+    warnings: list(item.warnings, LIMITS.warnings).map((each) => text(each)),
     primary: orNull(item.primary, route),
     alternatives: list(item.alternatives, LIMITS.routes).map(route),
     rejected: list(item.rejected, LIMITS.routes).map(rejected)
@@ -146,11 +208,11 @@ function problem(value: unknown): Problem {
 function leader(value: unknown): Leader {
   const item = object(value)
   text(item.vendor)
-  text(item.pool)
   flag(item.emergency)
   text(item.reason)
   return {
     route: text(item.route),
+    pool: text(item.pool),
     agent: text(item.agent),
     model: text(item.model),
     effort: orNull(item.effort, text),
@@ -190,17 +252,133 @@ export function parseStatus(json: string): Status {
   if (pools.reduce((sum, { windows }) => sum + windows.length, 0) > LIMITS.windows) {
     throw new TooMuch()
   }
-  return {
+  const result: Status = {
     pools,
     cells: list(data.cells, LIMITS.cells).map(cell),
     problems: list(data.usage_problems, LIMITS.problems).map(problem)
   }
+  if (data.rules !== undefined) result.rules = rules(data.rules)
+  return result
 }
 
-/** The saved priority, or `balance` when the file has none. */
-export function parsePriority(json: string): Priority {
+function scope(item: Json): { tiers?: string[]; domains?: string[] } {
+  const result: { tiers?: string[]; domains?: string[] } = {}
+  if (item.tiers !== undefined) {
+    result.tiers = list(item.tiers, LIMITS.cells).map((v) => choiceText(v, LIMITS.text))
+  }
+  if (item.domains !== undefined) {
+    result.domains = list(item.domains, LIMITS.cells).map((v) => choiceText(v, LIMITS.text))
+  }
+  return result
+}
+
+function choiceMeta(item: Json): { note?: string | null; date?: string } {
+  const result: { note?: string | null; date?: string } = {}
+  if (item.note !== undefined) result.note = orNull(item.note, (v) => choiceText(v, LIMITS.note))
+  if (item.date !== undefined) result.date = choiceText(item.date, LIMITS.text)
+  return result
+}
+
+function pinChoice(value: unknown): PinChoice {
+  const item = object(value)
+  const result: PinChoice = {
+    id: choiceText(item.id, LIMITS.text),
+    route: choiceText(item.route, LIMITS.text),
+    ...scope(item),
+    ...choiceMeta(item)
+  }
+  if (item.effort !== undefined) result.effort = orNull(item.effort, (v) => choiceText(v, LIMITS.text))
+  return result
+}
+
+function avoidChoice(value: unknown): AvoidChoice {
+  const item = object(value)
+  const targets = (['route', 'vendor', 'pool'] as const).filter((key) => item[key] !== undefined)
+  if (targets.length !== 1) throw new Error('avoid')
+  const target = targets[0]
+  return {
+    id: choiceText(item.id, LIMITS.text),
+    target,
+    name: choiceText(item[target], LIMITS.text),
+    ...scope(item),
+    ...choiceMeta(item)
+  }
+}
+
+function limitChoice(value: unknown): LimitChoice {
+  const item = object(value)
+  const stopAt = number(item.stop_at)
+  if (stopAt < 0 || stopAt > 100) throw new Error('stop_at')
+  return {
+    id: choiceText(item.id, LIMITS.text),
+    pool: choiceText(item.pool, LIMITS.text),
+    window: choiceText(item.window, LIMITS.text),
+    stopAt,
+    ...choiceMeta(item)
+  }
+}
+
+function noteChoice(value: unknown): NoteChoice {
+  const item = object(value)
+  const result: NoteChoice = {
+    id: choiceText(item.id, LIMITS.text),
+    text: choiceText(item.text, LIMITS.note)
+  }
+  if (item.date !== undefined) result.date = choiceText(item.date, LIMITS.text)
+  return result
+}
+
+/** Parses `modelier choices --json`. Requires `action: "show"`. */
+export function parseChoices(json: string): Choices {
   const data = output(json)
-  if (data.priority === undefined) return 'balance'
-  if (!isPriority(data.priority)) throw new Error('priority')
-  return data.priority
+  if (data.action !== 'show') throw new Error('action')
+  let priority: Priority = 'balance'
+  if (data.priority !== undefined) {
+    if (!isPriority(data.priority)) throw new Error('priority')
+    priority = data.priority
+  }
+  return {
+    priority,
+    pins: optional(data.pins, (v) => list(v, LIMITS.routes).map(pinChoice)) ?? [],
+    avoid: optional(data.avoid, (v) => list(v, LIMITS.routes).map(avoidChoice)) ?? [],
+    limits: optional(data.limits, (v) => list(v, LIMITS.routes).map(limitChoice)) ?? [],
+    notes: optional(data.notes, (v) => list(v, LIMITS.routes).map(noteChoice)) ?? []
+  }
+}
+
+/** Parses `modelier choices priority VALUE --json` and verifies the exact requested priority. */
+export function parsePriorityResult(json: string, expected: Priority): Priority {
+  const data = output(json)
+  if (data.action !== 'priority') throw new Error('action')
+  if (data.priority !== expected) throw new Error('priority')
+  return expected
+}
+
+export type ChoiceResult = { action: string; warnings: string[] }
+
+const VALID_ACTIONS: Record<'pins' | 'avoid' | 'limits' | 'remove', readonly string[]> = {
+  pins: ['added', 'replaced', 'unchanged'],
+  avoid: ['added', 'unchanged'],
+  limits: ['added', 'replaced', 'unchanged'],
+  remove: ['removed']
+}
+
+/** Parses the JSON answer of `modelier choices pin|avoid|limit|remove --json`. */
+export function parseChoiceResult(
+  json: string,
+  expected: 'pins' | 'avoid' | 'limits' | 'remove'
+): ChoiceResult {
+  const data = output(json)
+  const action = choiceText(data.action, LIMITS.text)
+  if (!VALID_ACTIONS[expected].includes(action)) throw new Error('action')
+  const listName = choiceText(data.list, LIMITS.text)
+  if (expected === 'remove') {
+    if (!CHOICE_LISTS.has(listName)) throw new Error('list')
+  } else if (listName !== expected) {
+    throw new Error('list')
+  }
+  const warnings =
+    optional(data.warnings, (v) => list(v, LIMITS.warnings).map((w) => choiceText(w, LIMITS.note))) ??
+    []
+  return { action, warnings }
 }

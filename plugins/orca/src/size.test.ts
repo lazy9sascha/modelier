@@ -1,5 +1,6 @@
 import { assert, test } from 'orca/testing'
-import { ANSWER_BYTES, answerBytes, fits } from './size.ts'
+import type { State } from './protocol.ts'
+import { ANSWER_BYTES, answerBytes, fits, fitsState } from './size.ts'
 
 test('counts a value as Orca does', () => {
   assert.equal(answerBytes('é작'), 5)
@@ -15,4 +16,22 @@ test('keeps room for the state around the data', () => {
   assert.ok(fits('a'.repeat(ANSWER_BYTES - 1024)))
   assert.ok(!fits('a'.repeat(ANSWER_BYTES - 1023)))
   assert.ok(!fits('a'.repeat(ANSWER_BYTES / 2), 'a'.repeat(ANSWER_BYTES / 2)))
+})
+
+test('checks the complete state object against ANSWER_BYTES', () => {
+  const base: State = {
+    data: null,
+    leaders: null,
+    priority: 'balance',
+    choices: null,
+    choicesError: null,
+    choiceWarnings: [],
+    readAt: 0,
+    error: null,
+    loading: false
+  }
+  const overhead = answerBytes(base)
+  const room = ANSWER_BYTES - overhead
+  assert.ok(fitsState({ ...base, choiceWarnings: ['a'.repeat(room - 12)] }))
+  assert.ok(!fitsState({ ...base, choiceWarnings: ['a'.repeat(room)] }))
 })

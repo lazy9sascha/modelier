@@ -431,6 +431,18 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual([row["pool"] for row in usage["readings"]], ["other"])
         self.assertEqual(usage["problems"], [{"pool": "wallet", "reason": "provider_failed"}])
 
+    def test_status_sources(self):
+        for provider, responses, expected in (
+            ("openrouter", [CREDITS, {"data": UNCAPPED}], "openrouter"),
+            ("deepseek", [BALANCE], "deepseek"),
+            ("deepseek", [TimeoutError(MARKER)], None),
+        ):
+            with self.subTest(provider=provider, expected=expected):
+                self.replies(*responses)
+                result = cli.status.status(parse_policy(policy(pool(provider))))
+                self.assertEqual(result["pools"][0]["source"], expected)
+                self.assertNotIn(pool(provider)["reader"]["key_env"], json.dumps(result))
+
     def test_commands_and_hook(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "policy.json")

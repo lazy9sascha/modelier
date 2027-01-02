@@ -1,16 +1,27 @@
-// Runs `<command> status --json` or `<command> leader --json` without a shell, in its own process
+// Runs `<command> status|leader|choices ... --json` without a shell, in its own process
 // group. Standard error is discarded, because it can contain a path or an account.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { Leader, Priority, ReadError, Status } from './protocol.ts'
-import { parseLeaders, parsePriority, parseStatus, TooMuch, UnknownSchema } from './status.ts'
+import type { Leader, Priority, ReadError, Status, Choices } from './protocol.ts'
+import {
+  parseChoiceResult,
+  parseChoices,
+  parseLeaders,
+  parsePriorityResult,
+  parseStatus,
+  TooMuch,
+  UnknownSchema,
+  type ChoiceResult
+} from './status.ts'
 
 export type ReadResult<T = Status> = { data: T } | { error: ReadError }
 type Failed = { error: ReadError }
 type Options = { timeoutMs?: number; signal?: AbortSignal }
 
 export const TIMEOUT_MS = 60_000
+export const PREFLIGHT_TIMEOUT_MS = 7_000
+export const CHANGE_TIMEOUT_MS = 20_000
 /** Orca refuses a larger answer to a panel. */
 const MAX_BYTES = 1024 * 1024
 /** Windows has no process group. There only the first process stops. */
@@ -91,8 +102,8 @@ export function readLeaders(command: string, options: Options = {}): Promise<Rea
   return run(command, ['leader', '--json'], parseLeaders, options)
 }
 
-export function readPriority(command: string, options: Options = {}): Promise<ReadResult<Priority>> {
-  return run(command, ['choices', '--json'], parsePriority, options)
+export function readChoices(command: string, options: Options = {}): Promise<ReadResult<Choices>> {
+  return run(command, ['choices', '--json'], parseChoices, options)
 }
 
 export function setPriority(
@@ -100,7 +111,80 @@ export function setPriority(
   priority: Priority,
   options: Options = {}
 ): Promise<ReadResult<Priority>> {
-  return run(command, ['choices', 'priority', priority, '--json'], parsePriority, options)
+  return run(
+    command,
+    ['choices', 'priority', '--json', '--', priority],
+    (output) => parsePriorityResult(output, priority),
+    { timeoutMs: CHANGE_TIMEOUT_MS, ...options }
+  )
+}
+
+export function pinChoice(
+  command: string,
+  route: string,
+  tier: string | null,
+  options: Options = {}
+): Promise<ReadResult<ChoiceResult>> {
+  const args = ['choices', 'pin', '--json', ...(tier ? ['--tier', tier] : []), '--', route]
+  return run(command, args, (output) => parseChoiceResult(output, 'pins'), {
+    timeoutMs: CHANGE_TIMEOUT_MS,
+    ...options
+  })
+}
+
+export function avoidChoice(
+  command: string,
+  route: string,
+  tier: string | null,
+  options: Options = {}
+): Promise<ReadResult<ChoiceResult>> {
+  const args = [
+    'choices',
+    'avoid',
+    `--route=${route}`,
+    ...(tier ? ['--tier', tier] : []),
+    '--json'
+  ]
+  return run(command, args, (output) => parseChoiceResult(output, 'avoid'), {
+    timeoutMs: CHANGE_TIMEOUT_MS,
+    ...options
+  })
+}
+
+export function limitChoice(
+  command: string,
+  pool: string,
+  window: string,
+  stopAt: number,
+  note: string | null,
+  options: Options = {}
+): Promise<ReadResult<ChoiceResult>> {
+  const args = [
+    'choices',
+    'limit',
+    `--window=${window}`,
+    '--stop-at',
+    String(stopAt),
+    ...(note !== null ? [`--note=${note}`] : []),
+    '--json',
+    '--',
+    pool
+  ]
+  return run(command, args, (output) => parseChoiceResult(output, 'limits'), {
+    timeoutMs: CHANGE_TIMEOUT_MS,
+    ...options
+  })
+}
+
+export function removeChoice(
+  command: string,
+  id: string,
+  options: Options = {}
+): Promise<ReadResult<ChoiceResult>> {
+  return run(command, ['choices', 'remove', '--json', '--', id], (output) =>
+    parseChoiceResult(output, 'remove'),
+    { timeoutMs: CHANGE_TIMEOUT_MS, ...options }
+  )
 }
 
 function run<T>(

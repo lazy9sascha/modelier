@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
 import { choicesOutput, leaderOutput, output } from './fixture.ts'
-import type { Priority, State } from './protocol.ts'
+import { DOMAINS, MAX_MODEL_OPTIONS, TIERS, type Priority, type State } from './protocol.ts'
 import { LIMITS } from './status.ts'
 import * as main from './worker.ts'
 
@@ -67,6 +67,8 @@ if (process.platform !== 'win32') {
         assert.equal(state.data?.cells[0].primary?.model, 'bistro-petit')
         assert.equal(state.leaders?.length, 2)
         assert.equal(state.priority, 'balance')
+        assert.deepEqual(state.choices, { pins: [], avoid: [], limits: [], notes: [] })
+        assert.equal(state.choicesError, null)
         assert.equal(state.error, null)
         assert.equal(state.loading, false)
         const post = { event: 'status.changed', payload: {} }
@@ -295,6 +297,7 @@ if (process.platform !== 'win32') {
   function mostLeaders() {
     const leader = (i: number) => ({
       ...leaderOutput.next,
+      pool: long(i),
       route: long(i),
       agent: long(i),
       model: long(i),
@@ -309,7 +312,7 @@ if (process.platform !== 'win32') {
     const [pool] = output.pools
     return {
       ...output,
-      pools: numbered(LIMITS.pools, () => ({ ...pool, windows: [pool.windows[0]] })),
+      pools: numbered(LIMITS.pools, () => ({ ...pool, plan: 'x'.repeat(24), windows: [pool.windows[0]] })),
       cells: numbered(LIMITS.cells, () => ({
         ...cell,
         warnings: numbered(LIMITS.warnings, () => 'w'),
@@ -409,7 +412,7 @@ if (process.platform !== 'win32') {
     })
   })
 
-  void test('reads the priority, defaults without the field, and hides it on failure', async () => {
+  void test('reads choices, keeps last good choices on failure, and blocks changes until refreshed', async () => {
     await run(
       (folder) => `cat "${folder}/status.json"`,
       async (worker, folder) => {
@@ -420,23 +423,48 @@ if (process.platform !== 'win32') {
         await posted(worker, 4)
         assert.equal((await worker.request('status.get')).priority, 'balance')
 
-        writeFileSync(join(folder, 'choices.json'), JSON.stringify({ ...choicesOutput, priority: 'saving' }))
+        writeFileSync(
+          join(folder, 'choices.json'),
+          JSON.stringify({
+            ...choicesOutput,
+            priority: 'saving',
+            pins: [{ id: 'p1', route: 'bistro/petit', tiers: ['standard'] }],
+            limits: [{ id: 'l1', pool: 'bistro', window: 'weekly', stop_at: 80 }]
+          })
+        )
         await worker.request('status.read')
         await posted(worker, 6)
-        assert.equal((await worker.request('status.get')).priority, 'saving')
+        const loaded = await worker.request('status.get')
+        assert.equal(loaded.priority, 'saving')
+        assert.equal(loaded.choices?.pins[0].id, 'p1')
+        assert.equal(loaded.choicesError, null)
 
+        // Failed choices read keeps last good choices and priority, and blocks all choice mutations.
         rmSync(join(folder, 'choices.json'))
         await worker.request('status.read')
         await posted(worker, 8)
         const state = await worker.request('status.get')
-        assert.equal(state.priority, null)
+        assert.equal(state.priority, 'saving')
+        assert.equal(state.choices?.pins[0].id, 'p1')
+        assert.equal(state.choicesError?.kind, 'failed')
         assert.equal(state.data?.cells[0].primary?.model, 'bistro-petit')
         assert.equal(state.error, null)
+
+        for (const blocked of [
+          worker.request('choices.pin', { route: 'cafe/grand', tier: null }),
+          worker.request('choices.avoid', { route: 'cafe/grand', tier: null }),
+          worker.request('choices.limit', { pool: 'bistro', window: 'weekly', stopAt: 70 }),
+          worker.request('choices.remove', {
+            item: { id: 'p1', route: 'bistro/petit', tiers: ['standard'] }
+          })
+        ]) {
+          await assert.rejects(() => blocked, { code: 'invalid_params' })
+        }
       }
     )
   })
 
-  void test('changes priority, re-reads status, keeps old value on failure, and rejects bad values', async () => {
+  void test('changes priority, refreshes in background on failure without waiting, and rejects mismatched results', async () => {
     await run(
       (folder) => `cat "${folder}/status.json"`,
       async (worker, folder) => {
@@ -449,12 +477,15 @@ if (process.platform !== 'win32') {
           `if [ "$1" = leader ]; then cat "${folder}/leader.json"`,
           `elif [ "$1 $2" = "choices priority" ]; then`,
           `  [ -f "${folder}/fail" ] && exit 2`,
-          `  printf '%s' "$3" > "${folder}/p"`,
-          `  printf '{"schema":1,"action":"priority","file":"choices.json","priority":"%s"}' "$3"`,
+          `  [ -f "${folder}/wrong_reply" ] && { printf '{"schema":1,"action":"priority","priority":"balance"}'; exit 0; }`,
+          `  p=$5`,
+          `  printf '%s' "$p" > "${folder}/p"`,
+          `  printf '{"schema":1,"action":"priority","file":"choices.json","priority":"%s"}' "$p"`,
           `elif [ "$1" = choices ]; then`,
           `  p=$(cat "${folder}/p" 2>/dev/null || echo balance)`,
           `  printf '{"schema":1,"action":"show","file":"choices.json","priority":"%s","pins":[],"avoid":[],"limits":[],"notes":[]}' "$p"`,
           'else',
+          `  [ -f "${folder}/slow_status" ] && sleep 0.5`,
           `  echo status >> "${folder}/runs"`,
           `  [ "$(cat "${folder}/p" 2>/dev/null)" = saving ] && cat "${folder}/saving.json" || cat "${folder}/status.json"`,
           'fi'
@@ -468,16 +499,32 @@ if (process.platform !== 'win32') {
         )
         assert.equal(existsSync(join(folder, 'runs')), false)
 
-        // Failure keeps the old priority and does not re-read status.
+        // Mismatched priority response returns ok: false and triggers background read.
+        let before = worker.posts.length
+        writeFileSync(join(folder, 'wrong_reply'), '')
+        const wrong = await worker.request('priority.set', { priority: 'saving' })
+        assert.equal(wrong.ok, false)
+        assert.equal(wrong.state.priority, 'balance')
+        await posted(worker, before + 2)
+        rmSync(join(folder, 'wrong_reply'))
+
+        // Failure returns immediately without waiting for slow status read, then background read updates state.
+        writeFileSync(join(folder, 'p'), 'performance')
         writeFileSync(join(folder, 'fail'), '')
+        writeFileSync(join(folder, 'slow_status'), '')
+        before = worker.posts.length
+        const t0 = Date.now()
         const failed = await worker.request('priority.set', { priority: 'saving' })
+        assert.ok(Date.now() - t0 < 400, 'did not wait for slow background read')
         assert.equal(failed.ok, false)
-        assert.equal(failed.state.priority, 'balance')
-        assert.equal(existsSync(join(folder, 'runs')), false)
+        assert.equal(failed.state.loading, true)
+        await posted(worker, before + 2)
+        assert.equal((await worker.request('status.get')).priority, 'performance')
+        rmSync(join(folder, 'slow_status'))
 
         // Success updates priority and re-reads status.
         rmSync(join(folder, 'fail'))
-        const before = worker.posts.length
+        before = worker.posts.length
         const changed = await worker.request('priority.set', { priority: 'saving' })
         assert.equal(changed.ok, true)
         assert.equal(changed.state.priority, 'saving')
@@ -487,6 +534,236 @@ if (process.platform !== 'win32') {
         assert.equal(state.priority, 'saving')
         assert.equal(state.data?.cells[0].primary?.model, 'grocer-free')
         assert.equal(state.loading, false)
+      }
+    )
+  })
+
+  void test('enforces preflight check on remove/limit, explicit all-scope pin guard, warnings, and 500-route cap', async () => {
+    await run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await posted(worker, 2)
+        const pinItem = {
+          id: 'p1',
+          route: 'bistro/petit',
+          tiers: [...TIERS],
+          domains: [...DOMAINS],
+          effort: 'high',
+          note: 'Keep'
+        }
+        const limit1 = { id: 'l1', pool: 'bistro', window: 'weekly', stop_at: 80, note: 'Keep 20%' }
+        writeFileSync(
+          join(folder, 'choices.json'),
+          JSON.stringify({ ...choicesOutput, pins: [pinItem], limits: [limit1] })
+        )
+        await worker.request('status.read')
+        await posted(worker, 4)
+
+        const script = [
+          '#!/bin/sh',
+          `if [ "$1" = leader ]; then cat "${folder}/leader.json"`,
+          `elif [ "$1" = choices ] && [ $# -eq 2 ]; then cat "${folder}/choices.json"`,
+          `elif [ "$1" = choices ]; then`,
+          `  echo "$*" >> "${folder}/calls"`,
+          `  [ -f "${folder}/fail" ] && exit 2`,
+          `  [ -f "${folder}/show_reply" ] && { cat "${folder}/choices.json"; exit 0; }`,
+          `  sub=$2`,
+          `  list=pins`,
+          `  action=added`,
+          `  warnings='[]'`,
+          `  if [ "$sub" = avoid ]; then list=avoid; warnings='["no leader is left"]'; fi`,
+          `  if [ "$sub" = limit ]; then list=limits; action=replaced; fi`,
+          `  if [ "$sub" = remove ]; then list=pins; action=removed; fi`,
+          `  printf '{"schema":1,"action":"%s","list":"%s","warnings":%s}' "$action" "$list" "$warnings"`,
+          'else',
+          `  echo status >> "${folder}/runs"`,
+          `  cat "${folder}/status.json"`,
+          'fi'
+        ]
+        writeFileSync(join(folder, 'modelier'), script.join('\n'))
+
+        // Bad values, explicit all-11-domains/4-tiers duplicate pin, and mismatched item never run CLI.
+        const badCalls: Promise<unknown>[] = [
+          worker.request('choices.pin', { route: 'unknown/route', tier: null }),
+          worker.request('choices.pin', { route: 'bistro/petit', tier: 'frontier' }),
+          worker.request('choices.pin', { route: 'bistro/petit', tier: null }), // matches explicit all-tiers/all-domains pin!
+          worker.request('choices.avoid', { route: 'unknown/route', tier: 'standard' }),
+          worker.request('choices.limit', { pool: 'unknown', window: 'weekly', stopAt: 80 }),
+          worker.request('choices.limit', { pool: 'bistro', window: 'balance', stopAt: 80 }),
+          worker.request('choices.limit', { pool: 'bistro', window: '5h', stopAt: 80 }),
+          worker.request('choices.limit', { pool: 'bistro', window: 'weekly', stopAt: 0 }),
+          worker.request('choices.limit', { pool: 'bistro', window: 'weekly', stopAt: 101 }),
+          worker.request('choices.remove', { item: { id: 'p1', route: 'cafe/grand' } })
+        ]
+        for (const call of badCalls) {
+          await assert.rejects(() => call, { code: 'invalid_params' })
+        }
+        assert.equal(existsSync(join(folder, 'calls')), false)
+        assert.equal(existsSync(join(folder, 'runs')), false)
+
+        // Preflight aborts remove when item changed externally on disk right before removal.
+        const updatedPin = { id: 'p1', route: 'cafe/grand', tiers: ['standard'] }
+        writeFileSync(
+          join(folder, 'choices.json'),
+          JSON.stringify({ ...choicesOutput, pins: [updatedPin], limits: [limit1] })
+        )
+        const abortedRemove = await worker.request('choices.remove', { item: pinItem })
+        assert.equal(abortedRemove.ok, false)
+        assert.equal(abortedRemove.state.choices?.pins[0].route, 'cafe/grand')
+        assert.equal(existsSync(join(folder, 'calls')), false)
+
+        // Preflight aborts limit when existing limit changed externally on disk right before replace.
+        const changedLimit = { ...limit1, note: 'New external note' }
+        writeFileSync(
+          join(folder, 'choices.json'),
+          JSON.stringify({ ...choicesOutput, pins: [updatedPin], limits: [changedLimit] })
+        )
+        const abortedLimit = await worker.request('choices.limit', {
+          pool: 'bistro',
+          window: 'weekly',
+          stopAt: 75
+        })
+        assert.equal(abortedLimit.ok, false)
+        assert.equal(abortedLimit.state.choices?.limits[0].note, 'New external note')
+        assert.equal(existsSync(join(folder, 'calls')), false)
+
+        // Failed change triggers background read without waiting.
+        writeFileSync(join(folder, 'fail'), '')
+        let before = worker.posts.length
+        const failed = await worker.request('choices.pin', { route: 'cafe/grand', tier: null })
+        assert.equal(failed.ok, false)
+        await posted(worker, before + 2)
+        rmSync(join(folder, 'fail'))
+
+        // Show response to avoid is rejected as bad_data -> ok: false.
+        writeFileSync(join(folder, 'show_reply'), '')
+        before = worker.posts.length
+        const bogusAction = await worker.request('choices.avoid', { route: 'cafe/grand', tier: null })
+        assert.equal(bogusAction.ok, false)
+        await posted(worker, before + 2)
+        rmSync(join(folder, 'show_reply'))
+
+        // Replacing matching limit passes preflight and preserves existing limit's note via --note=VALUE.
+        before = worker.posts.length
+        const limited = await worker.request('choices.limit', {
+          pool: 'bistro',
+          window: 'weekly',
+          stopAt: 75
+        })
+        assert.equal(limited.ok, true)
+        await posted(worker, before + 2)
+
+        // Avoid records warnings until next change.
+        before = worker.posts.length
+        const avoided = await worker.request('choices.avoid', { route: 'cafe/grand', tier: null })
+        assert.equal(avoided.ok, true)
+        assert.deepEqual(avoided.state.choiceWarnings, ['no leader is left'])
+        await posted(worker, before + 2)
+        assert.deepEqual((await worker.request('status.get')).choiceWarnings, ['no leader is left'])
+
+        // Remove passes preflight with matching full item and clears old warnings.
+        before = worker.posts.length
+        const removed = await worker.request('choices.remove', { item: updatedPin })
+        assert.equal(removed.ok, true)
+        assert.deepEqual(removed.state.choiceWarnings, [])
+        await posted(worker, before + 2)
+
+        // Multiple limits for same pool and window are refused.
+        writeFileSync(
+          join(folder, 'choices.json'),
+          JSON.stringify({
+            ...choicesOutput,
+            limits: [limit1, { id: 'l2', pool: 'bistro', window: 'weekly', stop_at: 70 }]
+          })
+        )
+        await worker.request('status.read')
+        await posted(worker, worker.posts.length + 2)
+        await assert.rejects(
+          () => worker.request('choices.limit', { pool: 'bistro', window: 'weekly', stopAt: 65 }),
+          { code: 'invalid_params' }
+        )
+
+        assert.deepEqual(
+          readFileSync(join(folder, 'calls'), 'utf8').trim().split('\n'),
+          [
+            'choices pin --json -- cafe/grand',
+            'choices avoid --route=cafe/grand --json',
+            'choices limit --window=weekly --stop-at 75 --note=New external note --json -- bistro',
+            'choices avoid --route=cafe/grand --json',
+            'choices remove --json -- p1'
+          ]
+        )
+      }
+    )
+  })
+
+  void test('drops choices with TOO_MUCH when new status and old choices together exceed 1 MiB', async () => {
+    await run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await posted(worker, 2)
+        const note500 = '한'.repeat(500)
+        const hugeChoices = {
+          ...choicesOutput,
+          pins: numbered(50, (i) => ({ id: `p${i}`, route: 'bistro/petit', note: note500 })),
+          avoid: numbered(50, (i) => ({ id: `a${i}`, route: 'bistro/petit', note: note500 })),
+          limits: numbered(50, (i) => ({
+            id: `l${i}`,
+            pool: 'bistro',
+            window: 'weekly',
+            stop_at: 80,
+            note: note500
+          })),
+          notes: numbered(50, (i) => ({ id: `n${i}`, text: note500 }))
+        }
+        writeFileSync(join(folder, 'choices.json'), JSON.stringify(hugeChoices))
+        await worker.request('status.read')
+        await posted(worker, 4)
+        assert.equal((await worker.request('status.get')).choices?.pins.length, 50)
+
+        // New status ~800 KB fits alone, but combined with the 300 KB choices it exceeds 1 MiB.
+        const bigStatus = outputOf(820_000)
+        writeFileSync(join(folder, 'status.json'), bigStatus)
+        rmSync(join(folder, 'choices.json')) // failed choices read would otherwise keep old choices!
+        await worker.request('status.read')
+        await posted(worker, 6)
+        const state = await worker.request('status.get')
+        assert.ok(counted(state) <= 1024 * 1024, `state exceeded 1 MiB: ${counted(state)}`)
+        assert.equal(state.choices, null)
+        assert.equal(state.choicesError?.cause, 'too_much')
+        assert.ok(state.data)
+      }
+    )
+  })
+
+  void test('rejects a 501st route that is outside the 500-route Select list', async () => {
+    await run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await posted(worker, 2)
+        const base = structuredClone(output)
+        const cells = Array.from({ length: 11 }, (_, c) => ({
+          ...base.cells[0],
+          domain: `d${c}`,
+          primary: null,
+          alternatives: [],
+          rejected: Array.from({ length: 50 }, (_, r) => ({
+            route: `r-${c}-${r}`,
+            agent: 'bistro-cli',
+            model: `m-${c}-${r}`,
+            reason: 'pool_RED'
+          }))
+        }))
+        writeFileSync(join(folder, 'status.json'), JSON.stringify({ ...base, cells }))
+        await worker.request('status.read')
+        await posted(worker, 4)
+
+        // First route works, 501st route (past MAX_MODEL_OPTIONS=500) is rejected.
+        assert.equal(MAX_MODEL_OPTIONS, 500)
+        await assert.rejects(
+          () => worker.request('choices.pin', { route: 'r-10-0', tier: 'standard' }),
+          { code: 'invalid_params' }
+        )
       }
     )
   })
@@ -503,8 +780,9 @@ if (process.platform !== 'win32') {
           '#!/bin/sh',
           `if [ "$1" = leader ]; then cat "${folder}/leader.json"`,
           `elif [ "$1 $2" = "choices priority" ]; then`,
-          `  printf '%s' "$3" > "${folder}/p"`,
-          `  printf '{"schema":1,"action":"priority","file":"choices.json","priority":"%s"}' "$3"`,
+          `  p=$5`,
+          `  printf '%s' "$p" > "${folder}/p"`,
+          `  printf '{"schema":1,"action":"priority","file":"choices.json","priority":"%s"}' "$p"`,
           `elif [ "$1" = choices ]; then`,
           `  p=$(cat "${folder}/p" 2>/dev/null || echo balance)`,
           `  printf '{"schema":1,"action":"show","file":"choices.json","priority":"%s","pins":[],"avoid":[],"limits":[],"notes":[]}' "$p"`,

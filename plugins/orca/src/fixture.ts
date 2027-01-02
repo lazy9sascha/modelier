@@ -7,6 +7,7 @@ export const output = {
   pools: [
     {
       pool: 'bistro',
+      source: 'orca',
       grade: 'GREEN',
       expiring: false,
       pace: 'ON_PACE',
@@ -44,7 +45,17 @@ export const output = {
       ]
     }
   ],
-  usage_problems: [] as unknown[]
+  usage_problems: [] as unknown[],
+  rules: {
+    amber: 60,
+    red: 85,
+    daily_pct: 14.3,
+    expiring_hours: 16,
+    expiring_max_pct: 98,
+    quiet_hours: [0, 8],
+    timezone: 'Asia/Seoul',
+    mode: 'warn'
+  }
 }
 
 const lead = (route: string, model: string, grade: string) => ({

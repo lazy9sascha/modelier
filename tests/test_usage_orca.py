@@ -57,6 +57,28 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(len(result["readings"]), 1)
         return result["readings"][0], result["problems"]
 
+    def test_plan_is_optional_and_separate_from_readings(self):
+        entry = provider(weekly=window())
+        expected = parse_usage(output(entry))
+        for plan in ("a", "bistro Plus+_2-x", "A" * 24):
+            with self.subTest(plan=plan):
+                result = parse_usage(output(dict(entry, planType=plan)))
+                self.assertEqual(result, dict(expected, plans={"bistro": plan}))
+        for plan in (None, True, 1, 1.5, [], {}, "", " ", " a", "a ", "a\n", "a\tb",
+                     "é", "a.b", "a/b", "a@b", "x" * 25):
+            with self.subTest(plan=plan):
+                self.assertEqual(parse_usage(output(dict(entry, planType=plan, plan="other"))), expected)
+
+    def test_provider_plans_apply_to_buckets_and_conflicts_survive_retry(self):
+        tea = provider(planType="club", buckets=[window(id="tea-weekly")])
+        self.assertEqual(parse_usage(output(tea))["plans"], {"bistro": "club", "bistro_tea": "club"})
+        other = provider(planType="basic", weekly=window())
+        self.assertIsNone(parse_usage(output(tea, other))["plans"]["bistro_tea"])
+        run = mock.Mock(side_effect=[json.dumps(output(other)), json.dumps(output(tea))])
+        result = read_usage(["bistro_tea"], run=run, clock=lambda: NOW, wait=lambda _: None)
+        self.assertEqual(result["plans"], {"bistro_tea": None})
+        self.assertEqual(result["problems"], [])
+
     def test_null_session_leaves_weekly_grade(self):
         result = parse_usage(output(provider(session=None, weekly=window(20))))
         self.assertEqual([r["window"] for r in result["readings"]], ["weekly"])
@@ -350,7 +372,8 @@ class PrivacyTests(unittest.TestCase):
                     "resetDescription": mark()}
 
         data = output(
-            private_provider("bistro", session=private_window(), weekly=bad_window(), monthly=mark()),
+            private_provider("bistro", planType="club", session=private_window(),
+                             weekly=bad_window(), monthly=mark()),
             private_provider("cellar", weekly=private_window(), updatedAt=mark(), buckets=mark()),
             private_provider("market", buckets=[
                 private_window(id="tea-weekly", name=mark(), group=mark(), windowName=mark())]),
@@ -379,6 +402,7 @@ class PrivacyTests(unittest.TestCase):
         self.assertGreater(len(parsed["readings"]), 5)
         for result in (parsed, read):
             self.assert_clean(repr(result))
+            self.assertEqual(result["plans"], {"bistro": "club"})
             for reading in result["readings"]:
                 self.assertEqual(set(reading), FIELDS)
             for item in result["problems"]:
