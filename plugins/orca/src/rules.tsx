@@ -10,7 +10,7 @@ import {
   type Tone
 } from 'orca'
 import type { Model } from './names.ts'
-import type { ModelScore, Rules, ScoreValue, ScoresState, Status } from './protocol.ts'
+import type { ModelScore, Rules, ScoreSource, ScoreValue, ScoresState, Status } from './protocol.ts'
 import { gradeText, sourceText, type Words } from './words.ts'
 
 const pad2 = (hour: number): string => String(hour).padStart(2, '0')
@@ -21,6 +21,13 @@ function isHttpsUrl(url: string): boolean {
   } catch {
     return false
   }
+}
+
+/** A credit can name its own page, as in "Name (https://name.example) through Shop". */
+const CREDIT_URL = / \((https:\/\/[^\s)]+)\)/
+
+function creditUrl(source: ScoreSource): string {
+  return CREDIT_URL.exec(source.credit)?.[1] ?? source.url
 }
 
 function formatLocalTime(ms: number, locale: string): string {
@@ -194,7 +201,7 @@ function ScoresSection({
             {data.sources.map((source) => (
               <Row key={source.key} gap="xs" wrap align="center">
                 {isHttpsUrl(source.url) ? (
-                  <Link href={source.url}>{source.credit}</Link>
+                  <Link href={creditUrl(source)}>{source.credit.replace(CREDIT_URL, '')}</Link>
                 ) : (
                   <Text size="xs">{source.credit}</Text>
                 )}

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "modelier",
   "name": "modelier",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Shows your quota and the model that modelier selects for each task. Gives agents the modelier MCP server.",
   "license": "MIT",
   "repository": "https://github.com/lazy9sascha/modelier",
@@ -21,6 +21,11 @@
       "path": "media/settings.png",
       "alt": "The Settings tab with preferred models and limits, and the Rules tab with the source of the quota and the meaning of each grade.",
       "caption": "Your settings, and the rules that modelier uses. Example data."
+    },
+    {
+      "path": "media/scores.png",
+      "alt": "The Rules tab with Arena, Epoch AI and Artificial Analysis scores and ranks for five models, and the source and time of each.",
+      "caption": "Public scores of your models, read on 2 January 2027. They are a reference and do not set the order."
     }
   ],
   "engines": {

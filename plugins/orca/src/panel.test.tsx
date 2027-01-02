@@ -1496,8 +1496,8 @@ test('draws sorted score table, dashes, no-public-score line, https source credi
       ['Arena (LMArena)', 'https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset'],
       ['Epoch AI, Capabilities & benchmarking', 'https://epoch.ai/data/benchmark_data.zip'],
       [
-        'Artificial Analysis (https://artificialanalysis.ai) through OpenRouter',
-        'https://openrouter.ai/api/v1/models'
+        'Artificial Analysis through OpenRouter',
+        'https://artificialanalysis.ai'
       ]
     ]
   )

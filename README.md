@@ -161,6 +161,8 @@ the second model in the sample file uses these names.
  "names": {"arena": "Sprout-20300101", "epoch": "Sprout 0101", "openrouter": "sprout-0101"}}
 ```
 
+Without `--models`, the command uses the models of your active policy.
+
 Without Orca, skip the scan and omit `--scan`. Use `--refresh` to update the
 [cached scores](docs/CONTRACT.md#score) before 24 hours pass. If a download fails,
 the command warns you and uses the last copy of that source when available.

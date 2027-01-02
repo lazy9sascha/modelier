@@ -11,7 +11,7 @@ Modelier is an early version. This page shows what works now and what comes next
 | Keep your preferred models, limits and priority | `choices` |
 | Recommend the next leader, or a new model for a stopped worker | `leader`, `failover` |
 | Count the quota of work that started a short time ago | `route --reserve`, `reservations`, `release` |
-| Show quota, models and rules in Orca, and change your settings | The Orca plugin |
+| Show quota, models, public scores and rules in Orca, and change your settings | The Orca plugin |
 | Warn about a worker start that does not agree with the policy, or stop it | The Claude Code plugin |
 
 ## Needs more tests
