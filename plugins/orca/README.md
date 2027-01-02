@@ -37,7 +37,6 @@ The panel is in Korean when the language of Orca is Korean, or else in English. 
 | `Plenty` | `GREEN` | Use it |
 | `Go easy` | `AMBER` | Use it less |
 | `Stop` | `RED` | The limit is reached |
-| `Problem` | `DEGRADED` | The service has a problem |
 | `Unknown` | `UNKNOWN` | The quota is not known |
 | `other` | the domain `*` | All other types of task |
 
