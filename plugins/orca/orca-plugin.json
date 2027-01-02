@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "modelier",
   "name": "modelier",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "description": "Shows your quota and the model that modelier selects for each task. Gives agents the modelier MCP server.",
   "license": "MIT",
   "repository": "https://github.com/lazy9sascha/modelier",

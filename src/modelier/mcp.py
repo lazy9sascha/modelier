@@ -171,7 +171,7 @@ class _Session:
             result = {
                 "protocolVersion": version if version in _VERSIONS else _VERSIONS[0],
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "modelier", "version": "0.0.0"},
+                "serverInfo": {"name": "modelier", "version": "0.5.0"},
                 "instructions": _INSTRUCTIONS,
             }
         elif method == "ping":

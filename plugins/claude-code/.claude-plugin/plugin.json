@@ -1,6 +1,6 @@
 {
   "name": "modelier",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "description": "Checks each Orca worker start against your policy and the quota you have left.",
   "author": {"name": "lazy9sascha"},
   "license": "MIT"

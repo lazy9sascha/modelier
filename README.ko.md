@@ -22,7 +22,7 @@
 - 에이전트나 워커를 실행하지 않아요. 돌아오는 것은 실행 중인 작업이 아니라 답이에요.
 - 직접 잔액을 묻는 곳은 OpenRouter와 DeepSeek뿐이에요. 그것도 정책에 적었을 때만 물어요. 나머지는 Orca, 파일, 직접 만든 프로그램에서 읽어요.
 - 리더를 마음대로 바꾸지 않아요. `modelier handoff`는 계획만 보여주고, `--apply`를 줘야 바꿔요.
-- 프라이버시, 기능, 카탈로그 상태를 확인하지 않아요. 이런 확인은 Modelier를 호출하는 프로그램이 해요.
+- 서비스가 내 데이터를 보호하는지, 모델이 그 일을 할 수 있는지는 확인하지 않아요. 모델을 허용하기 전에 직접 정하세요.
 
 ## 필요한 것
 
@@ -76,9 +76,9 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 | 배정(route) | 써도 된다고 정한 에이전트와 모델 한 쌍이에요. 예: `cook` |
 | 풀(pool) | 한도 하나예요. 같은 구독의 모델들은 한도를 같이 쓰기도 해요 |
 | 창(window) | 한도가 적용되는 기간이에요. 예: 5시간, 일주일 |
-| `tier` | 작업 난이도예요. 쉬운 것부터 `trivial`, `fast`, `standard`, `frontier` |
+| `tier` | 작업 난이도예요. 쉬운 것부터 `trivial`, `fast`, `standard`, `frontier`. 패널에는 `아주 간단한 일`, `빠른 일`, `보통 일`, `어려운 일`로 나와요 |
 | `domain` | 작업 종류예요. 예: `coding`, `review` |
-| `GREEN`, `AMBER`, `RED` | 여유 있음, 아껴 쓰기, 꽉 참 |
+| `GREEN`, `AMBER`, `RED` | 여유 있음, 아껴 쓰기, 꽉 참. 패널에는 `여유`, `아껴 쓰기`, `멈춤`으로 나와요 |
 | `UNKNOWN` | 믿을 만한 사용량 값이 없어서 쓰지 않아요 |
 | unmetered | 한도가 없는 풀이에요 |
 
@@ -94,17 +94,18 @@ Orca에서 Claude와 Codex를 쓰는 사람의 예시예요. 써도 되는 모�
 ]}
 ```
 
-가장 좋은 모델은 `leader`, 일반 코딩용은 `middle`, 작은 일은 `lower`로 적으면 돼요. 그다음 이 명령을 실행하세요.
+정확한 모델 이름은 `modelier scan --agent claude`로 볼 수 있어요. 가장 좋은 모델은 `leader`, 일반 코딩용은 `middle`, 작은 일은 `lower`로 적으면 돼요. 그다음 이 명령을 실행하세요.
 
 ```sh
 mkdir -p ~/.config/modelier
-modelier score --models my-models.json --out my-scores.json
+modelier scan --out my-scan.json
+modelier score --models my-models.json --scan my-scan.json --out my-scores.json
 modelier plan --models my-models.json --scores my-scores.json --out ~/.config/modelier/policy.json
 echo '{"schema": 1, "policy": "policy.json"}' > ~/.config/modelier/config.json
 modelier route --tier standard --domain coding
 ```
 
-이제 `route`가 실제 남은 사용량을 보고 골라요. `--policy`도 안 써도 돼요. `config.json`에 적는 경로는 그 파일이 있는 폴더가 기준이에요. `score`는 공개된 벤치마크 점수를 내려받아요. `plan`은 있는 파일을 덮어쓰지 않으니, 다시 만들 때는 예전 정책 파일을 지우거나 이름을 바꾸세요.
+이제 `route`가 실제 남은 사용량을 보고 골라요. `--policy`도 안 써도 돼요. `config.json`에 적는 경로는 그 파일이 있는 폴더가 기준이에요. `score`는 공개된 벤치마크 점수를 내려받아요. 이때 `missing from the scan`이 나오면 모델 이름이 틀린 거예요. `plan`을 실행하기 전에 고치세요. `plan`이 `high-risk changes do not have two reviewers`라고 경고해도 그냥 써도 돼요. 없애려면 다른 회사의 모델을 하나 더 적으세요. `plan`은 있는 파일을 덮어쓰지 않으니, 다시 만들 때는 예전 정책 파일을 지우거나 이름을 바꾸세요.
 
 `pool`은 그 모델이 쓰는 한도예요. Orca에서 읽을 때는 이 이름을 쓰세요.
 
@@ -122,10 +123,10 @@ modelier route --tier standard --domain coding
 
 ## 설치된 에이전트 살펴보기
 
-`modelier scan`을 실행하면 Orca에 설치된 에이전트마다 모델이 몇 개인지 보여줘요. 에이전트 ID를 지정하면 모델 이름과 고를 수 있는 effort까지 나와요. 아래는 가상의 에이전트를 살펴보고 결과를 JSON으로 저장하는 예시예요.
+`modelier scan`을 실행하면 Orca에 설치된 에이전트마다 모델이 몇 개인지 보여줘요. 에이전트 ID를 지정하면 모델 이름과 고를 수 있는 effort까지 나와요. 아래는 Claude를 살펴보고 결과를 JSON으로 저장하는 예시예요.
 
 ```sh
-modelier scan --agent orchard-cli --out scan.json
+modelier scan --agent claude --out claude-scan.json
 ```
 
 목록에 있다고 해서 무료이거나 써도 되는 모델은 아니에요. 쓰기 전에 제공 업체의 약관과 가격을 확인하세요.
@@ -173,7 +174,7 @@ modelier plan --models models.json --scores scores.json --out policy.json
 
 점수는 단계를 추천만 해요. 직접 정하려면 모델에 `"tier": "leader"`, `"middle"`, `"lower"` 중 하나를 적으세요. `effort`도 직접 적을 수 있어요. 리더는 하나 이상 있어야 하니, 점수로 뽑힌 리더가 없으면 한 모델을 `leader`로 정하세요. `--scan scan.json`을 함께 쓰면 에이전트 목록에 있는 effort만 골라요.
 
-`xhigh`와 `max`는 훨씬 비싸서 자동으로 고르지 않아요. 점수가 그 effort에서 나왔으면 그렇게 표시하고, 스캔 목록에 `high`가 있으면 `high`를 쓰고 없으면 비워 둬요. 자세한 규칙은 [계약 문서](docs/CONTRACT.md#plan)에 있어요.
+`xhigh`와 `max`는 훨씬 비싸서 자동으로 고르지 않아요. 점수가 그 effort에서 나왔으면 그렇게 표시하고, 스캔 목록에 `high`가 있으면 `high`를 쓰고 없으면 비워 둬요. `xhigh`나 `max`를 쓰려면 모델의 `effort`에 직접 적으세요. 자세한 규칙은 [계약 문서](docs/CONTRACT.md#plan)에 있어요.
 
 ## 리더나 작업자의 한도가 찼을 때
 

@@ -20,9 +20,9 @@ The panel in [Orca](#see-your-quota-and-models-in-orca), with example data. Mode
 ## What it does not do
 
 - It does not start agents or workers. You get an answer, not a running task.
-- It asks only OpenRouter and DeepSeek for a balance directly, and only if your policy has a reader for them. It reads other quota from Orca, a file or your program.
+- It asks only OpenRouter and DeepSeek for a balance directly, and only if your policy tells it to. It reads other quota from Orca, a file or your program.
 - It does not move a leader by itself. `modelier handoff` shows a plan, and it moves the leader only with `--apply`.
-- It does not check privacy, capabilities or catalog state. The program that calls it does that.
+- It does not check if a service protects your data or if a model can do the task. Decide that before you permit a model.
 
 ## Requirements
 
@@ -76,9 +76,9 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 | route | One agent and one model that you permit, for example `cook` |
 | pool | One quota. Two models of the same subscription can share it |
 | window | The period of a limit, for example 5 hours or a week |
-| tier | The difficulty of the task: `trivial`, `fast`, `standard` or `frontier` |
+| tier | The difficulty of the task: `trivial`, `fast`, `standard` or `frontier`. The panel shows `Tiny`, `Quick`, `Normal` and `Hard` |
 | domain | The kind of work, for example `coding` or `review` |
-| `GREEN`, `AMBER`, `RED` | Enough quota, go easy, full |
+| `GREEN`, `AMBER`, `RED` | Enough quota, go easy, full. The panel shows `Plenty`, `Go easy` and `Stop` |
 | `UNKNOWN` | No reliable reading, so the pool is not used |
 | unmetered | A pool without a limit |
 
@@ -94,17 +94,18 @@ This example is for a person with Claude and Codex in Orca. Write the models tha
 ]}
 ```
 
-Use `leader` for your best models, `middle` for ordinary code and `lower` for small work. Then run these commands:
+`modelier scan --agent claude` shows the exact model names. Use `leader` for your best models, `middle` for ordinary code and `lower` for small work. Then run these commands:
 
 ```sh
 mkdir -p ~/.config/modelier
-modelier score --models my-models.json --out my-scores.json
+modelier scan --out my-scan.json
+modelier score --models my-models.json --scan my-scan.json --out my-scores.json
 modelier plan --models my-models.json --scores my-scores.json --out ~/.config/modelier/policy.json
 echo '{"schema": 1, "policy": "policy.json"}' > ~/.config/modelier/config.json
 modelier route --tier standard --domain coding
 ```
 
-Now `route` uses your real quota, and you do not have to give `--policy`. The path in `config.json` starts at the folder of that file. `score` downloads public benchmark scores. `plan` never replaces a file, so remove or rename the old policy before you make a new one.
+Now `route` uses your real quota, and you do not have to give `--policy`. The path in `config.json` starts at the folder of that file. `score` downloads public benchmark scores. If it prints `missing from the scan`, the model name is wrong: correct it before you run `plan`. If `plan` warns that high-risk changes do not have two reviewers, you can continue, or add a model of a third vendor. `plan` never replaces a file, so remove or rename the old policy before you make a new one.
 
 The `pool` is the quota that a model uses. With Orca, these are the names:
 
@@ -123,11 +124,11 @@ To write your own policy, start from [one subscription](examples/one-subscriptio
 ## Scan installed agents
 
 Run `modelier scan` to see how many models Orca lists for each installed agent.
-Use an agent ID from that list to see its models and effort options.
-This example uses a fictional agent and saves the result as JSON.
+Use an agent ID from that list to see its models and the effort levels (how much a model thinks) you can select.
+This example saves the result for Claude as JSON.
 
 ```sh
-modelier scan --agent orchard-cli --out scan.json
+modelier scan --agent claude --out claude-scan.json
 ```
 
 A listed model is not always permitted or free. Check the provider's terms and prices before use.
@@ -152,7 +153,7 @@ through the public model list of OpenRouter. It needs no key. Each index is the 
 all agents and efforts, not the result of one effort.
 
 Use `--scan` to check versions. A mismatch leaves out scores from that source only.
-After you check the build, you can give its exact names in `models.json`. For example,
+After you check the version yourself, you can give the exact names in `models.json`. For example,
 the second model in the sample file uses these names.
 
 ```json
@@ -214,7 +215,7 @@ The two commands only recommend. They never start or stop an agent.
 
 ## Save your own choices
 
-`modelier` keeps your preferred models, forbidden models, limits and notes in `choices.json`, next to your configuration. A new policy never removes them.
+`modelier` keeps your preferred models, forbidden models, limits and notes in `~/.config/modelier/choices.json`. A new policy never removes them.
 
 ```sh
 modelier choices pin codex/gpt-6.3-astra --tier standard --domain coding
@@ -226,7 +227,7 @@ modelier choices
 
 The priority is `performance` (the best model first), `balance` (the default) or `saving` (free models first).
 
-These commands need [your own settings](#your-own-settings). [The choices page](docs/CHOICES.md) has the details.
+These commands need [your own settings](#your-own-settings). `--stop-at 80` uses that quota only up to 80%. [The choices page](docs/CHOICES.md) has the details.
 
 ## See your quota and models in Orca
 
@@ -307,7 +308,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 - The worst window sets the grade of its pool.
 - A `RED` pool is not available. Only `--allow-overflow` changes this, and only for a pool that permits paid extra usage.
 - A pool with a missing or unknown reading is not available. It is never `GREEN` by default.
-- Daily limit: the budget is 14.3% for each day, and only your active hours count. A pool that runs ahead of it gets a penalty.
+- Daily limit: the budget is 14.3% for each day, and only your active hours count (all hours, without the `quiet_hours` in your policy). A pool that runs ahead of it gets a penalty.
 - Pace can change `GREEN` to `AMBER`. Pace never causes `RED`.
 - Quota that resets soon: a weekly window with 16 active hours or less left is expiring if its use is not above a maximum (98% by default). It is `GREEN`, and its weekly use adds no penalty.
 

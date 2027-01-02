@@ -6,11 +6,11 @@ See the quota you have left and the model to use for each task, in a side panel 
 
 ## What you get
 
-- **Models tab:** the next leader, and the model for hard, normal, quick and tiny tasks. Each card also shows what to use if that model is blocked.
+- **Models tab:** the next leader (the agent that gives work to the others), and the model for hard, normal, quick and tiny tasks. Each card also shows what to use if that model is blocked.
 - **Priority:** select `Performance` (the best model first), `Balance` (the model and the quota count together) or `Saving` (free models first).
-- **Usage tab:** how much is left in each subscription, and when it resets.
+- **Usage tab:** how much is left in each subscription, and when it resets, if Orca or your program gives these values.
 - **Status bar:** the model for ordinary code. Press it to read again.
-- **Tools for agents:** the agents that Orca starts can ask modelier for a model before they start a worker.
+- **Tools for agents (an MCP server):** the agents that Orca starts can ask modelier for a model before they start a worker.
 
 The panel is in Korean when the language of Orca is Korean, or else in English. The plugin never blocks or starts an agent.
 
@@ -38,7 +38,7 @@ The panel is in Korean when the language of Orca is Korean, or else in English. 
 | `Go easy` | `AMBER` | Use it less |
 | `Stop` | `RED` | The limit is reached |
 | `Unknown` | `UNKNOWN` | The quota is not known |
-| `other` | the domain `*` | All other types of task |
+| `other` | the domain `*` | Each type of task without its own line in your policy |
 
 A card shows the model for `coding`, or for `*` if there is no `coding`. Open a card to see the other routes, the rejections and the warnings.
 
@@ -47,7 +47,7 @@ A card shows the model for `coding`, or for `*` if there is no `coding`. Open a 
 - The plugin runs `modelier status`, `modelier leader` and `modelier choices`. It has no selection rule or quota rule of its own.
 - A priority that you select is saved in your `choices.json` file. The plugin stores nothing else.
 - The leader card shows the next leader, not the agent that leads now. It does not show if your policy has no `leaders`, or if the command fails.
-- Orca can draw only a limited panel. The plugin refuses more than 100 pools, 100 windows in all pools, 48 cells, 100 usage problems, 50 routes in one list, 20 warnings in a cell or 256 characters in a text (a quote or a backslash counts as two). The full answer must stay below 1 MiB.
+- Orca can draw only a limited panel. The plugin refuses more than 100 pools, 100 windows in all pools, 48 cells (one cell is one difficulty with one type of task), 100 usage problems, 50 routes in one list, 20 warnings in a cell or 256 characters in a text (a quote or a backslash counts as two). The full answer must not be larger than 1 MiB.
 
 ## Check
 
@@ -59,4 +59,4 @@ orca plugin check plugins/orca
 
 The tests use a shell script as a fake command. Tests that need it do not run on Windows.
 
-All panel text is in `src/words.ts`. `orca plugin check` draws the panel only in English, so the tests in `src/panel.test.tsx` draw the Korean panel.
+The panel labels are in `src/words.ts`. Error and status bar texts are in English. `orca plugin check` draws the panel only in English, so the tests in `src/panel.test.tsx` draw the Korean panel.
