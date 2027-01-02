@@ -19,6 +19,75 @@
       },
       "releases": [
         {
+          "version": "0.6.0",
+          "commit": "eaf0bd995297efb837a9b1bb1f2e504dceefa2c2",
+          "contentHash": "36329bd676f64999b740bd8fca2bcb710d392ab9c8b758e642022b48a90ca772",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.276",
+          "name": "modelier",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "modelier"
+            },
+            {
+              "kind": "commands",
+              "name": "modelier: Read quota again"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "modelier"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "modelier",
+              "detail": "modelier mcp"
+            }
+          ],
+          "capabilities": [
+            "settings:own"
+          ],
+          "images": {
+            "icon": {
+              "path": "plugins/orca/media/icon.png",
+              "alt": "modelier",
+              "sha256": "e15c9fa47c7d12eee7b809cfd18b28513f084509367edc293ca57cf105e4fd56",
+              "width": 256,
+              "height": 256
+            },
+            "cover": {
+              "path": "plugins/orca/media/cover.png",
+              "alt": "The modelier panel, with the selected model for the leader and for hard and normal tasks.",
+              "sha256": "cec9313d07440ebfa6539d3adac554c388776c622295ffac3006c094e1acdaaa",
+              "width": 1600,
+              "height": 1000
+            },
+            "screenshots": [
+              {
+                "path": "plugins/orca/media/screenshot.png",
+                "alt": "Two tabs of the modelier panel: the selected model for each task, and the quota left in Claude, Codex and Grok.",
+                "sha256": "2dcd369ff3397e61fe25529b8cac21745586e3779d53f00e771e54dfc28703db",
+                "width": 1600,
+                "height": 1000
+              },
+              {
+                "path": "plugins/orca/media/settings.png",
+                "alt": "The Settings tab with preferred models and limits, and the Rules tab with the source of the quota and the meaning of each grade.",
+                "sha256": "221d6725a2b8c329f626e378ebf52bfd2f779326926ed805ac0602fdabd0f3ad",
+                "width": 1600,
+                "height": 1000
+              },
+              {
+                "path": "plugins/orca/media/scores.png",
+                "alt": "The Rules tab with Arena, Epoch AI and Artificial Analysis scores and ranks for five models, and the source and time of each.",
+                "sha256": "dc08551a15e105d0dba0e41172cb48e0bcc6c8956e53c9d61c06a72a18999099",
+                "width": 1600,
+                "height": 1000
+              }
+            ]
+          }
+        },
+        {
           "version": "0.5.0",
           "commit": "af93bf32752cc0101b038f3b3e4c8c0d36baf96f",
           "contentHash": "c033813b56ad9794adfccb09ee8b828ae136684580038d7cd30981d5cedc4a0f",
