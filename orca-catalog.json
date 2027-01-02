@@ -1,0 +1,79 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-catalog.v2.schema.json",
+  "catalogVersion": 2,
+  "name": "modelier",
+  "owner": "lazy9sascha",
+  "plugins": [
+    {
+      "id": "lazy9sascha.modelier",
+      "description": "Shows your quota and the model that modelier selects for each task. Gives agents the modelier MCP server.",
+      "categories": [
+        "panels",
+        "integrations"
+      ],
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/lazy9sascha/modelier.git",
+        "ref": "main",
+        "path": "plugins/orca"
+      },
+      "releases": [
+        {
+          "version": "0.5.0",
+          "commit": "af93bf32752cc0101b038f3b3e4c8c0d36baf96f",
+          "contentHash": "c033813b56ad9794adfccb09ee8b828ae136684580038d7cd30981d5cedc4a0f",
+          "execution": "trusted-worker",
+          "minimumOrca": "1.4.276",
+          "name": "modelier",
+          "contributes": [
+            {
+              "kind": "panels",
+              "name": "modelier"
+            },
+            {
+              "kind": "commands",
+              "name": "modelier: Read quota again"
+            },
+            {
+              "kind": "statusBarItems",
+              "name": "modelier"
+            },
+            {
+              "kind": "mcpServers",
+              "name": "modelier",
+              "detail": "modelier mcp"
+            }
+          ],
+          "capabilities": [
+            "settings:own"
+          ],
+          "images": {
+            "icon": {
+              "path": "plugins/orca/media/icon.png",
+              "alt": "modelier",
+              "sha256": "e15c9fa47c7d12eee7b809cfd18b28513f084509367edc293ca57cf105e4fd56",
+              "width": 256,
+              "height": 256
+            },
+            "cover": {
+              "path": "plugins/orca/media/cover.png",
+              "alt": "The modelier panel, with the selected model for the leader and for hard and normal tasks.",
+              "sha256": "dc9b3368ab3d91eee589039dcfca30a03db974b63371e9a829f07b13f54c7c3f",
+              "width": 1600,
+              "height": 1000
+            },
+            "screenshots": [
+              {
+                "path": "plugins/orca/media/screenshot.png",
+                "alt": "Two tabs of the modelier panel: the selected model for each task, and the quota left in Claude, Codex and Grok.",
+                "sha256": "b763706a441ed662084b07dac5797704060b97c2d2ef287cc45be1361bd7f1f0",
+                "width": 1600,
+                "height": 1000
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
