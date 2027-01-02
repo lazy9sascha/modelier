@@ -6,10 +6,7 @@ import {
   Link,
   Row,
   Stack,
-  Table,
   Text,
-  type TableColumn,
-  type TableRow,
   type Tone
 } from 'orca'
 import type { Model } from './names.ts'
@@ -33,8 +30,8 @@ function formatLocalTime(ms: number, locale: string): string {
   }).format(new Date(ms))
 }
 
-function formatScore(score: ScoreValue | null): string {
-  return score ? `${Math.round(score.value)} (${score.rank})` : '-'
+function formatScore(t: Words, score: ScoreValue | null): string {
+  return score ? t.scoreValue(Math.round(score.value), score.rank) : '-'
 }
 
 function hasAnyScore(model: ModelScore): boolean {
@@ -117,28 +114,6 @@ function ScoresSection({
   const withScores = data ? sortModels(data.models.filter(hasAnyScore)) : []
   const withoutScores = data ? data.models.filter((model) => !hasAnyScore(model)) : []
 
-  const columns: TableColumn[] = [
-    { key: 'model', label: t.scoreColumns.model, width: 'auto', minWidth: 'sm' },
-    { key: 'arenaCode', label: t.scoreColumns.arenaCode, align: 'end', width: 'xs' },
-    { key: 'arenaWork', label: t.scoreColumns.arenaWork, align: 'end', width: 'xs' },
-    { key: 'epoch', label: t.scoreColumns.epoch, align: 'end', width: 'xs' },
-    { key: 'aa', label: t.scoreColumns.aa, align: 'end', width: 'xs' }
-  ]
-
-  const rows: TableRow[] = withScores.map((entry) => {
-    const label = name({ model: entry.model, agent: entry.agent })
-    return {
-      key: entry.model,
-      cells: {
-        model: entry.arenaEffort ? `${label} · ${entry.arenaEffort}` : label,
-        arenaCode: formatScore(entry.arenaCode),
-        arenaWork: formatScore(entry.arenaWork),
-        epoch: formatScore(entry.epochIndex),
-        aa: formatScore(entry.aaCodingAgent)
-      }
-    }
-  })
-
   return (
     <Box border radius="md" background="card" padding="sm">
       <Stack gap="xs">
@@ -169,18 +144,40 @@ function ScoresSection({
           </Row>
         )}
 
-        {rows.length > 0 && (
+        {withScores.length > 0 && (
           <>
             <Text muted size="xs">
               {t.scoreLegend}
             </Text>
-            <Table
-              label={t.scoresTitle}
-              columns={columns}
-              rows={rows}
-              selectionMode="none"
-              maxHeight="lg"
-            />
+            <Stack gap="xs">
+              {withScores.map((entry) => {
+                const label = name({ model: entry.model, agent: entry.agent })
+                const modelText = entry.arenaEffort ? `${label} · ${entry.arenaEffort}` : label
+                return (
+                  <Stack key={entry.model} gap="none">
+                    <Row justify="between" align="start" gap="sm">
+                      <Box grow shrink>
+                        <Text size="sm" weight="medium">
+                          {modelText}
+                        </Text>
+                      </Box>
+                      <Box shrink={false}>
+                        <Text size="sm">
+                          {t.scoreCode(formatScore(t, entry.arenaCode))}
+                        </Text>
+                      </Box>
+                    </Row>
+                    <Text muted size="xs">
+                      {t.scoreOther(
+                        formatScore(t, entry.arenaWork),
+                        formatScore(t, entry.epochIndex),
+                        formatScore(t, entry.aaCodingAgent)
+                      )}
+                    </Text>
+                  </Stack>
+                )
+              })}
+            </Stack>
           </>
         )}
 

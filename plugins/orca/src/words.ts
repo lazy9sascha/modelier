@@ -192,15 +192,11 @@ const en = {
   tryAgain: 'Try again',
   scoresUpdateModelier: 'Update modelier to see benchmark scores.',
   noPublicScore: (models: string): string => `No score found: ${models}`,
-  scoreLegend:
-    'Code and Work are Arena scores. AA is the Artificial Analysis coding index. The rank is in parentheses.',
-  scoreColumns: {
-    model: 'Model',
-    arenaCode: 'Code',
-    arenaWork: 'Work',
-    epoch: 'Epoch',
-    aa: 'AA'
-  },
+  scoreLegend: 'Code and Work are Arena scores. AA is the Artificial Analysis coding index.',
+  scoreValue: (value: number, rank: number): string => `${value} (#${rank})`,
+  scoreCode: (score: string): string => `Code ${score}`,
+  scoreOther: (work: string, epoch: string, aa: string): string =>
+    `Work ${work} · Epoch ${epoch} · AA ${aa}`,
 
   /** Why a route is rejected. `pool` gives the name of a pool. */
   why: (reason: string, pool: (id: string) => string = asIs): string => {
@@ -410,15 +406,11 @@ const ko: Words = {
   tryAgain: '다시 시도',
   scoresUpdateModelier: '점수를 보려면 modelier를 업데이트하세요.',
   noPublicScore: (models: string): string => `점수를 못 찾은 모델: ${models}`,
-  scoreLegend:
-    '코딩과 업무는 Arena 점수, AA는 Artificial Analysis 코딩 점수예요. 괄호 안은 순위예요.',
-  scoreColumns: {
-    model: '모델',
-    arenaCode: '코딩',
-    arenaWork: '업무',
-    epoch: 'Epoch',
-    aa: 'AA'
-  },
+  scoreLegend: '코딩과 업무는 Arena 점수, AA는 Artificial Analysis 코딩 점수예요.',
+  scoreValue: (value: number, rank: number): string => `${value} (${rank}위)`,
+  scoreCode: (score: string): string => `코딩 ${score}`,
+  scoreOther: (work: string, epoch: string, aa: string): string =>
+    `업무 ${work} · Epoch ${epoch} · AA ${aa}`,
 
   why: (reason, pool = asIs) => {
     if (reason === 'pool_RED') return '한도에 걸렸어요.'

@@ -1362,10 +1362,11 @@ test('reads scores only when Rules tab opens, shows loading, retry on failure, a
   assert.match(all(view), /Could not read scores\./)
   assert.ok(view.find({ role: 'button', text: 'Try again' }))
 
-  // Retry succeeds and shows the table.
+  // Retry succeeds and shows the score list.
   await view.press({ role: 'button', text: 'Try again' })
   assert.equal(reads, 2)
-  assert.ok(view.find({ type: 'Table' }))
+  assert.equal(view.find({ type: 'Table' }), null)
+  assert.match(all(view), /bistro-grand · high.*Code 1350 \(#1\)/)
 
   // Older modelier needing --models keeps present text & links and tells user to update modelier.
   scoreState = {
@@ -1463,46 +1464,27 @@ test('draws sorted score table, dashes, no-public-score line, https source credi
     'en'
   )
   await selectTab(view, 'rules')
-  // Score box is the first box at the top of the Rules tab.
-  assert.match(boxes(view)[0].text, /Model scores and sources/)
+  // Score box is the first box at the top of the Rules tab, rendered as a list without Table.
+  assert.equal(view.find({ type: 'Table' }), null)
+  const scoreBox = boxes(view)[0].text
+  assert.match(scoreBox, /Model scores and sources/)
   assert.match(
-    boxes(view)[0].text,
-    /Code and Work are Arena scores\. AA is the Artificial Analysis coding index\. The rank is in parentheses\./
+    scoreBox,
+    /Code and Work are Arena scores\. AA is the Artificial Analysis coding index\./
   )
-  const table = view.find({ type: 'Table' })!
-  assert.ok(table)
-  assert.deepEqual(table.props.columns, [
-    { key: 'model', label: 'Model', width: 'auto', minWidth: 'sm' },
-    { key: 'arenaCode', label: 'Code', align: 'end', width: 'xs' },
-    { key: 'arenaWork', label: 'Work', align: 'end', width: 'xs' },
-    { key: 'epoch', label: 'Epoch', align: 'end', width: 'xs' },
-    { key: 'aa', label: 'AA', align: 'end', width: 'xs' }
-  ])
-  // bistro-grand (1350.4) > bistro-mid (1200.2) > claude-opus-9-1 (no Arena) > bistro-petit (no Arena); cafe-grand has no score.
-  assert.deepEqual(view.rowsOf(table), ['bistro-grand', 'bistro-mid', 'claude-opus-9-1', 'bistro-petit'])
+  assert.ok(!scoreBox.includes('The rank is in parentheses.'))
 
-  const tableRows = table.props.rows as { key: string; cells: Record<string, string> }[]
-  assert.deepEqual(tableRows[0].cells, {
-    model: 'bistro-grand · high',
-    arenaCode: '1350 (1)',
-    arenaWork: '1290 (2)',
-    epoch: '81 (3)',
-    aa: '61 (1)'
-  })
-  assert.deepEqual(tableRows[1].cells, {
-    model: 'bistro-mid · medium',
-    arenaCode: '1200 (8)',
-    arenaWork: '-',
-    epoch: '-',
-    aa: '-'
-  })
-  assert.deepEqual(tableRows[2].cells, {
-    model: 'Claude Opus 9.1',
-    arenaCode: '-',
-    arenaWork: '-',
-    epoch: '79 (4)',
-    aa: '59 (2)'
-  })
+  // Order: bistro-grand (1350.4) > bistro-mid (1200.2) > Claude Opus 9.1 (no Arena) > bistro-petit (no Arena).
+  assert.match(
+    scoreBox,
+    /bistro-grand · high Code 1350 \(#1\) Work 1290 \(#2\) · Epoch 81 \(#3\) · AA 61 \(#1\)/
+  )
+  assert.match(scoreBox, /bistro-mid · medium Code 1200 \(#8\) Work - · Epoch - · AA -/)
+  assert.match(scoreBox, /Claude Opus 9\.1 Code - Work - · Epoch 79 \(#4\) · AA 59 \(#2\)/)
+  assert.match(scoreBox, /bistro-petit Code - Work - · Epoch 74 \(#10\) · AA -/)
+  assert.ok(scoreBox.indexOf('bistro-grand') < scoreBox.indexOf('bistro-mid'))
+  assert.ok(scoreBox.indexOf('bistro-mid') < scoreBox.indexOf('Claude Opus 9.1'))
+  assert.ok(scoreBox.indexOf('Claude Opus 9.1') < scoreBox.indexOf('bistro-petit'))
 
   const text = all(view)
   assert.match(text, /No score found: cafe-grand/)
@@ -1530,15 +1512,19 @@ test('draws sorted score table, dashes, no-public-score line, https source credi
     locale: 'ko',
     persisted: { plugin: { tab: 'rules' } }
   })
-  assert.match(boxes(koView)[0].text, /모델 점수와 출처/)
+  const koScoreBox = boxes(koView)[0].text
+  assert.match(koScoreBox, /모델 점수와 출처/)
   assert.match(
-    boxes(koView)[0].text,
-    /코딩과 업무는 Arena 점수, AA는 Artificial Analysis 코딩 점수예요\. 괄호 안은 순위예요\./
+    koScoreBox,
+    /코딩과 업무는 Arena 점수, AA는 Artificial Analysis 코딩 점수예요\./
   )
-  assert.deepEqual(
-    (koView.find({ type: 'Table' })!.props.columns as { label: string }[]).map((c) => c.label),
-    ['모델', '코딩', '업무', 'Epoch', 'AA']
+  assert.ok(!koScoreBox.includes('괄호 안은 순위예요.'))
+  assert.match(
+    koScoreBox,
+    /bistro-grand · high 코딩 1350 \(1위\) 업무 1290 \(2위\) · Epoch 81 \(3위\) · AA 61 \(1위\)/
   )
+  assert.match(koScoreBox, /bistro-mid · medium 코딩 1200 \(8위\) 업무 - · Epoch - · AA -/)
+  assert.match(koScoreBox, /Claude Opus 9\.1 코딩 - 업무 - · Epoch 79 \(4위\) · AA 59 \(2위\)/)
   assert.match(all(koView), /점수를 못 찾은 모델: cafe-grand/)
   assert.match(all(koView), /이 점수는 참고용이고, 모델 순서는 정책이 정해요\./)
   assertClean(koView)
