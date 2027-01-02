@@ -20,6 +20,7 @@ type Failed = { error: ReadError }
 type Options = { timeoutMs?: number; signal?: AbortSignal }
 
 export const TIMEOUT_MS = 60_000
+export const PREFLIGHT_TIMEOUT_MS = 7_000
 export const CHANGE_TIMEOUT_MS = 20_000
 /** Orca refuses a larger answer to a panel. */
 const MAX_BYTES = 1024 * 1024

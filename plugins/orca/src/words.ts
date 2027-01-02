@@ -129,7 +129,7 @@ const en = {
   choiceFailed: 'Could not update settings.',
   choicesReadFailed: 'Could not read settings. Showing the last saved values.',
   invalidPct: 'Enter a percentage from 1 to 100.',
-  noChoicesData: 'Settings are not available.',
+  noChoicesData: 'Could not read settings.',
   warningsTitle: 'Setting notices',
   warningNoLeader: 'No leader is left.',
   warningNoRoute: (tasks: string): string => `No model is left for: ${tasks}`,
@@ -158,11 +158,15 @@ const en = {
   dailyShare: (percent: number): string =>
     `Daily share: up to ${percent}% of weekly quota. Going over lowers priority (except Performance).`,
   expiringRule: (hours: number, maxPct: number): string =>
-    `Resets soon: weekly limit stays available up to ${maxPct}% with ${hours}h or less left.`,
+    maxPct >= 100
+      ? `Resets soon: weekly limit stays available below 100% with ${hours}h or less left.`
+      : `Resets soon: weekly limit stays available up to ${maxPct}% with ${hours}h or less left.`,
   expiringHoursOnly: (hours: number): string =>
     `Resets soon: weekly limit is preferred with ${hours}h or less left.`,
   expiringMaxOnly: (maxPct: number): string =>
-    `Resets soon: weekly limit stays available up to ${maxPct}%.`,
+    maxPct >= 100
+      ? 'Resets soon: weekly limit stays available below 100%.'
+      : `Resets soon: weekly limit stays available up to ${maxPct}%.`,
   quietHoursNone: 'Hours not counted: none',
   quietHoursRange: (range: string, tz?: string): string =>
     `Hours not counted: ${range}${tz ? ` (${tz})` : ''}`,
@@ -325,7 +329,7 @@ const ko: Words = {
   choiceFailed: '설정을 바꾸지 못했어요.',
   choicesReadFailed: '설정을 새로 읽지 못했어요. 마지막으로 읽은 값을 보여 줘요.',
   invalidPct: '1부터 100 사이의 숫자를 입력하세요.',
-  noChoicesData: '설정 정보를 불러오지 못했어요.',
+  noChoicesData: '설정을 읽지 못했어요.',
   warningsTitle: '설정 안내',
   warningNoLeader: '남은 리더가 없어요.',
   warningNoRoute: (tasks) => `이 일에 쓸 모델이 없어요: ${tasks}`,
@@ -353,9 +357,14 @@ const ko: Words = {
   dailyShare: (percent) =>
     `하루에 쓸 양: 주간 한도의 ${percent}%까지. 넘으면 순서가 밀려요 ("성능" 빼고).`,
   expiringRule: (hours, maxPct) =>
-    `곧 리셋: 주간 한도가 ${hours}시간 이하 남았으면 ${maxPct}%까지 쓸 수 있어요.`,
+    maxPct >= 100
+      ? `곧 리셋: 주간 한도가 ${hours}시간 이하 남았으면 100% 미만까지 쓸 수 있어요.`
+      : `곧 리셋: 주간 한도가 ${hours}시간 이하 남았으면 ${maxPct}%까지 쓸 수 있어요.`,
   expiringHoursOnly: (hours) => `곧 리셋: 주간 한도가 ${hours}시간 이하 남았을 때 먼저 써요.`,
-  expiringMaxOnly: (maxPct) => `곧 리셋: 주간 한도는 ${maxPct}%까지 쓸 수 있어요.`,
+  expiringMaxOnly: (maxPct) =>
+    maxPct >= 100
+      ? '곧 리셋: 주간 한도는 100% 미만까지 쓸 수 있어요.'
+      : `곧 리셋: 주간 한도는 ${maxPct}%까지 쓸 수 있어요.`,
   quietHoursNone: '세지 않는 시간: 없어요',
   quietHoursRange: (range, tz) => `세지 않는 시간: ${range}${tz ? ` (${tz})` : ''}`,
   modeBlock: 'Claude Code에서 한도가 찬 모델로 시작하면 막아요.',

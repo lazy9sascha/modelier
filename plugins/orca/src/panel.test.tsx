@@ -10,7 +10,15 @@ import {
 } from 'orca/testing'
 import { leaderOutput, output } from './fixture.ts'
 import * as module from './panel.tsx'
-import type { Cell, ChoiceLists, Pool, ReadError, Route, State } from './protocol.ts'
+import {
+  DOMAINS,
+  type Cell,
+  type ChoiceLists,
+  type Pool,
+  type ReadError,
+  type Route,
+  type State
+} from './protocol.ts'
 import { LIMITS, parseLeaders, parseStatus } from './status.ts'
 
 const data = parseStatus(JSON.stringify(output))
@@ -842,7 +850,16 @@ test('handles Settings groups, duplicate pin guard, limit replace, warnings, and
     ]
   }
   const initialChoices: ChoiceLists = {
-    pins: [{ id: 'p1', route: 'bistro/petit', tiers: ['standard'], effort: 'high' }],
+    pins: [
+      {
+        id: 'p1',
+        route: 'bistro/petit',
+        tiers: ['standard'],
+        domains: [...DOMAINS],
+        effort: 'high',
+        note: 'Fast'
+      }
+    ],
     avoid: [
       { id: 'a1', target: 'vendor', name: 'cafe', note: 'Slow' },
       { id: 'a2', target: 'pool', name: 'bistro' }
@@ -883,7 +900,7 @@ test('handles Settings groups, duplicate pin guard, limit replace, warnings, and
   const serialized = all(view)
   assert.ok(serialized.indexOf('Preferred models') < serialized.indexOf('Add setting'))
 
-  // Existing pin for bistro/petit + standard disables Add and shows "Already saved."
+  // Existing pin for bistro/petit + standard (even with all 11 domains listed) disables Add.
   await view.select({ label: 'For task level' }, 'standard')
   assert.equal(view.find({ role: 'button', text: 'Add' })?.disabled, true)
   assert.match(all(view), /Already saved\./)
@@ -967,33 +984,62 @@ test('shows one line when all choice groups are empty, keeps last choices on rea
     await view.unmount()
   }
 
-  // Finding 7: failed choices read keeps last good choices, shows short notice, and failed change still shows.
-  const keptState: State = {
+  // Finding 7: failed choices read keeps last good choices, shows short notice, and locks mutations.
+  let keptState: State = {
     ...good,
     choices: { ...emptyChoices, notes: [{ id: 'n1', text: 'Keep' }] },
-    choicesError: { kind: 'failed', message: 'modelier stopped.' }
+    choicesError: null
   }
   const failedView = await open({
-    'status.get': keptState,
-    'choices.remove': { state: keptState, ok: false }
+    'status.get': () => keptState,
+    'choices.remove': () => ({ state: keptState, ok: false })
   })
   await selectTab(failedView, 'settings')
+  // Arm removal of n1, then receive choicesError: confirmation cancels and buttons disable.
+  await failedView.press({ testId: 'remove-n1' })
+  assert.equal(failedView.find({ testId: 'remove-n1' })?.text, 'Confirm')
+  keptState = { ...keptState, choicesError: { kind: 'failed', message: 'modelier stopped.' } }
+  await failedView.post('status.changed', {})
   assert.match(all(failedView), /Could not read settings\. Showing the last saved values\./)
-  await failedView.press({ testId: 'remove-n1' })
-  await failedView.press({ testId: 'remove-n1' })
-  assert.match(all(failedView), /Could not update settings\./)
+  assert.equal(failedView.find({ testId: 'remove-n1' })?.text, 'Remove')
+  assert.equal(failedView.find({ testId: 'remove-n1' })?.disabled, true)
+  assert.equal(failedView.find({ role: 'button', text: 'Add' })?.disabled, true)
   assert.match(all(failedView), /Keep/)
   assertClean(failedView)
   await failedView.unmount()
 
-  // Even if choices is null (no good read ever), a failed action error still displays.
-  const unavailable = await open({
-    'status.get': { ...good, choices: null, choicesError: { kind: 'failed', message: 'x' } }
+  // Failed removal shows short error message when choices are fresh.
+  const freshFail = await open({
+    'status.get': { ...good, choices: { ...emptyChoices, notes: [{ id: 'n1', text: 'Keep' }] } },
+    'choices.remove': {
+      state: { ...good, choices: { ...emptyChoices, notes: [{ id: 'n1', text: 'Keep' }] } },
+      ok: false
+    }
   })
-  await selectTab(unavailable, 'settings')
-  assert.match(all(unavailable), /Could not read settings\./)
-  assert.match(all(unavailable), /Settings are not available\./)
-  assertClean(unavailable)
+  await selectTab(freshFail, 'settings')
+  await freshFail.press({ testId: 'remove-n1' })
+  await freshFail.press({ testId: 'remove-n1' })
+  assert.match(all(freshFail), /Could not update settings\./)
+  assertClean(freshFail)
+  await freshFail.unmount()
+
+  // Case 6: if no choices were ever read, show only "Could not read settings." / "설정을 읽지 못했어요."
+  for (const [locale, expected] of [
+    ['en', 'Could not read settings.'],
+    ['ko', '설정을 읽지 못했어요.']
+  ] as const) {
+    const unavailable = await show(
+      { choices: null, choicesError: { kind: 'failed', message: 'x' } },
+      locale
+    )
+    await selectTab(unavailable, 'settings')
+    const txt = all(unavailable)
+    assert.ok(txt.includes(expected))
+    assert.ok(!txt.includes('last saved'))
+    assert.ok(!txt.includes('마지막으로'))
+    assertClean(unavailable)
+    await unavailable.unmount()
+  }
 })
 
 test('caps Model Select options at 500 when status has more than 500 routes', async () => {
@@ -1075,18 +1121,25 @@ test('shows sources, three grade badge rows including red=100, and hides missing
   assertClean(view)
   await view.unmount()
 
-  // When red is 100, Stop starts from 100% (in both English and Korean).
-  const red100En = await show({ data: { ...data, rules: { amber: 60, red: 100 } } })
+  // When red is 100 or expiring_max_pct is 100, Stop starts from 100% and expiring says below 100%.
+  const red100En = await show({
+    data: { ...data, rules: { amber: 60, red: 100, expiringHours: 16, expiringMaxPct: 100 } }
+  })
   await selectTab(red100En, 'rules')
   assert.match(all(red100En), /60% to below 100%/)
   assert.match(all(red100En), /from 100%/)
+  assert.match(all(red100En), /weekly limit stays available below 100% with 16h or less left\./)
   assertClean(red100En)
   await red100En.unmount()
 
-  const red100Ko = await show({ data: { ...data, rules: { amber: 60, red: 100 } } }, 'ko')
+  const red100Ko = await show(
+    { data: { ...data, rules: { amber: 60, red: 100, expiringHours: 16, expiringMaxPct: 100 } } },
+    'ko'
+  )
   await selectTab(red100Ko, 'rules')
   assert.match(all(red100Ko), /60%부터 100% 미만/)
   assert.match(all(red100Ko), /100%부터/)
+  assert.match(all(red100Ko), /주간 한도가 16시간 이하 남았으면 100% 미만까지 쓸 수 있어요\./)
   assertClean(red100Ko)
   await red100Ko.unmount()
 

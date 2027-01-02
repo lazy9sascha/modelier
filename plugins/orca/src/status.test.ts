@@ -368,8 +368,9 @@ test('parses priority and all choice lists from choices, counting value characte
     notes: []
   })
 
-  // 499 letters + 1 double quote = 500 characters in value, even though JSON adds an escape.
+  // 499 letters + 1 double quote = 500 characters; 499 letters + 1 astral emoji = 500 code points.
   const quotedNote = `${'a'.repeat(499)}"`
+  const emojiNote = `${'a'.repeat(499)}🌱`
   const full = {
     ...choicesOutput,
     pins: [{ id: 'p1', route: 'bistro/petit', tiers: ['standard'], effort: 'high', note: quotedNote }],
@@ -379,7 +380,7 @@ test('parses priority and all choice lists from choices, counting value characte
       { id: 'a3', pool: 'cafe' }
     ],
     limits: [{ id: 'l1', pool: 'bistro', window: 'weekly', stop_at: 80 }],
-    notes: [{ id: 'n1', text: quotedNote }]
+    notes: [{ id: 'n1', text: emojiNote }]
   }
   const parsed = parseChoices(JSON.stringify(full))
   assert.equal(parsed.pins[0].effort, 'high')
@@ -393,7 +394,14 @@ test('parses priority and all choice lists from choices, counting value characte
     ]
   )
   assert.equal(parsed.limits[0].stopAt, 80)
-  assert.equal(parsed.notes[0].text.length, 500)
+  assert.equal([...parsed.notes[0].text].length, 500)
+  assert.throws(
+    () =>
+      parseChoices(
+        JSON.stringify({ ...choicesOutput, notes: [{ id: 'n1', text: `${'a'.repeat(500)}🌱` }] })
+      ),
+    (error) => error instanceof TooMuch
+  )
 })
 
 test('refuses wrong schema, wrong action/priority/list or invalid fields in choices and actions', () => {

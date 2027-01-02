@@ -62,10 +62,16 @@ function text(value: unknown, max = LIMITS.text): string {
   return value
 }
 
-/** Counts characters of the string value (matching `choices.py`), not JSON escape length. */
+function codePoints(value: string): number {
+  let count = 0
+  for (const _ of value) count += 1
+  return count
+}
+
+/** Counts Unicode code points (matching Python `len()`), not UTF-16 units or JSON escapes. */
 function choiceText(value: unknown, max = LIMITS.note): string {
   if (typeof value !== 'string') throw new Error('text')
-  if (value.length > max) throw new TooMuch()
+  if (codePoints(value) > max) throw new TooMuch()
   return value
 }
 

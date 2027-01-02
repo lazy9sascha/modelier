@@ -16,9 +16,11 @@ import {
 } from 'orca'
 import type { Model } from './names.ts'
 import {
+  DOMAINS,
+  isAllScope,
   listedRoutes,
   sameJson,
-  samePinTiers,
+  samePinScope,
   TIERS,
   type AvoidChoice,
   type ChoiceItem,
@@ -58,14 +60,13 @@ function collectRoutes(data: Status, name: (model: Model) => string): RouteOptio
 }
 
 function scopeText(t: Words, item: { tiers?: string[]; domains?: string[] }): string {
-  const parts: string[] = []
-  if (item.tiers && item.tiers.length > 0) {
-    parts.push(item.tiers.map((tier) => tierText(t, tier)).join(', '))
-  } else {
-    parts.push(t.allTiers)
-  }
-  if (item.domains && item.domains.length > 0) {
-    parts.push(item.domains.map((domain) => domainText(t, domain)).join(', '))
+  const parts: string[] = [
+    isAllScope(item.tiers, TIERS)
+      ? t.allTiers
+      : item.tiers!.map((tier) => tierText(t, tier)).join(', ')
+  ]
+  if (!isAllScope(item.domains, DOMAINS)) {
+    parts.push(item.domains!.map((domain) => domainText(t, domain)).join(', '))
   }
   return parts.join(' · ')
 }
@@ -196,16 +197,13 @@ export function SettingsTab({
     ? read(formWindow)
     : (windowList[0]?.window ?? '')
 
+  const stale = Boolean(choicesError)
+  const locked = busy || stale
   const selectedTier = activeTier === ALL ? null : activeTier
   const duplicatePin =
     kind === 'pin' &&
     Boolean(activeRoute) &&
-    (choices?.pins ?? []).some(
-      (pin) =>
-        pin.route === activeRoute &&
-        (!pin.domains || pin.domains.length === 0) &&
-        samePinTiers(pin.tiers, selectedTier)
-    )
+    (choices?.pins ?? []).some((pin) => samePinScope(pin, activeRoute, selectedTier))
   const matchingLimits =
     kind === 'limit' && activePool && activeWindow
       ? (choices?.limits ?? []).filter(
@@ -216,7 +214,7 @@ export function SettingsTab({
   const replacingLimit = matchingLimits.length === 1
 
   const hasTarget = kind === 'limit' ? Boolean(activePool && activeWindow) : Boolean(activeRoute)
-  const canAdd = Boolean(choices) && hasTarget && !duplicatePin && !multipleLimits
+  const canAdd = Boolean(choices) && !stale && hasTarget && !duplicatePin && !multipleLimits
 
   const allEmpty =
     choices !== null &&
@@ -289,7 +287,7 @@ export function SettingsTab({
         </Callout>
       )}
 
-      {choicesError && (
+      {choices !== null && choicesError && (
         <Text tone="warning" size="sm">
           {t.choicesReadFailed}
         </Text>
@@ -318,8 +316,8 @@ export function SettingsTab({
                 t={t}
                 title={t.pinsGroup}
                 items={choices.pins.map(formatPin)}
-                busy={busy}
-                confirmItem={confirmItem}
+                busy={locked}
+                confirmItem={stale ? null : confirmItem}
                 onArmRemove={onArmRemove}
                 onRemove={(item) => void onRemove(item)}
               />
@@ -327,8 +325,8 @@ export function SettingsTab({
                 t={t}
                 title={t.avoidGroup}
                 items={choices.avoid.map(formatAvoid)}
-                busy={busy}
-                confirmItem={confirmItem}
+                busy={locked}
+                confirmItem={stale ? null : confirmItem}
                 onArmRemove={onArmRemove}
                 onRemove={(item) => void onRemove(item)}
               />
@@ -336,8 +334,8 @@ export function SettingsTab({
                 t={t}
                 title={t.limitsGroup}
                 items={choices.limits.map(formatLimit)}
-                busy={busy}
-                confirmItem={confirmItem}
+                busy={locked}
+                confirmItem={stale ? null : confirmItem}
                 onArmRemove={onArmRemove}
                 onRemove={(item) => void onRemove(item)}
               />
@@ -345,8 +343,8 @@ export function SettingsTab({
                 t={t}
                 title={t.notesGroup}
                 items={choices.notes.map((note) => ({ item: note, text: note.text }))}
-                busy={busy}
-                confirmItem={confirmItem}
+                busy={locked}
+                confirmItem={stale ? null : confirmItem}
                 onArmRemove={onArmRemove}
                 onRemove={(item) => void onRemove(item)}
               />
@@ -449,7 +447,7 @@ export function SettingsTab({
                 </Text>
               )}
               <Row justify="between" align="center" gap="sm">
-                <Button size="sm" variant="solid" disabled={busy || !canAdd} onPress={submit}>
+                <Button size="sm" variant="solid" disabled={locked || !canAdd} onPress={submit}>
                   {replacingLimit ? t.replace : t.add}
                 </Button>
                 {formHint && (

@@ -72,6 +72,10 @@ const confirmRemoveItem = atom<ChoiceItem | null>(null)
 function syncConfirm(next: State): void {
   const armed = read(confirmRemoveItem)
   if (!armed) return
+  if (next.choicesError) {
+    set(confirmRemoveItem, null)
+    return
+  }
   const choices = next.choices
   const stillSame =
     choices !== null &&

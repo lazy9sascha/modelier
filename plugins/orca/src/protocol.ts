@@ -6,6 +6,19 @@ export const isPriority = (value: unknown): value is Priority =>
   typeof value === 'string' && (PRIORITIES as readonly string[]).includes(value)
 
 export const TIERS = ['frontier', 'standard', 'fast', 'trivial'] as const
+export const DOMAINS = [
+  'coding',
+  'agentic',
+  'reasoning',
+  'planning',
+  'review',
+  'writing',
+  'knowledge',
+  'korean',
+  'visual',
+  'classification',
+  'general'
+] as const
 export const MAX_MODEL_OPTIONS = 500
 
 export type Route = {
@@ -155,13 +168,21 @@ export function sameJson(a: unknown, b: unknown): boolean {
   return false
 }
 
-/** Matches a pin's `tiers` field against a single tier or `null` (all tiers). */
-export function samePinTiers(tiers: string[] | undefined, targetTier: string | null): boolean {
-  if (targetTier === null) {
-    if (!tiers || tiers.length === 0) return true
-    return tiers.length === TIERS.length && TIERS.every((t) => tiers.includes(t))
-  }
-  return tiers?.length === 1 && tiers[0] === targetTier
+function coversAll(values: readonly string[] | undefined, universe: readonly string[]): boolean {
+  if (!values || values.length === 0) return true
+  const set = new Set(values)
+  return universe.every((item) => set.has(item))
+}
+
+/** True when `values` omits its list or covers every item in `universe`. */
+export const isAllScope = coversAll
+
+/** Matches a pin against a route and a tier (`null` means all tiers). */
+export function samePinScope(pin: PinChoice, route: string, tier: string | null): boolean {
+  if (pin.route !== route) return false
+  if (!coversAll(pin.domains, DOMAINS)) return false
+  if (tier === null) return coversAll(pin.tiers, TIERS)
+  return pin.tiers?.length === 1 && pin.tiers[0] === tier
 }
 
 /** `kind` selects the advice in the panel. `message` is fixed text: it never copies output. */
