@@ -127,7 +127,7 @@ An expiring window is `GREEN`. While a pool has an expiring window, only the usa
 Three results of these rules are intentional:
 
 - A newer reading with unknown usage does not remove an older known reading. The private pipeline does the same. `usage_orca.py` must report the age of each reading, and `route.py` must not use a reading that is too old.
-- A newer reading with a reset can decrease the percentage, also when its reset is different. A provider can reset a quota early. For Codex, the private router keeps its more strict selection before it calls `grade_pool`.
+- A newer reading with a reset can decrease the percentage, also when its reset is different. A provider can reset a quota early. For Codex, a private router keeps its more strict selection before it calls `grade_pool`.
 - `observed_ts` in `windows` is the time of the base, not the time of a later reading without a reset.
 
 The time zone `UTC` works without time zone data on the system. This applies to each module.

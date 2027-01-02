@@ -16,8 +16,8 @@
 ## 무엇을 하지 않나요
 
 - 에이전트나 워커를 실행하지 않아요. 돌아오는 것은 실행 중인 작업이 아니라 답이에요.
-- 제공자에게 사용 한도를 직접 묻지 않아요.
-- 리더를 직접 바꾸지 않아요. 언제 바꿀지, 다음 리더가 누구인지 알려줘요.
+- 직접 잔액을 묻는 곳은 OpenRouter와 DeepSeek뿐이에요. 그것도 정책에 적었을 때만 물어요. 나머지는 Orca, 파일, 직접 만든 프로그램에서 읽어요.
+- 리더를 마음대로 바꾸지 않아요. `modelier handoff`는 계획만 보여주고, `--apply`를 줘야 바꿔요.
 - 프라이버시, 기능, 카탈로그 상태를 확인하지 않아요. 이런 확인은 Modelier를 호출하는 프로그램이 해요.
 
 ## 필요한 것
@@ -42,7 +42,8 @@ pip install git+https://github.com/lazy9sascha/modelier
 |---|---|
 | Claude, Codex, Antigravity, Grok, OpenCode Go, MiniMax, Copilot | Orca에서 읽어요. 실제 계정으로 확인했어요 |
 | Gemini CLI, Kimi, Cursor처럼 Orca에 나오는 다른 서비스 | Orca에 값이 있으면 읽어요. 아직 확인하지 못했어요 |
-| 선불 잔액이나 월간 예산으로 쓰는 API 키 | 파일이나 [직접 만든 프로그램](#orca-없이-직접-만든-프로그램-쓰기)으로 읽어요 |
+| OpenRouter, DeepSeek API 키 | Modelier가 잔액을 직접 읽을 수 있어요 |
+| 선불 잔액이나 월간 예산으로 쓰는 다른 API 키 | 파일이나 [직접 만든 프로그램](#orca-없이-직접-만든-프로그램-쓰기)으로 읽어요 |
 | 내 컴퓨터에서 돌리는 모델 | 사용량이 필요 없어요 |
 
 종류별 설명은 [사용 한도 종류 문서](docs/QUOTA_TYPES.md)에 있어요.
@@ -158,8 +159,11 @@ modelier failover --policy examples/policy.json --tier standard --domain coding 
 modelier choices pin cook --tier standard --domain coding
 modelier choices avoid --vendor cellar --note "느림"
 modelier choices limit bistro --window weekly --stop-at 80
+modelier choices priority saving
 modelier choices
 ```
+
+`priority`는 `performance`(좋은 모델 먼저), `balance`(기본값), `saving`(무료 모델 먼저) 중 하나예요.
 
 이 명령에는 다음 절에서 만드는 설정 파일이 필요해요. 자세한 내용은 [선택 문서](docs/CHOICES.md)에 있어요.
 
@@ -204,7 +208,7 @@ Orca 플러그인을 켜면 사이드 패널에 남은 사용량과 작업별로
 MODELIER_TASK=standard/coding orca orchestration worker-start --agent bistro-cli --model bistro-petit --effort high --spec-file task.md
 ```
 
-이 훅은 사용량을 Orca에서만 읽어요. 규칙을 따르는 리더를 돕는 도구이고, 보안 장치는 아니에요. 자세한 내용은 [계약 문서](docs/CONTRACT.md#hook)에 있어요.
+이 훅은 `modelier route`와 같은 곳에서 사용량을 읽어요. 규칙을 따르는 리더를 돕는 도구이고, 보안 장치는 아니에요. 자세한 내용은 [계약 문서](docs/CONTRACT.md#hook)에 있어요.
 
 ## Orca 없이 직접 만든 프로그램 쓰기
 
@@ -228,6 +232,14 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
   --usage-command 'python3 usage.py'
 ```
 
+명령, 훅, 패널에서 늘 이 프로그램을 쓰려면 `~/.config/modelier/config.json`에 한 번만 적으세요.
+
+```json
+{"schema": 1, "policy": "policy.json", "usage_commands": [["~/bin/usage.py"]]}
+```
+
+파일에 실행 권한을 주고 첫 줄에 `#!`를 적어야 해요.
+
 믿을 수 있는 프로그램만 실행하세요. 사용량 프로그램은 백그라운드에 프로세스를 남겨 두면 안 돼요. Modelier는 프로그램이 끝날 때 프로세스 그룹을 종료해요. 이 옵션은 POSIX 프로세스 그룹이 필요하고, macOS와 Linux에서 쓸 수 있어요. 각 프로그램은 셸 없이 실행되고, 30초 안에 최대 1 MiB의 사용량 JSON을 출력해요. 실패한 프로그램은 번호가 붙은 `command_failed` 문제를 만들고, 이번 실행에서 `blind` 선택을 비활성화해요.
 
 옵션을 반복해서 주면 여러 출처를 합칠 수 있어요. 각 풀은 한 파일이나 한 프로그램에서만 주세요. 남은 풀을 Orca에서 읽으려면 `--usage orca`를 추가하세요.
@@ -249,7 +261,7 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
 
 | 옵션 | 의미 |
 |---|---|
-| `--policy <file>` | 정책 파일이에요. 필수예요. |
+| `--policy <file>` | 정책 파일이에요. 없으면 `~/.config/modelier/config.json`을 써요. |
 | `--tier <tier>` | `trivial`, `fast`, `standard`, `frontier` 중 하나예요. 필수예요. |
 | `--domain <domain>` | 작업의 종류예요. 예를 들어 `coding`이에요. 필수예요. |
 | `--author <route>` | 검토할 작업을 쓴 모델의 route ID예요. 그 모델과 같은 벤더를 모두 제외해요. 여러 번 줄 수 있고 `--exclude-vendor`와 함께 쓸 수 있어요. |
@@ -279,7 +291,7 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
 
 ## 상태와 로드맵
 
-아직 초기 버전이라 명령이 바뀔 수 있어요. 지금은 `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `choices`, `hook`, `mcp` 명령이 있어요. 다음에는 사용량 예약, API 잔액 읽기, 자동 리더 교체를 추가해요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
+아직 초기 버전이라 명령이 바뀔 수 있어요. 지금은 `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `choices`, `handoff`, `reservations`, `release`, `hook`, `mcp` 명령이 있어요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
 
 ## 라이선스
 

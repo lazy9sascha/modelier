@@ -22,7 +22,7 @@ Two public projects do similar work: `alexfengrui/agent-quota-router` (Python, M
 | Read quota from Orca, or from a JSON file | OpenCode Go cap estimates |
 | Explain each rejected route | Direct probes of Devin, MiniMax and Vercel |
 
-The items on the right stay in the private `.agents` repository.
+[The roadmap](ROADMAP.md) has the later versions.
 
 ## Command
 
@@ -119,37 +119,6 @@ These two rules work together. The first rule prevents early use of the full wee
    - Example: a weekly window at 95% resets in 10 active hours. The router prefers this pool and does not hold it back.
 
 The answer of `route` gives the reason, for example `weekly 95% expiring`.
-
-## Use from the private router
-
-Two copies of the rules are not permitted. After the parity check, `.agents` imports `grade.py` and `route.py` from an installed, fixed version. It keeps its own policy file, direct probes, catalog checks, handoff and guards.
-
-The private router sends its checked routes and readings to `route.py`. The guards need the package without a network or a virtual environment. Thus the switch ticket must define a local install path and a fallback before it changes a guard.
-
-## Parity check
-
-1. Compare all 44 cells (4 tiers and 11 domains).
-2. For each cell, use fixed times and synthetic pools: `GREEN`, `AMBER`, `RED`, unknown, over pace, expiring, and reset pending.
-3. Compare the three selected routes, scores and rejection reasons.
-4. Test time zones with daylight saving time separately. The current code does not support them, so parity cannot show an error there.
-5. Any difference stops the switch. The owner must approve an intentional difference.
-
-The 603 tests of the private router must also pass after the switch.
-
-## Work order
-
-| Ticket | Result | Needs |
-|---|---|---|
-| 1 | `grade.py` with tests | Nothing |
-| 2 | `policy.py`, the schema and a fictional example | Nothing |
-| 3 | `route.py` with tests | 1 and 2 |
-| 4 | `usage_orca.py` with a redaction test | 1 |
-| 5 | `cli.py` | 3 and 4 |
-| 6 | Private policy file and parity report | 5 |
-| 7 | Switch of the private router | 6 is `PASS` |
-| 8 | README, license, personal data scan, public release | 6 is `PASS`, and owner approval |
-
-This is quota code, so it is high-risk code. Claude or Codex writes it. A different vendor reviews it. Tickets 1 and 2 can run in parallel. The new repository starts private and without the old Git history.
 
 ## Decisions
 

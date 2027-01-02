@@ -16,8 +16,8 @@ The right model for the task, from the quota you have left.
 ## What it does not do
 
 - It does not start agents or workers. You get an answer, not a running task.
-- It does not ask a provider for its quota directly.
-- It does not move a leader. It tells you when to do this and which leader comes next.
+- It asks only OpenRouter and DeepSeek for a balance directly, and only if your policy has a reader for them. It reads other quota from Orca, a file or your program.
+- It does not move a leader by itself. `modelier handoff` shows a plan, and it moves the leader only with `--apply`.
 - It does not check privacy, capabilities or catalog state. The program that calls it does that.
 
 ## Requirements
@@ -42,7 +42,8 @@ Modelier reads quota through Orca, from a file or from your own program.
 |---|---|
 | Claude, Codex, Antigravity, Grok, OpenCode Go, MiniMax, Copilot | Through Orca. Tested with real accounts |
 | Other services that Orca shows, for example Gemini CLI, Kimi and Cursor | Through Orca, when it has a value. Not tested |
-| API keys with a prepaid balance or a monthly budget | With a file or [your own program](#use-your-own-program-without-orca) |
+| OpenRouter and DeepSeek API keys | Modelier can read the balance itself |
+| Other API keys with a prepaid balance or a monthly budget | With a file or [your own program](#use-your-own-program-without-orca) |
 | Local models | No quota is necessary |
 
 [The quota types page](docs/QUOTA_TYPES.md) explains each type.
@@ -177,8 +178,11 @@ The two commands only recommend. They never start or stop an agent.
 modelier choices pin cook --tier standard --domain coding
 modelier choices avoid --vendor cellar --note "Slow"
 modelier choices limit bistro --window weekly --stop-at 80
+modelier choices priority saving
 modelier choices
 ```
+
+The priority is `performance` (the best model first), `balance` (the default) or `saving` (free models first).
 
 These commands need the configuration from the next section. [The choices page](docs/CHOICES.md) has the details.
 
@@ -306,7 +310,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 
 ## Status and roadmap
 
-This is an early version, and its commands can change. The present commands are `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `choices`, `hook` and `mcp`. Quota reservation, balance readers for API credit and the automatic handoff come next. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
+This is an early version, and its commands can change. The present commands are `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `choices`, `handoff`, `reservations`, `release`, `hook` and `mcp`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
 
 ## License
 
