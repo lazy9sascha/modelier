@@ -112,6 +112,106 @@ test('accepts older status without source or rules, and partial rules', () => {
   assert.deepEqual(partial.rules, { amber: 60, mode: 'block' })
 })
 
+test('parses the real modelier status --json output shape from show-plan', () => {
+  const realShape = {
+    schema: 1,
+    time: '2030-01-01T00:00:00Z',
+    rules: {
+      amber: 60,
+      red: 85,
+      daily_pct: 14.3,
+      expiring_hours: 16,
+      expiring_max_pct: 98,
+      quiet_hours: null,
+      timezone: 'UTC',
+      mode: null
+    },
+    pools: [
+      {
+        pool: 'grove',
+        plan: null,
+        source: null,
+        grade: 'GREEN',
+        expiring: false,
+        pace: null,
+        unmetered: true,
+        reason: 'unmetered',
+        windows: []
+      },
+      {
+        pool: 'vine',
+        plan: 'club',
+        source: 'orca',
+        grade: 'GREEN',
+        expiring: true,
+        pace: 'UNDER',
+        unmetered: false,
+        reason: 'weekly 92% expiring',
+        windows: [{ window: 'weekly', used_pct: 92, resets_at: '2030-01-01T01:00:00Z' }]
+      },
+      {
+        pool: 'wallet',
+        plan: null,
+        source: 'openrouter',
+        grade: 'AMBER',
+        expiring: false,
+        pace: null,
+        unmetered: false,
+        reason: 'balance 4.50',
+        windows: [{ window: 'balance', used_pct: null, resets_at: null }]
+      }
+    ],
+    cells: [
+      {
+        tier: 'standard',
+        domain: '*',
+        primary: {
+          route: 'vine/large',
+          agent: 'vine-cli',
+          model: 'vine-large',
+          effort: 'high',
+          vendor: 'vine',
+          pool: 'vine',
+          grade: 'GREEN',
+          score: 10,
+          overflow: false,
+          blind: false,
+          reason: 'weekly 92% expiring'
+        },
+        alternatives: [],
+        rejected: [],
+        warnings: []
+      }
+    ],
+    usage_problems: [],
+    choices: {
+      applied: ['p1'],
+      unused: [],
+      notes: [{ id: 'n1', text: 'Ask first' }]
+    }
+  }
+  const parsed = parseStatus(JSON.stringify(realShape))
+  assert.deepEqual(parsed.rules, {
+    amber: 60,
+    red: 85,
+    dailyPct: 14.3,
+    expiringHours: 16,
+    expiringMaxPct: 98,
+    quietHours: null,
+    timezone: 'UTC',
+    mode: null
+  })
+  assert.deepEqual(
+    parsed.pools.map((p) => [p.pool, p.plan, p.source]),
+    [
+      ['grove', null, null],
+      ['vine', 'club', 'orca'],
+      ['wallet', null, 'openrouter']
+    ]
+  )
+  assert.equal(parsed.cells[0].primary?.model, 'vine-large')
+})
+
 test('refuses a date that does not exist', () => {
   const dates = ['2030-02-31', '2030-02-29', '2030-04-31', '2030-13-01', '2030-00-10']
   for (const date of dates) {

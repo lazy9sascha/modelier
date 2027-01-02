@@ -111,6 +111,16 @@ export default defineCheck({
     },
     { plugin: { tab: 'usage' } }
   ),
+  settingsEmpty: scenario(
+    {
+      data,
+      leaders,
+      priority: 'balance',
+      choices: { pins: [], avoid: [], limits: [], notes: [] },
+      readAt: READ_AT
+    },
+    { plugin: { tab: 'settings' } }
+  ),
   settings: scenario(
     { data, leaders, priority: 'balance', choices, readAt: READ_AT },
     { plugin: { tab: 'settings' } }

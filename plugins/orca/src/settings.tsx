@@ -1,4 +1,4 @@
-// The Settings tab: shows current choices with two-press removal, and one form to add a choice.
+// The Settings tab: shows current choices first with two-press removal, and an add form below.
 import {
   atom,
   Box,
@@ -22,7 +22,7 @@ import {
   type PinChoice,
   type Status
 } from './protocol.ts'
-import { tierText, windowText, type Words } from './words.ts'
+import { domainText, tierText, windowText, type Words } from './words.ts'
 
 const ALL = '__all__'
 const CHOICE_KINDS = ['pin', 'avoid', 'limit'] as const
@@ -69,7 +69,7 @@ function scopeText(t: Words, item: { tiers?: string[]; domains?: string[] }): st
     parts.push(t.allTiers)
   }
   if (item.domains && item.domains.length > 0) {
-    parts.push(item.domains.map((domain) => (domain === '*' ? t.other : domain)).join(', '))
+    parts.push(item.domains.map((domain) => domainText(t, domain)).join(', '))
   }
   return parts.join(' · ')
 }
@@ -204,8 +204,13 @@ export function SettingsTab({
     ? read(formWindow)
     : (windowList[0]?.window ?? '')
 
-  const canAdd =
-    kind === 'limit' ? Boolean(activePool && activeWindow) : Boolean(activeRoute)
+  const canAdd = kind === 'limit' ? Boolean(activePool && activeWindow) : Boolean(activeRoute)
+
+  const allEmpty =
+    choices.pins.length === 0 &&
+    choices.avoid.length === 0 &&
+    choices.limits.length === 0 &&
+    choices.notes.length === 0
 
   function submit() {
     onError(null)
@@ -258,8 +263,53 @@ export function SettingsTab({
 
   return (
     <Stack gap="sm">
+      {allEmpty ? (
+        <Text muted size="sm">
+          {t.noChoicesYet}
+        </Text>
+      ) : (
+        <Stack gap="sm">
+          <GroupBox
+            t={t}
+            title={t.pinsGroup}
+            items={choices.pins.map(formatPin)}
+            busy={busy}
+            confirmId={confirmId}
+            onArmRemove={onArmRemove}
+            onRemove={(id) => void onRemove(id)}
+          />
+          <GroupBox
+            t={t}
+            title={t.avoidGroup}
+            items={choices.avoid.map(formatAvoid)}
+            busy={busy}
+            confirmId={confirmId}
+            onArmRemove={onArmRemove}
+            onRemove={(id) => void onRemove(id)}
+          />
+          <GroupBox
+            t={t}
+            title={t.limitsGroup}
+            items={choices.limits.map(formatLimit)}
+            busy={busy}
+            confirmId={confirmId}
+            onArmRemove={onArmRemove}
+            onRemove={(id) => void onRemove(id)}
+          />
+          <GroupBox
+            t={t}
+            title={t.notesGroup}
+            items={choices.notes.map((note) => ({ id: note.id, text: note.text }))}
+            busy={busy}
+            confirmId={confirmId}
+            onArmRemove={onArmRemove}
+            onRemove={(id) => void onRemove(id)}
+          />
+        </Stack>
+      )}
+
       <Box border radius="md" background="card" padding="sm">
-        <Stack gap="xs">
+        <Stack gap="md">
           <Text weight="semibold" size="sm">
             {t.addChoice}
           </Text>
@@ -277,7 +327,7 @@ export function SettingsTab({
           />
           {kind !== 'limit' ? (
             routeOptions.length > 0 ? (
-              <Stack gap="xs">
+              <Stack gap="md">
                 <Select
                   label={t.model}
                   value={activeRoute}
@@ -299,7 +349,7 @@ export function SettingsTab({
               </Text>
             )
           ) : limitPools.length > 0 ? (
-            <Stack gap="xs">
+            <Stack gap="md">
               <Select
                 label={t.pool}
                 value={activePool.pool}
@@ -350,43 +400,6 @@ export function SettingsTab({
           </Row>
         </Stack>
       </Box>
-
-      <GroupBox
-        t={t}
-        title={t.pinsGroup}
-        items={choices.pins.map(formatPin)}
-        busy={busy}
-        confirmId={confirmId}
-        onArmRemove={onArmRemove}
-        onRemove={(id) => void onRemove(id)}
-      />
-      <GroupBox
-        t={t}
-        title={t.avoidGroup}
-        items={choices.avoid.map(formatAvoid)}
-        busy={busy}
-        confirmId={confirmId}
-        onArmRemove={onArmRemove}
-        onRemove={(id) => void onRemove(id)}
-      />
-      <GroupBox
-        t={t}
-        title={t.limitsGroup}
-        items={choices.limits.map(formatLimit)}
-        busy={busy}
-        confirmId={confirmId}
-        onArmRemove={onArmRemove}
-        onRemove={(id) => void onRemove(id)}
-      />
-      <GroupBox
-        t={t}
-        title={t.notesGroup}
-        items={choices.notes.map((note) => ({ id: note.id, text: note.text }))}
-        busy={busy}
-        confirmId={confirmId}
-        onArmRemove={onArmRemove}
-        onRemove={(id) => void onRemove(id)}
-      />
     </Stack>
   )
 }

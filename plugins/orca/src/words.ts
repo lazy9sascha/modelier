@@ -54,6 +54,20 @@ const en = {
   noLeader: 'No leader is available.',
   nextLeader: 'Next: ',
   tiers: { frontier: 'Hard', standard: 'Normal', fast: 'Quick', trivial: 'Tiny' },
+  domains: {
+    coding: 'Coding',
+    agentic: 'Agentic',
+    reasoning: 'Reasoning',
+    planning: 'Planning',
+    review: 'Review',
+    writing: 'Writing',
+    knowledge: 'Knowledge',
+    korean: 'Korean',
+    visual: 'Visual',
+    classification: 'Classification',
+    general: 'General',
+    '*': 'Other'
+  },
   effort: 'Effort ',
   notUsed: 'Not used: ',
   noRoute: 'No route is available.',
@@ -64,11 +78,10 @@ const en = {
   tasks: 'Tasks',
   domain: 'Domain',
   /** The domain `*`. */
-  other: 'other',
+  other: 'Other',
   noRouteShort: 'no route',
-  selected: 'Selected',
-  alternatives: 'Alternatives',
-  rejected: 'Rejected',
+  alternatives: 'If blocked',
+  rejected: 'Skipped',
   none: 'None.',
   free: 'free',
 
@@ -84,20 +97,28 @@ const en = {
   noPools: 'No pools.',
   noLimit: 'No limit',
   unknown: 'unknown',
+  noReading: 'no reading',
+  blind: 'without reading',
+  resetPending: 'reset pending',
+  overDailyPace: 'over daily pace',
+  readingTooOld: 'reading too old',
+  usedSuffix: ' used',
   left: (percent: number): string => `${percent}% left`,
   resets: ['resets ', ''] as [string, string],
-  windows: { '5h': '5-hour', weekly: 'Weekly', monthly: 'Monthly' },
+  windows: { '5h': '5-hour', weekly: 'Weekly', monthly: 'Monthly', session: 'Session' },
+  hoursWindow: (hours: string): string => `${hours}-hour`,
 
   pinsGroup: 'Preferred models',
   avoidGroup: 'Do not use',
   limitsGroup: 'Limits',
   notesGroup: 'Notes',
+  noChoicesYet: 'No settings yet. Add one below.',
   addChoice: 'Add setting',
   choiceType: 'Type',
-  choiceTypes: { pin: 'Prefer', avoid: 'Do not use', limit: 'Limit' },
+  choiceTypes: { pin: 'Prefer', avoid: 'Do not use', limit: 'Set limit' },
   model: 'Model',
-  tier: 'Tier',
-  allTiers: 'All tiers',
+  tier: 'For task level',
+  allTiers: 'All tasks',
   pool: 'Pool',
   window: 'Window',
   limitPct: 'Stop at (%)',
@@ -120,9 +141,11 @@ const en = {
   sourceNone: 'No limit or no reading',
   gradesTitle: 'What the grades mean',
   gradeBelow: (percent: number): string => `below ${percent}%`,
+  gradeRange: (low: number, high: number): string => `${low}%–${high}%`,
   gradeFrom: (percent: number): string => `from ${percent}%`,
   gradeAbove: (percent: number): string => `above ${percent}%`,
-  dailyShare: (percent: number): string => `Daily share: up to ${percent}% a day`,
+  dailyShare: (percent: number): string =>
+    `Daily share: up to ${percent}% of weekly quota. Going over lowers priority.`,
   expiringRule: (hours: number, maxPct: number): string =>
     `Resets soon: ${hours}h or less left, up to ${maxPct}% used`,
   expiringHoursOnly: (hours: number): string => `Resets soon: ${hours}h or less left`,
@@ -130,8 +153,8 @@ const en = {
   quietHoursNone: 'Hours not counted: none',
   quietHoursRange: (range: string, tz?: string): string =>
     `Hours not counted: ${range}${tz ? ` (${tz})` : ''}`,
-  modeBlock: 'Full quota: refuses to start an agent.',
-  modeWarn: 'Full quota: warns only.',
+  modeBlock: 'Starting with a full-quota model is blocked.',
+  modeWarn: 'Starting with a full-quota model shows a warning only.',
   selectionTitle: 'How a model is selected',
   selectionSteps: [
     '1. The order in your policy.',
@@ -139,7 +162,7 @@ const en = {
     '3. Your settings. A full or unknown quota is not selected.'
   ] as [string, string, string],
   scoresTitle: 'Where the scores come from',
-  scoresExplain: ['', ' and ', ' use them to propose the order.'] as [string, string, string],
+  scoresExplain: 'The model order can use the benchmark scores below.',
 
   /** Why a route is rejected. `pool` gives the name of a pool. */
   why: (reason: string, pool: (id: string) => string = asIs): string => {
@@ -163,39 +186,39 @@ export type Words = typeof en
 
 const ko: Words = {
   reading: '읽는 중…',
-  noData: '데이터가 없습니다.',
+  noData: '데이터가 없어요.',
   read: ['', ' 읽음'],
   oldData: ['이전 데이터, ', ' 읽음'],
   readAgain: '다시 읽기',
-  noAnswer: '플러그인 작업자가 응답하지 않았습니다',
-  pressAgain: '"다시 읽기"를 누르세요.',
+  noAnswer: '플러그인 작업자가 응답하지 않았어요',
+  pressAgain: '"다시 읽기"를 눌러 주세요.',
   readFailed: '읽기 실패',
   error: ({ kind, value, cause }) => {
-    if (kind === 'not_found') return 'modelier 명령을 찾지 못했습니다.'
-    if (kind === 'not_runnable') return 'Orca가 modelier 명령을 실행할 수 없습니다.'
-    if (kind === 'timeout') return `modelier가 ${value}초 안에 응답하지 않았습니다.`
+    if (kind === 'not_found') return 'modelier 명령을 찾지 못했어요.'
+    if (kind === 'not_runnable') return 'Orca가 modelier 명령을 실행할 수 없어요.'
+    if (kind === 'timeout') return `modelier가 ${value}초 안에 응답하지 않았어요.`
     if (kind === 'failed') {
       return value === undefined
-        ? 'modelier가 중단되었습니다.'
-        : `modelier가 중단되었습니다. 종료 코드: ${value}`
+        ? 'modelier가 멈췄어요.'
+        : `modelier가 멈췄어요. 종료 코드: ${value}`
     }
-    if (cause === 'too_much') return 'modelier가 너무 많은 데이터를 보냈습니다.'
-    if (cause === 'unknown_schema') return '이 플러그인이 모르는 데이터 형식입니다.'
-    return 'modelier의 데이터가 올바르지 않습니다.'
+    if (cause === 'too_much') return 'modelier가 너무 많은 데이터를 보냈어요.'
+    if (cause === 'unknown_schema') return '이 플러그인이 모르는 데이터 형식이에요.'
+    return 'modelier의 데이터가 올바르지 않아요.'
   },
   install: '설치하려면 modelier 저장소 복사본에서 다음 명령을 실행하세요:',
-  findPath: 'Orca의 PATH는 터미널보다 짧을 수 있습니다. 전체 경로를 찾으려면 실행하세요:',
+  findPath: 'Orca의 PATH는 터미널보다 짧을 수 있어요. 전체 경로를 찾으려면 실행하세요:',
   setPath: '이 플러그인의 "modelier command" 설정에 전체 경로를 넣으세요.',
   seeCause: '원인을 보려면 터미널에서 "modelier status"를 실행하세요.',
   usageProblems: '사용량 문제',
   problems: {
-    too_old: '사용량 정보가 너무 오래되었습니다.',
-    bad_value: '사용량 데이터가 올바르지 않습니다.',
-    unavailable: '지금 사용량을 못 가져왔습니다. 잠시 뒤 다시 읽어 보세요.',
-    missing: 'Orca에 읽은 값이 없습니다.',
-    command_failed: '사용량 명령이 실패했습니다.'
+    too_old: '사용량 정보가 너무 오래됐어요.',
+    bad_value: '사용량 데이터가 올바르지 않아요.',
+    unavailable: '지금 사용량을 못 가져왔어요. 잠시 뒤 다시 읽어 보세요.',
+    missing: 'Orca에 읽은 값이 없어요.',
+    command_failed: '사용량 명령이 실패했어요.'
   },
-  noDataYet: '아직 데이터가 없습니다',
+  noDataYet: '아직 데이터가 없어요',
 
   sections: '구분',
   models: '배정',
@@ -205,29 +228,42 @@ const ko: Words = {
   priority: '우선순위',
   priorities: {
     performance: { label: '성능', description: '가장 좋은 모델 먼저' },
-    balance: { label: '균형', description: '모델과 남은 사용량을 함께 봅니다' },
+    balance: { label: '균형', description: '모델과 남은 사용량을 함께 봐요' },
     saving: { label: '절약', description: '무료 모델 먼저' }
   },
-  priorityFailed: '우선순위를 바꾸지 못했습니다.',
+  priorityFailed: '우선순위를 바꾸지 못했어요.',
 
   leader: '리더',
-  noLeader: '지금 쓸 수 있는 리더가 없습니다.',
+  noLeader: '지금 쓸 수 있는 리더가 없어요.',
   nextLeader: '다음 순서: ',
   tiers: { frontier: '어려운 일', standard: '보통 일', fast: '빠른 일', trivial: '아주 간단한 일' },
+  domains: {
+    coding: '코딩',
+    agentic: '에이전트 작업',
+    reasoning: '추론',
+    planning: '계획',
+    review: '검토',
+    writing: '글쓰기',
+    knowledge: '지식',
+    korean: '한국어',
+    visual: '이미지',
+    classification: '분류',
+    general: '일반',
+    '*': '그 밖'
+  },
   effort: '추론 강도 ',
   notUsed: '제외: ',
-  noRoute: '쓸 수 있는 모델이 없습니다.',
-  noCoding: '이 단계에는 코딩용 모델이 없습니다.',
-  noTasks: '작업이 없습니다.',
+  noRoute: '쓸 수 있는 모델이 없어요.',
+  noCoding: '이 단계에는 코딩용 모델이 없어요.',
+  noTasks: '작업이 없어요.',
   details: '자세히',
   hideDetails: '접기',
   tasks: '작업',
-  domain: '분야',
+  domain: '일 종류',
   other: '그 밖',
-  noRouteShort: '경로 없음',
-  selected: '선택됨',
-  alternatives: '대안',
-  rejected: '제외됨',
+  noRouteShort: '모델 없음',
+  alternatives: '막히면',
+  rejected: '빠진 모델',
   none: '없음',
   free: '무료',
 
@@ -240,32 +276,40 @@ const ko: Words = {
   },
   useSoon: '곧 리셋, 먼저 쓰기',
   resetsSoon: '곧 리셋',
-  noPools: '서비스가 없습니다.',
+  noPools: '서비스가 없어요.',
   noLimit: '제한 없음',
   unknown: '모름',
+  noReading: '읽은 값 없음',
+  blind: '읽지 않고 사용',
+  resetPending: '리셋 중',
+  overDailyPace: '하루 양 넘음',
+  readingTooOld: '오래된 값',
+  usedSuffix: ' 사용',
   left: (percent) => `${percent}% 남음`,
   resets: ['리셋 ', ''],
-  windows: { '5h': '5시간', weekly: '주간', monthly: '월간' },
+  windows: { '5h': '5시간', weekly: '주간', monthly: '월간', session: '세션' },
+  hoursWindow: (hours) => `${hours}시간`,
 
-  pinsGroup: '선호 모델',
-  avoidGroup: '쓰지 않을 모델',
-  limitsGroup: '사용 한도',
+  pinsGroup: '먼저 쓸 모델',
+  avoidGroup: '안 쓸 모델',
+  limitsGroup: '한도',
   notesGroup: '메모',
+  noChoicesYet: '아직 정한 게 없어요. 아래에서 추가하세요.',
   addChoice: '설정 추가',
   choiceType: '종류',
-  choiceTypes: { pin: '선호', avoid: '제외', limit: '한도' },
+  choiceTypes: { pin: '먼저 쓰기', avoid: '안 쓰기', limit: '한도 정하기' },
   model: '모델',
-  tier: '단계',
-  allTiers: '모든 단계',
+  tier: '어떤 일에',
+  allTiers: '모든 일',
   pool: '서비스',
   window: '기간',
   limitPct: '멈출 비율 (%)',
   add: '추가',
   remove: '삭제',
   confirmRemove: '삭제 확인',
-  choiceFailed: '설정을 바꾸지 못했습니다.',
+  choiceFailed: '설정을 바꾸지 못했어요.',
   invalidPct: '1부터 100 사이의 숫자를 입력하세요.',
-  noChoicesData: '설정 정보를 불러오지 못했습니다.',
+  noChoicesData: '설정 정보를 불러오지 못했어요.',
   vendor: '공급사',
   stopAt: (percent) => `${percent}%에서 멈춤`,
 
@@ -279,38 +323,39 @@ const ko: Words = {
   sourceNone: '제한 없음 또는 읽은 값 없음',
   gradesTitle: '상태 기준',
   gradeBelow: (percent) => `${percent}% 미만`,
+  gradeRange: (low, high) => `${low}%~${high}%`,
   gradeFrom: (percent) => `${percent}%부터`,
   gradeAbove: (percent) => `${percent}% 초과`,
-  dailyShare: (percent) => `하루 기준: 하루 ${percent}% 이하`,
+  dailyShare: (percent) => `하루에 쓸 양: 주간 한도의 ${percent}%까지. 넘으면 순서가 밀려요.`,
   expiringRule: (hours, maxPct) =>
-    `곧 리셋: ${hours}시간 이하 남았을 때 ${maxPct}%까지 사용`,
-  expiringHoursOnly: (hours) => `곧 리셋: ${hours}시간 이하 남음`,
-  expiringMaxOnly: (maxPct) => `곧 리셋: ${maxPct}%까지 사용`,
-  quietHoursNone: '세지 않는 시간: 없음',
+    `곧 리셋: ${hours}시간 이하 남았을 때 ${maxPct}%까지 쓸 수 있어요.`,
+  expiringHoursOnly: (hours) => `곧 리셋: ${hours}시간 이하 남았을 때 먼저 써요.`,
+  expiringMaxOnly: (maxPct) => `곧 리셋: ${maxPct}%까지 쓸 수 있어요.`,
+  quietHoursNone: '세지 않는 시간: 없어요',
   quietHoursRange: (range, tz) => `세지 않는 시간: ${range}${tz ? ` (${tz})` : ''}`,
-  modeBlock: '한도가 차면: 시작을 막습니다.',
-  modeWarn: '한도가 차면: 알림만 주고 막지 않습니다.',
+  modeBlock: '한도가 찬 모델로 시작하면 막아요.',
+  modeWarn: '한도가 찬 모델로 시작하면 알려만 줘요.',
   selectionTitle: '모델을 고르는 순서',
   selectionSteps: [
-    '1. 정해 둔 순서를 먼저 봅니다.',
-    '2. 남은 사용량과 우선순위를 봅니다.',
-    '3. 내 설정을 따릅니다. 한도가 찼거나 모르면 고르지 않습니다.'
+    '1. 정해 둔 순서를 먼저 봐요.',
+    '2. 남은 사용량과 우선순위를 봐요.',
+    '3. 내 설정을 따라요. 한도가 찼거나 모르면 고르지 않아요.'
   ],
   scoresTitle: '점수 출처',
-  scoresExplain: ['', '와 ', '이 이 점수로 순서를 제안합니다.'],
+  scoresExplain: '모델 순서는 아래 벤치마크 점수를 참고할 수 있어요.',
 
   why: (reason, pool = asIs) => {
-    if (reason === 'pool_RED') return '한도에 걸렸습니다.'
-    if (reason === 'pool_UNKNOWN') return '한도 상태를 알 수 없습니다.'
-    if (reason === 'excluded_vendor') return '제외한 공급사입니다.'
+    if (reason === 'pool_RED') return '한도에 걸렸어요.'
+    if (reason === 'pool_UNKNOWN') return '한도 상태를 알 수 없어요.'
+    if (reason === 'excluded_vendor') return '제외한 공급사예요.'
     if (reason === 'overflow_not_permitted') {
-      return '한도에 걸렸고, 유료 추가 사용은 허용되지 않습니다.'
+      return '한도에 걸렸고, 유료 추가 사용은 허용되지 않아요.'
     }
     if (reason.startsWith('vetoed_by_')) {
-      return `${pool(after(reason, 'vetoed_by_'))} 한도에 걸려서 막혔습니다.`
+      return `${pool(after(reason, 'vetoed_by_'))} 한도에 걸려서 막혔어요.`
     }
     if (reason.startsWith('limited_by_')) {
-      return `${pool(after(reason, 'limited_by_'))} 한도의 제한을 받습니다.`
+      return `${pool(after(reason, 'limited_by_'))} 한도의 제한을 받아요.`
     }
     return reason
   }
@@ -324,8 +369,69 @@ export function words(locale: string): Words {
 export const why = en.why
 
 export const gradeText = (t: Words, grade: string): string => pick(t.grades, grade)
-export const windowText = (t: Words, window: string): string => pick(t.windows, window)
 export const problemText = (t: Words, reason: string): string => pick(t.problems, reason)
 export const tierText = (t: Words, tier: string): string => pick(t.tiers, tier)
+export const domainText = (t: Words, domain: string): string => pick(t.domains, domain)
 export const sourceText = (t: Words, source: string | null): string =>
   source === null ? t.sourceNone : pick(t.sources, source)
+
+export function windowText(t: Words, window: string): string {
+  if (Object.hasOwn(t.windows, window)) return t.windows[window as keyof typeof t.windows]
+  const hours = /^(\d+)h$/.exec(window)
+  if (hours) return t.hoursWindow(hours[1])
+  return window
+}
+
+const WINDOW_ITEM = /^([A-Za-z0-9 _-]+?) ([\d.]+%|unknown|reset pending)(.*)$/
+
+function formatReasonItem(t: Words, item: string): { text: string; isPct: boolean } {
+  if (item === 'unmetered') return { text: t.noLimit, isPct: false }
+  if (item === 'no reading') return { text: t.noReading, isPct: false }
+  if (item === 'blind') return { text: t.blind, isPct: false }
+  if (item === 'over daily pace') return { text: t.overDailyPace, isPct: false }
+  if (item === 'reading too old') return { text: t.readingTooOld, isPct: false }
+  const match = WINDOW_ITEM.exec(item)
+  if (!match) return { text: item, isPct: false }
+  const [, win, amount, rest] = match
+  const label = windowText(t, win)
+  const suffix = rest.trim()
+  const extra =
+    suffix === 'expiring'
+      ? ` (${t.resetsSoon})`
+      : suffix === 'AMBER by pace'
+        ? ` (${t.overDailyPace})`
+        : suffix.startsWith('RED by limit ')
+          ? ` (${t.stopAt(Number(suffix.slice('RED by limit '.length, -1)))})`
+          : suffix
+            ? ` ${suffix}`
+            : ''
+  if (amount === 'unknown') return { text: `${label} ${t.unknown}${extra}`, isPct: false }
+  if (amount === 'reset pending') return { text: `${label} ${t.resetPending}${extra}`, isPct: false }
+  return { text: `${label} ${amount}${extra}`, isPct: true }
+}
+
+function formatPoolReason(t: Words, body: string): string {
+  const parts = body.split(', ').map((part) => formatReasonItem(t, part))
+  if (parts.length === 0) return body
+  const lastPct = parts.reduce((last, part, index) => (part.isPct ? index : last), -1)
+  if (lastPct !== -1) parts[lastPct].text += t.usedSuffix
+  return parts.map((part) => part.text).join(', ')
+}
+
+/** Formats a route `reason` into readable words in the active language. */
+export function formatReason(
+  t: Words,
+  reason: string,
+  pool: (id: string) => string = asIs
+): string {
+  return reason
+    .split('; ')
+    .map((part, index) => {
+      if (index === 0) return formatPoolReason(t, part)
+      const colon = part.indexOf(': ')
+      if (colon === -1) return formatPoolReason(t, part)
+      const id = part.slice(0, colon)
+      return `${pool(id)}: ${formatPoolReason(t, part.slice(colon + 2))}`
+    })
+    .join('; ')
+}

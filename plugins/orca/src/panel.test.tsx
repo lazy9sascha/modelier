@@ -49,7 +49,7 @@ const all = (view: TestPanel): string => JSON.stringify(view.tree())
 const selectTab = (view: TestPanel, value: 'models' | 'usage' | 'settings' | 'rules') =>
   view.select({ type: 'Tabs' }, value)
 
-/** Walks the drawn tree to collect every card Box and its folded text (because `findAll` returns only innermost matches). */
+/** Walks the drawn tree to collect every card Box and its folded text. */
 function nodeText(node: TreeSnapshot | string): string {
   if (typeof node === 'string') return node
   const own = typeof node.props?.title === 'string' ? [node.props.title] : []
@@ -70,9 +70,11 @@ function boxes(view: TestPanel): { text: string; props: Record<string, unknown> 
   return result
 }
 
-/** The expand/collapse button of the tier row at `index` (or matching `label`). */
+/** The expand/collapse button of the tier rows. */
 const detailButtons = (view: TestPanel) =>
-  view.findAll({ type: 'IconButton' }).filter((btn) => btn.label !== 'Read again' && btn.label !== '다시 읽기')
+  view
+    .findAll({ type: 'IconButton' })
+    .filter((btn) => btn.label !== 'Read again' && btn.label !== '다시 읽기')
 
 const items = (view: TestPanel) => view.findAll({ type: 'ListItem' })
 const item = (view: TestPanel, label: string) => {
@@ -192,27 +194,32 @@ const several = [
   cellOf('standard', 'writing', 'basil')
 ]
 
-test('opens a row to show next models, rejections and warnings, and closes it on second press', async () => {
+test('opens a row without repeating primary or route IDs, and formats windows in words', async () => {
   const view = await show(withCells(several))
   assert.ok(!all(view).includes('Note for'))
   assert.equal(items(view).length, 0)
 
   await view.press({ label: 'Normal Details' })
+  // Only Tasks, If blocked (no Selected list).
+  assert.equal(view.find({ label: 'Selected' }), null)
   assert.deepEqual(
     items(view)
       .slice(0, 2)
       .map((each) => each.label),
-    ['coding +2', 'review']
+    ['Coding +2', 'Review']
   )
-  assert.match(item(view, 'review').text, /basil-2 \(free\) · Effort high/)
+  assert.match(item(view, 'Review').text, /basil-2 \(free\) · Effort high/)
   assert.match(all(view), /Note for standard\/coding\./)
-  assert.match(all(view), /route\/basil · Effort high · Plenty · 5h 8%, weekly 17%/)
+  // Heading uses readable domain name instead of tier/domain.
+  assert.equal(view.find({ type: 'Heading' })?.text, 'Coding')
 
-  await view.press(item(view, 'review'))
+  await view.press(item(view, 'Review'))
   assert.match(all(view), /Note for standard\/review\./)
-  item(view, 'grocer/basil-2-free')
-  assert.match(item(view, 'cellar-reserve').text, /weekly 61%/)
-  assert.match(item(view, 'cafe-grand').text, /cafe\/grand · The pool is RED\./)
+  assert.equal(view.find({ type: 'Heading' })?.text, 'Review')
+  assert.ok(!all(view).includes('grocer/basil-2-free'))
+  assert.ok(!all(view).includes('cafe/grand'))
+  assert.match(item(view, 'cellar-reserve').text, /Weekly 61% used/)
+  assert.match(item(view, 'cafe-grand').text, /^cafe-grand The pool is RED\.$/)
   assert.equal(domains(view), null)
 
   await view.press({ label: 'Normal Hide details' })
@@ -225,7 +232,7 @@ test('selects the cell of the row, and then the domain that the user selects', a
   await view.press({ label: 'Normal Details' })
   assert.deepEqual(
     options(view).map((option) => option.label),
-    ['coding', 'writing', 'other']
+    ['Coding', 'Writing', 'Other']
   )
   assert.equal(domains(view)?.props.value, 'standard/coding')
   await view.select({ label: 'Domain' }, 'standard/*')
@@ -259,7 +266,7 @@ test('keeps the open row and the selected domain when a new read moves a cell', 
   await view.post('status.changed', {})
   assert.equal(detailButtons(view)[0].label, 'Normal Hide details')
   assert.match(all(view), /Note for standard\/writing\./)
-  assert.equal(item(view, 'writing').props.current, true)
+  assert.equal(item(view, 'Writing').props.current, true)
 
   // The cell is gone.
   state = withCells(several.filter((cell) => cell.domain !== 'writing'))
@@ -311,14 +318,14 @@ test('shows the ID auto with its agent on the rows and in the details', async ()
   assert.match(boxes(view)[0].text, /auto \(cellar-cli\)/)
   assert.match(boxes(view)[1].text, /auto \(bistro-cli\)/)
   await view.press({ label: 'Normal Details' })
-  for (const agent of ['bistro-cli', 'cafe-cli', 'grocer-cli']) item(view, `auto (${agent})`)
+  for (const agent of ['cafe-cli', 'grocer-cli']) item(view, `auto (${agent})`)
   assertClean(view)
 })
 
 test('shows readable names of the services in all their places', async () => {
   const cells = [
     cellOf('standard', 'coding', 'basil', {
-      primary: route('basil', { reason: 'weekly 3%; antigravity_3p: weekly 9%' }),
+      alternatives: [route('mint', { reason: '5h 8%, weekly 17%; antigravity_3p: weekly 9%' })],
       rejected: [{ route: 'a', agent: 'a', model: 'sage', reason: 'vetoed_by_opencode_go' }]
     })
   ]
@@ -331,7 +338,7 @@ test('shows readable names of the services in all their places', async () => {
   // Usage problems live at the top of the Usage tab, not on Models.
   assert.ok(!all(view).includes('The quota reading is too old.'))
   await view.press({ label: 'Normal Details' })
-  assert.match(all(view), /weekly 3%; Antigravity · Claude\/GPT: weekly 9%/)
+  assert.match(all(view), /5-hour 8%, Weekly 17% used; Antigravity · Claude\/GPT: Weekly 9% used/)
   assert.match(item(view, 'sage').text, /Pool OpenCode Go is RED and blocks it\./)
 
   await selectTab(view, 'usage')
@@ -347,9 +354,9 @@ test('shows readable names of the services in all their places', async () => {
 
 test('says in Korean that a RED pool stopped a route', async () => {
   const said: [string, RegExp][] = [
-    ['pool_RED', /제외: sage\. 한도에 걸렸습니다\./],
-    ['overflow_not_permitted', /한도에 걸렸고, 유료 추가 사용은 허용되지 않습니다\./],
-    ['vetoed_by_claude', /Claude 한도에 걸려서 막혔습니다\./]
+    ['pool_RED', /제외: sage\. 한도에 걸렸어요\./],
+    ['overflow_not_permitted', /한도에 걸렸고, 유료 추가 사용은 허용되지 않아요\./],
+    ['vetoed_by_claude', /Claude 한도에 걸려서 막혔어요\./]
   ]
   for (const [reason, pattern] of said) {
     const rejected = [{ route: 'a', agent: 'a', model: 'sage', reason }]
@@ -487,14 +494,18 @@ test('shows each grade in words and with a tone, also for an expiring pool', asy
   assertClean(view)
 })
 
-test('speaks Korean for ko and ko-* across all four tabs, and English for others', async () => {
+test('speaks Korean for ko and ko-* across all four tabs in -요 style and readable Korean domains', async () => {
   for (const locale of ['ko', 'ko-KR']) {
-    const cells = ['frontier', 'standard', 'fast', 'trivial'].map((tier) =>
-      cellOf(tier, 'coding', 'basil', {
-        alternatives: [route('thyme-free')],
+    const cells = [
+      cellOf('frontier', 'coding', 'basil', {
+        warnings: ['참고 메시지'],
+        alternatives: [route('thyme-free', { reason: '5h 8%, weekly 17%' })],
         rejected: [{ route: 'a', agent: 'a', model: 'sage', reason: 'limited_by_cafe' }]
-      })
-    )
+      }),
+      cellOf('standard', 'agentic', 'basil'),
+      cellOf('fast', 'review', 'basil'),
+      cellOf('trivial', '*', 'basil')
+    ]
     const view = await show(
       {
         data: { ...data, cells },
@@ -516,23 +527,39 @@ test('speaks Korean for ko and ko-* across all four tabs, and English for others
     for (const label of ['어려운 일', '보통 일', '빠른 일', '아주 간단한 일']) {
       assert.ok(tiersText.includes(label))
     }
-    await view.press({ label: '보통 일 자세히' })
-    assert.match(item(view, 'sage').text, /cafe 한도의 제한을 받습니다\./)
+    await view.press({ label: '어려운 일 자세히' })
+    const openText = all(view)
+    assert.equal(view.find({ type: 'Heading' })?.text, '코딩')
+    assert.ok(!openText.includes('frontier/'))
+    assert.ok(!openText.includes('"coding"'))
+    assert.ok(!openText.includes('bistro/petit'))
+    assert.match(openText, /막히면/)
+    assert.match(openText, /빠진 모델/)
+    assert.match(item(view, 'thyme (무료)').text, /5시간 8%, 주간 17% 사용/)
+    assert.match(item(view, 'sage').text, /cafe 한도의 제한을 받아요\./)
 
     await selectTab(view, 'usage')
     assert.match(boxes(view)[0].text, /주간: 83% 남음 · 리셋/)
 
     await selectTab(view, 'settings')
-    assert.match(all(view), /선호 모델.*보통 일/)
-    assert.match(all(view), /쓰지 않을 모델.*없음/)
-    assert.match(all(view), /사용 한도.*80%에서 멈춤/)
+    assert.match(all(view), /먼저 쓸 모델.*보통 일/)
+    assert.match(all(view), /안 쓸 모델.*없음/)
+    assert.match(all(view), /한도.*80%에서 멈춤/)
     assert.match(all(view), /메모.*메모 테스트/)
+    assert.match(all(view), /먼저 쓰기.*안 쓰기.*한도 정하기/)
+    assert.match(all(view), /어떤 일에.*모든 일/)
 
     await selectTab(view, 'rules')
-    assert.match(all(view), /사용량을 가져오는 곳/)
-    assert.match(all(view), /상태 기준/)
-    assert.match(all(view), /모델을 고르는 순서/)
-    assert.match(all(view), /점수 출처/)
+    const rulesText = all(view)
+    assert.match(rulesText, /사용량을 가져오는 곳/)
+    assert.match(rulesText, /상태 기준/)
+    assert.match(rulesText, /여유.*60% 미만/)
+    assert.match(rulesText, /아껴 쓰기.*60%~85%/)
+    assert.match(rulesText, /멈춤.*85% 초과/)
+    assert.match(rulesText, /하루에 쓸 양: 주간 한도의 14\.3%까지\. 넘으면 순서가 밀려요\./)
+    assert.match(rulesText, /모델 순서는 아래 벤치마크 점수를 참고할 수 있어요\./)
+    assert.ok(!rulesText.includes('modelier score'))
+    assert.match(rulesText, /한도가 찬 모델로 시작하면 알려만 줘요\./)
     assertClean(view)
     await view.unmount()
   }
@@ -544,16 +571,47 @@ test('speaks Korean for ko and ko-* across all four tabs, and English for others
   assert.ok(view.find({ role: 'button', label: 'Read again' }))
 })
 
+test('translates all 12 domain names into Korean and English', async () => {
+  const domainsList: [string, string, string][] = [
+    ['coding', '코딩', 'Coding'],
+    ['agentic', '에이전트 작업', 'Agentic'],
+    ['reasoning', '추론', 'Reasoning'],
+    ['planning', '계획', 'Planning'],
+    ['review', '검토', 'Review'],
+    ['writing', '글쓰기', 'Writing'],
+    ['knowledge', '지식', 'Knowledge'],
+    ['korean', '한국어', 'Korean'],
+    ['visual', '이미지', 'Visual'],
+    ['classification', '분류', 'Classification'],
+    ['general', '일반', 'General'],
+    ['*', '그 밖', 'Other']
+  ]
+  const cells = domainsList.map(([d]) => cellOf('standard', d, `m-${d}`))
+  for (const [locale, idx] of [
+    ['ko', 1],
+    ['en', 2]
+  ] as const) {
+    const view = await show({ data: { ...data, cells } }, locale)
+    await view.press(detailButtons(view)[0])
+    const text = all(view)
+    for (const row of domainsList) {
+      assert.ok(text.includes(row[idx]), `${locale}: ${row[idx]}`)
+    }
+    assertClean(view)
+    await view.unmount()
+  }
+})
+
 test('gives each read error above tabs and usage problem in Korean on usage tab', async () => {
   const errors: [ReadError, RegExp][] = [
-    [{ kind: 'not_found', message: 'x' }, /명령을 찾지 못했습니다/],
-    [{ kind: 'not_runnable', message: 'x' }, /실행할 수 없습니다/],
+    [{ kind: 'not_found', message: 'x' }, /명령을 찾지 못했어요/],
+    [{ kind: 'not_runnable', message: 'x' }, /실행할 수 없어요/],
     [{ kind: 'timeout', message: 'x', value: 60 }, /60초 안에/],
     [{ kind: 'failed', message: 'x', value: 2 }, /종료 코드: 2/],
-    [{ kind: 'failed', message: 'x' }, /중단되었습니다\./],
+    [{ kind: 'failed', message: 'x' }, /멈췄어요\./],
     [{ kind: 'bad_data', message: 'x', cause: 'too_much' }, /너무 많은 데이터/],
     [{ kind: 'bad_data', message: 'x', cause: 'unknown_schema' }, /모르는 데이터 형식/],
-    [{ kind: 'bad_data', message: 'x' }, /올바르지 않습니다/]
+    [{ kind: 'bad_data', message: 'x' }, /올바르지 않아요/]
   ]
   for (const [error, said] of errors) {
     const problems = [{ name: 'bistro', reason: 'too_old' }]
@@ -561,7 +619,7 @@ test('gives each read error above tabs and usage problem in Korean on usage tab'
     assert.match(all(view), said)
     assert.match(all(view), /읽기 실패/)
     await selectTab(view, 'usage')
-    assert.match(all(view), /bistro.*너무 오래되었습니다/)
+    assert.match(all(view), /bistro.*너무 오래됐어요/)
     assertClean(view)
     await view.unmount()
   }
@@ -728,7 +786,7 @@ test('disables priority selection while changing and reading, then shows new mod
 test('keeps the old priority and shows a short message when a change fails', async () => {
   for (const [locale, label, message] of [
     ['en', 'Priority', /Could not change the priority\./],
-    ['ko', '우선순위', /우선순위를 바꾸지 못했습니다\./]
+    ['ko', '우선순위', /우선순위를 바꾸지 못했어요\./]
   ] as const) {
     const view = await open(
       {
@@ -746,7 +804,7 @@ test('keeps the old priority and shows a short message when a change fails', asy
   }
 })
 
-test('shows all four choice groups, switches form fields by type, and handles add and two-press removal', async () => {
+test('shows settings first and form below, switches fields by type, and handles add and two-press removal', async () => {
   const richData = {
     ...data,
     pools: [
@@ -801,28 +859,32 @@ test('shows all four choice groups, switches form fields by type, and handles ad
   })
 
   await selectTab(view, 'settings')
-  // Form starts on Prefer: shows Model and Tier, hides Pool/Window/Percentage.
+  // Present settings come before the Add setting form.
+  const serialized = all(view)
+  assert.ok(serialized.indexOf('Preferred models') < serialized.indexOf('Add setting'))
+
+  // Form starts on Prefer: shows Model and For task level, hides Pool/Window/Percentage.
   assert.ok(view.find({ label: 'Model' }))
-  assert.ok(view.find({ label: 'Tier' }))
+  assert.ok(view.find({ label: 'For task level' }))
   assert.equal(view.find({ label: 'Pool' }), null)
   assert.equal(view.find({ label: 'Stop at (%)' }), null)
 
   // Add a pin for Hard tier.
   await view.select({ label: 'Model' }, 'grocer/free')
-  await view.select({ label: 'Tier' }, 'frontier')
+  await view.select({ label: 'For task level' }, 'frontier')
   await view.press({ role: 'button', text: 'Add' })
   assert.deepEqual(calls[0], ['pin', { route: 'grocer/free', tier: 'frontier' }])
 
-  // Switch to Do not use (all tiers).
+  // Switch to Do not use (all tasks).
   await view.select({ label: 'Type' }, 'avoid')
-  await view.select({ label: 'Tier' }, '__all__')
+  await view.select({ label: 'For task level' }, '__all__')
   await view.press({ role: 'button', text: 'Add' })
   assert.deepEqual(calls[1], ['avoid', { route: 'grocer/free', tier: null }])
 
-  // Switch to Limit: shows Pool, Window and Stop at (%), hides Model and Tier.
+  // Switch to Set limit: shows Pool, Window and Stop at (%), hides Model and For task level.
   await view.select({ label: 'Type' }, 'limit')
   assert.equal(view.find({ label: 'Model' }), null)
-  assert.equal(view.find({ label: 'Tier' }), null)
+  assert.equal(view.find({ label: 'For task level' }), null)
   assert.ok(view.find({ label: 'Pool' }))
   assert.ok(view.find({ label: 'Window' }))
   assert.ok(view.find({ label: 'Stop at (%)' }))
@@ -857,22 +919,38 @@ test('shows all four choice groups, switches form fields by type, and handles ad
   assertClean(view)
 })
 
-test('keeps old settings and shows a short message when a choice change fails, and handles empty or null choices', async () => {
-  const view = await open({
+test('shows one line when all choice groups are empty, handles failure and null choices', async () => {
+  for (const [locale, emptyMsg] of [
+    ['en', 'No settings yet. Add one below.'],
+    ['ko', '아직 정한 게 없어요. 아래에서 추가하세요.']
+  ] as const) {
+    const view = await show({ choices: emptyChoices }, locale)
+    await selectTab(view, 'settings')
+    // Only the form box renders; no empty group boxes.
+    assert.equal(boxes(view).length, 1)
+    assert.ok(all(view).includes(emptyMsg))
+    assertClean(view)
+    await view.unmount()
+  }
+
+  const failedView = await open({
     'status.get': {
       ...good,
       choices: { ...emptyChoices, notes: [{ id: 'n1', text: 'Keep' }] }
     },
-    'choices.remove': { state: { ...good, choices: { ...emptyChoices, notes: [{ id: 'n1', text: 'Keep' }] } }, ok: false }
+    'choices.remove': {
+      state: { ...good, choices: { ...emptyChoices, notes: [{ id: 'n1', text: 'Keep' }] } },
+      ok: false
+    }
   })
-  await selectTab(view, 'settings')
-  assert.match(boxes(view)[1].text, /None\./)
-  await view.press({ testId: 'remove-n1' })
-  await view.press({ testId: 'remove-n1' })
-  assert.match(all(view), /Could not update settings\./)
-  assert.match(all(view), /Keep/)
-  assertClean(view)
-  await view.unmount()
+  await selectTab(failedView, 'settings')
+  assert.match(boxes(failedView)[1].text, /None\./)
+  await failedView.press({ testId: 'remove-n1' })
+  await failedView.press({ testId: 'remove-n1' })
+  assert.match(all(failedView), /Could not update settings\./)
+  assert.match(all(failedView), /Keep/)
+  assertClean(failedView)
+  await failedView.unmount()
 
   const unavailable = await show({ choices: null })
   await selectTab(unavailable, 'settings')
@@ -880,7 +958,7 @@ test('keeps old settings and shows a short message when a choice change fails, a
   assertClean(unavailable)
 })
 
-test('shows sources, rules, selection order and benchmark links, and hides missing parts in older status', async () => {
+test('shows sources, three grade badge rows, selection order and benchmark links, and hides missing parts', async () => {
   const rich = {
     ...data,
     pools: [
@@ -910,15 +988,25 @@ test('shows sources, rules, selection order and benchmark links, and hides missi
   assert.match(fullText, /OpenRouter API/)
   assert.match(fullText, /DeepSeek API/)
   assert.match(fullText, /No limit or no reading/)
-  assert.match(fullText, /Plenty: below 60%/)
-  assert.match(fullText, /Go easy: from 60%/)
-  assert.match(fullText, /Stop: above 85%/)
-  assert.match(fullText, /Daily share: up to 14\.3% a day/)
+
+  const badges = view
+    .findAll({ type: 'Badge' })
+    .map((badge) => [badge.text, badge.props.tone])
+  assert.deepEqual(badges, [
+    ['Plenty', 'success'],
+    ['Go easy', 'warning'],
+    ['Stop', 'danger']
+  ])
+  assert.match(fullText, /below 60%/)
+  assert.match(fullText, /60%–85%/)
+  assert.match(fullText, /above 85%/)
+  assert.match(fullText, /Daily share: up to 14\.3% of weekly quota\. Going over lowers priority\./)
   assert.match(fullText, /Resets soon: 16h or less left, up to 98% used/)
   assert.match(fullText, /Hours not counted: 00:00–08:00 \(Asia\/Seoul\)/)
-  assert.match(fullText, /Full quota: refuses to start an agent\./)
+  assert.match(fullText, /Starting with a full-quota model is blocked\./)
   assert.match(fullText, /The order in your policy\./)
-  assert.match(fullText, /modelier score.*modelier plan/)
+  assert.match(fullText, /The model order can use the benchmark scores below\./)
+  assert.ok(!fullText.includes('modelier score'))
   assert.deepEqual(
     view.findAll({ type: 'Link' }).map((link) => link.props.href),
     ['https://arena.ai', 'https://epoch.ai/benchmarks', 'https://artificialanalysis.ai']
@@ -954,7 +1042,7 @@ test('shows sources, rules, selection order and benchmark links, and hides missi
   await selectTab(partial, 'rules')
   const partialText = all(partial)
   assert.match(partialText, /Hours not counted: none/)
-  assert.match(partialText, /Full quota: warns only\./)
+  assert.match(partialText, /Starting with a full-quota model shows a warning only\./)
   assert.ok(!partialText.includes('Daily share'))
   assertClean(partial)
 })
@@ -1038,7 +1126,7 @@ test('draws data at all limits across all four tabs', async () => {
     assert.equal(detailButtons(view).length, LIMITS.cells)
     await view.press(detailButtons(view)[0])
     assertClean(view)
-    assert.equal(view.findAll({ type: 'List' }).length, 4)
+    assert.equal(view.findAll({ type: 'List' }).length, 3)
 
     await selectTab(view, 'usage')
     assert.equal(boxes(view).length, LIMITS.pools)

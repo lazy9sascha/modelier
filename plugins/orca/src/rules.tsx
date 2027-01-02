@@ -1,5 +1,5 @@
 // The Rules tab: shows quota sources, grade rules, selection order and benchmark sources.
-import { Box, Code, Link, Row, Stack, Text } from 'orca'
+import { Badge, Box, Link, Row, Stack, Text, type Tone } from 'orca'
 import type { Rules, Status } from './protocol.ts'
 import { gradeText, sourceText, type Words } from './words.ts'
 
@@ -21,18 +21,27 @@ function expiringText(t: Words, rules: Rules): string | null {
   return null
 }
 
+function gradeRows(t: Words, rules: Rules | undefined): { grade: string; tone: Tone; range: string }[] {
+  if (!rules) return []
+  const rows: { grade: string; tone: Tone; range: string }[] = []
+  if (rules.amber !== undefined) {
+    rows.push({ grade: 'GREEN', tone: 'success', range: t.gradeBelow(rules.amber) })
+    rows.push({
+      grade: 'AMBER',
+      tone: 'warning',
+      range:
+        rules.red !== undefined ? t.gradeRange(rules.amber, rules.red) : t.gradeFrom(rules.amber)
+    })
+  }
+  if (rules.red !== undefined) {
+    rows.push({ grade: 'RED', tone: 'danger', range: t.gradeAbove(rules.red) })
+  }
+  return rows
+}
+
 function ruleLines(t: Words, rules: Rules | undefined): string[] {
   if (!rules) return []
   const lines: string[] = []
-  const grades: string[] = []
-  if (rules.amber !== undefined) {
-    grades.push(`${gradeText(t, 'GREEN')}: ${t.gradeBelow(rules.amber)}`)
-    grades.push(`${gradeText(t, 'AMBER')}: ${t.gradeFrom(rules.amber)}`)
-  }
-  if (rules.red !== undefined) {
-    grades.push(`${gradeText(t, 'RED')}: ${t.gradeAbove(rules.red)}`)
-  }
-  if (grades.length > 0) lines.push(grades.join(' · '))
   if (rules.dailyPct !== undefined) lines.push(t.dailyShare(rules.dailyPct))
   const expiring = expiringText(t, rules)
   if (expiring) lines.push(expiring)
@@ -53,7 +62,8 @@ export function RulesTab({
   subscription: (pool: string) => string
 }) {
   const sourced = data.pools.filter((pool) => pool.source !== undefined)
-  const grades = ruleLines(t, data.rules)
+  const grades = gradeRows(t, data.rules)
+  const lines = ruleLines(t, data.rules)
 
   return (
     <Stack gap="sm">
@@ -75,13 +85,19 @@ export function RulesTab({
         </Box>
       )}
 
-      {grades.length > 0 && (
+      {(grades.length > 0 || lines.length > 0) && (
         <Box border radius="md" background="card" padding="sm">
           <Stack gap="xs">
             <Text weight="semibold" size="sm">
               {t.gradesTitle}
             </Text>
-            {grades.map((line) => (
+            {grades.map((row) => (
+              <Row key={row.grade} justify="between" align="center" gap="sm">
+                <Badge tone={row.tone}>{gradeText(t, row.grade)}</Badge>
+                <Text size="sm">{row.range}</Text>
+              </Row>
+            ))}
+            {lines.map((line) => (
               <Text size="sm">{line}</Text>
             ))}
           </Stack>
@@ -104,13 +120,7 @@ export function RulesTab({
           <Text weight="semibold" size="sm">
             {t.scoresTitle}
           </Text>
-          <Text size="sm">
-            {t.scoresExplain[0]}
-            <Code>modelier score</Code>
-            {t.scoresExplain[1]}
-            <Code>modelier plan</Code>
-            {t.scoresExplain[2]}
-          </Text>
+          <Text size="sm">{t.scoresExplain}</Text>
           <Row gap="sm" wrap>
             <Link href="https://arena.ai">Arena</Link>
             <Link href="https://epoch.ai/benchmarks">Epoch AI</Link>

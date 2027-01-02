@@ -26,7 +26,7 @@ import {
   type PanelContext,
   type Tone
 } from 'orca'
-import { fullName, modelNames, poolName, poolNames, reasonText, type Model } from './names.ts'
+import { modelNames, poolName, poolNames, type Model } from './names.ts'
 import {
   PRIORITIES,
   TIERS,
@@ -42,7 +42,16 @@ import {
 } from './protocol.ts'
 import { RulesTab } from './rules.tsx'
 import { SettingsTab } from './settings.tsx'
-import { gradeText, problemText, tierText, windowText, words, type Words } from './words.ts'
+import {
+  domainText,
+  formatReason,
+  gradeText,
+  problemText,
+  tierText,
+  windowText,
+  words,
+  type Words
+} from './words.ts'
 
 const state = atom<State | null>(null)
 /** The message of a request to the worker that failed. */
@@ -116,7 +125,7 @@ export function setup(ctx: PanelContext): void {
 }
 
 const cellKey = (cell: Cell): string => `${cell.tier}/${cell.domain}`
-const domainName = (t: Words, cell: Cell): string => (cell.domain === '*' ? t.other : cell.domain)
+const domainName = (t: Words, cell: Cell): string => domainText(t, cell.domain)
 
 /** The cells of one tier, one primary route and one effort. `cells` is never empty. */
 type Group = { key: string; cells: Cell[] }
@@ -239,11 +248,11 @@ function LeaderBox({
 
 function describe(t: Words, route: Route): string {
   const effort = route.effort ? `${t.effort}${route.effort} · ` : ''
-  return `${route.route} · ${effort}${gradeText(t, route.grade)} · ${reasonText(route.reason)}`
+  return `${effort}${gradeText(t, route.grade)} · ${formatReason(t, route.reason, poolName)}`
 }
 
-/** All that modelier said about one cell. */
-function CellDetails({ t, cell }: { t: Words; cell: Cell }) {
+/** Alternatives, rejections and warnings of one cell (the primary is on the row above). */
+function CellDetails({ t, name, cell }: { t: Words; name: Names; cell: Cell }) {
   return (
     <Stack gap="sm">
       {cell.warnings.map((warning) => (
@@ -251,11 +260,7 @@ function CellDetails({ t, cell }: { t: Words; cell: Cell }) {
           {warning}
         </Text>
       ))}
-      {cell.primary ? (
-        <List label={t.selected}>
-          <ListItem title={fullName(cell.primary)} description={describe(t, cell.primary)} />
-        </List>
-      ) : (
+      {!cell.primary && (
         <Text tone="warning" size="sm">
           {t.noRoute}
         </Text>
@@ -270,7 +275,7 @@ function CellDetails({ t, cell }: { t: Words; cell: Cell }) {
       ) : (
         <List label={t.alternatives}>
           {cell.alternatives.map((route) => (
-            <ListItem title={fullName(route)} description={describe(t, route)} />
+            <ListItem title={name(route)} description={describe(t, route)} />
           ))}
         </List>
       )}
@@ -284,10 +289,7 @@ function CellDetails({ t, cell }: { t: Words; cell: Cell }) {
       ) : (
         <List label={t.rejected}>
           {cell.rejected.map((route) => (
-            <ListItem
-              title={fullName(route)}
-              description={`${route.route} · ${t.why(route.reason, poolName)}`}
-            />
+            <ListItem title={name(route)} description={t.why(route.reason, poolName)} />
           ))}
         </List>
       )}
@@ -336,7 +338,7 @@ function TierDetails({
           />
         ))}
       </List>
-      <Heading level={3}>{`${cell.tier}/${domainName(t, cell)}`}</Heading>
+      <Heading level={3}>{domainName(t, cell)}</Heading>
       {shown.cells.length > 1 && (
         <RadioGroup
           label={t.domain}
@@ -349,7 +351,7 @@ function TierDetails({
           onChange={(value) => set(selected, value)}
         />
       )}
-      <CellDetails t={t} cell={cell} />
+      <CellDetails t={t} name={name} cell={cell} />
     </Stack>
   )
 }
@@ -528,7 +530,7 @@ export default function Panel() {
   const failed = read(lost)
   const loading = !failed && (current?.loading ?? true)
   const busy = read(changing) || loading
-  const name = data ? names(t, data, leaders ?? []) : fullName
+  const name = data ? names(t, data, leaders ?? []) : (model: Model) => model.model
   const subscription = subscriptions(data?.pools ?? [])
   const age = failed || current?.error ? t.oldData : t.read
   const tierList = data ? tiers(data.cells) : []

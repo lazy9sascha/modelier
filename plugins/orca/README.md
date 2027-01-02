@@ -9,7 +9,7 @@ See the quota you have left, the model to use for each task, your saved settings
 - **Models tab:** one compact box for the next leader, and one box with the four task levels (`Hard`, `Normal`, `Quick`, `Tiny`). Open a row to see alternatives, rejections and warnings.
 - **Priority:** select `Performance` (the best model first), `Balance` (the model and the quota count together) or `Saving` (free models first) in one horizontal row.
 - **Usage tab:** one compact block per subscription with the quota left and reset time, with `RED` pools last and usage problems in one callout at the top.
-- **Settings tab:** view and remove preferred models, avoided models, quota limits and notes, and add new preferences, exclusions or limits. Removal requires a second press on the same row.
+- **Settings tab:** view and remove preferred models, avoided models, quota limits and notes, and add new preferences, exclusions or limits below them. Removal requires a second press on the same row.
 - **Rules tab:** where each pool's quota comes from, what the grades and limits mean, how a model is selected, and links to the benchmark sources.
 - **Status bar:** the model for ordinary code. Press it to read again.
 - **Tools for agents (an MCP server):** the agents that Orca starts can ask modelier for a model before they start a worker.
