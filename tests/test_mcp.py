@@ -205,7 +205,7 @@ class McpCase(unittest.TestCase):
         names = ["bistro", "cellar", "market", "market_direct"]
         self.read.assert_called_once_with(names, max_age=1800,
                                           required_windows={name: [] for name in names})
-        self.assertEqual(self.data(replies[-1]), status.status(load_policy(EXAMPLE)))
+        self.assertEqual(self.data(replies[-1]), status.status(status.read_policy(self.config)))
 
     def test_reload_config_and_policy_during_session(self):
         session = mcp._Session(self.config)

@@ -258,12 +258,28 @@ class StatusCliCase(CliCase):
         with mock.patch.dict(os.environ, XDG_CONFIG_HOME=str(self.folder)):
             result = self.main("status", "--json")
         self.assertEqual(result, self.main("status", "--config", self.config, "--json"))
-        self.assertEqual(result, self.main("status", "--policy", self.policy_path, "--json"))
+        configured = json.loads(result[1])
+        self.assertEqual(configured["rules"]["mode"], "warn")
+        configured["rules"]["mode"] = None
+        direct = self.main("status", "--policy", self.policy_path, "--json")
+        self.assertEqual((direct[0], json.loads(direct[1]), direct[2]), (0, configured, ""))
         code, out, err = result
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["cells"][0]["primary"]["route"], "cook")
         self.assertEqual(self.main("status", "--config", self.config),
                          (0, "bistro: GREEN (weekly 14%)\nstandard/coding: cook: bistro-cli bistro-petit\n", ""))
+
+    def test_general_rules_with_block_mode(self):
+        self.policy(lambda data: data["settings"].update(
+            thresholds={"amber": 45, "red": 79}, timezone="Asia/Seoul", quiet_hours=[1, 7],
+            expiring={"active_hours": 12, "max_pct": 96}))
+        config = self.file(dict(schema=1, policy="policy.json", mode="block"), "block.json")
+        code, out, err = self.main("status", "--config", config, "--json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["rules"], {
+            "amber": 45, "red": 79, "daily_pct": 14.3, "expiring_hours": 12,
+            "expiring_max_pct": 96, "quiet_hours": [1, 7], "timezone": "Asia/Seoul", "mode": "block",
+        })
 
     def test_exit_codes(self):
         self.read.return_value["readings"] = [reading("bistro", 96)]
@@ -844,6 +860,7 @@ class UsageProgramTests(CliCase):
             self.assertEqual((code, err), (0, ""))
             result = json.loads(out)
             self.assertEqual(result["pools"][0]["grade"], "RED")
+            self.assertEqual(result["pools"][0]["source"], "program")
             self.assertEqual(result["usage_problems"], [{"source": "command 2", "reason": "command_failed"}])
             self.assertNotIn(MARKER, out)
             self.assertEqual(read.call_args[0][0], ["market", "market_direct"])
