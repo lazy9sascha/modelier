@@ -185,13 +185,13 @@ const en = {
     '2. The quota left and your priority.',
     '3. Your settings. Full or unknown pools are usually skipped.'
   ] as [string, string, string],
-  scoresTitle: 'Where the scores come from',
+  scoresTitle: 'Model scores and sources',
   scoresExplain: 'These scores are a reference, and your policy sets the order of the models.',
   readingScores: 'Reading scores…',
   scoresFailed: 'Could not read scores.',
   tryAgain: 'Try again',
   scoresUpdateModelier: 'Update modelier to see benchmark scores.',
-  noPublicScore: (models: string): string => `No public score: ${models}`,
+  noPublicScore: (models: string): string => `No score found: ${models}`,
   scoreColumns: {
     model: 'Model',
     arenaCode: 'Arena Code',
@@ -401,13 +401,13 @@ const ko: Words = {
     '2. 남은 사용량과 우선순위를 봐요.',
     '3. 내 설정을 따라요. 한도가 찼거나 사용량을 모르면 보통 고르지 않아요.'
   ],
-  scoresTitle: '점수 출처',
+  scoresTitle: '모델 점수와 출처',
   scoresExplain: '이 점수는 참고용이고, 모델 순서는 정책이 정해요.',
   readingScores: '점수를 읽는 중이에요…',
   scoresFailed: '점수를 읽지 못했어요.',
   tryAgain: '다시 시도',
   scoresUpdateModelier: '점수를 보려면 modelier를 업데이트하세요.',
-  noPublicScore: (models: string): string => `공개 점수 없음: ${models}`,
+  noPublicScore: (models: string): string => `점수를 못 찾은 모델: ${models}`,
   scoreColumns: {
     model: '모델',
     arenaCode: 'Arena 코딩',

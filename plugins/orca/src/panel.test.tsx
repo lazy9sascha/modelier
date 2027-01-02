@@ -1187,7 +1187,7 @@ test('shows sources, three grade badge rows including red=100, and hides missing
   assert.ok(!olderText.includes('Where the quota comes from'))
   assert.ok(!olderText.includes('What the grades mean'))
   assert.match(olderText, /How a model is selected/)
-  assert.match(olderText, /Where the scores come from/)
+  assert.match(olderText, /Model scores and sources/)
   assertClean(older)
   await older.unmount()
 
@@ -1491,7 +1491,7 @@ test('draws sorted score table, dashes, no-public-score line, https source credi
   })
 
   const text = all(view)
-  assert.match(text, /No public score: cafe-grand/)
+  assert.match(text, /No score found: cafe-grand/)
   assert.match(text, /CC BY 4\.0/)
   assert.match(text, /Artificial Analysis terms, credit required/)
   assert.deepEqual(
@@ -1516,7 +1516,7 @@ test('draws sorted score table, dashes, no-public-score line, https source credi
     locale: 'ko',
     persisted: { plugin: { tab: 'rules' } }
   })
-  assert.match(all(koView), /공개 점수 없음: cafe-grand/)
+  assert.match(all(koView), /점수를 못 찾은 모델: cafe-grand/)
   assert.match(all(koView), /이 점수는 참고용이고, 모델 순서는 정책이 정해요\./)
   assertClean(koView)
   await koView.unmount()
