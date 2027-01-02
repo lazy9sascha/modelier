@@ -80,15 +80,41 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 
 ## Your own settings
 
-Save your policy one time. Then you do not have to give `--policy` in each command:
+This example is for a person with Claude and Codex in Orca. Write the models that you permit in `my-models.json`:
+
+```json
+{"schema": 1, "models": [
+  {"agent": "claude", "model": "claude-opus-5-6", "vendor": "anthropic", "pool": "claude", "tier": "leader"},
+  {"agent": "claude", "model": "claude-sonnet-5-6", "vendor": "anthropic", "pool": "claude", "tier": "middle"},
+  {"agent": "codex", "model": "gpt-6.3-astra", "vendor": "openai", "pool": "codex", "tier": "leader"}
+]}
+```
+
+Use `leader` for your best models, `middle` for ordinary code and `lower` for small work. Then run these commands:
 
 ```sh
 mkdir -p ~/.config/modelier
-cp examples/policy.json ~/.config/modelier/policy.json
+modelier score --models my-models.json --out my-scores.json
+modelier plan --models my-models.json --scores my-scores.json --out ~/.config/modelier/policy.json
 echo '{"schema": 1, "policy": "policy.json"}' > ~/.config/modelier/config.json
+modelier route --tier standard --domain coding
 ```
 
-The path in `config.json` starts at the folder of that file. Replace the fictional models in `policy.json` with your own. To write your own policy, start from [one subscription](examples/one-subscription.json), [two subscriptions](examples/two-subscriptions.json) or [many subscriptions](examples/many-subscriptions.json). [The policy page](docs/POLICY.md) explains each field. If you get an error or no route, read [the troubleshooting page](docs/TROUBLESHOOTING.md).
+Now `route` uses your real quota, and you do not have to give `--policy`. The path in `config.json` starts at the folder of that file. `score` downloads public benchmark scores. `plan` never replaces a file, so remove or rename the old policy before you make a new one.
+
+The `pool` is the quota that a model uses. With Orca, these are the names:
+
+| Subscription | `pool` | Windows |
+|---|---|---|
+| Claude | `claude` | `5h`, `weekly` |
+| Codex | `codex` | `5h`, `weekly` |
+| Antigravity | `antigravity_gemini`, `antigravity_3p` | `5h`, `weekly` |
+| Grok | `grok` | `weekly` |
+| OpenCode Go | `opencode_go` | `5h`, `weekly`, `monthly` |
+| MiniMax | `minimax` | `5h`, `weekly` |
+| Copilot | `copilot` | `chat`, `completions` |
+
+To write your own policy, start from [one subscription](examples/one-subscription.json), [two subscriptions](examples/two-subscriptions.json) or [many subscriptions](examples/many-subscriptions.json). [The policy page](docs/POLICY.md) explains each field. If you get an error or no route, read [the troubleshooting page](docs/TROUBLESHOOTING.md).
 
 ## Scan installed agents
 
@@ -187,9 +213,9 @@ The two commands only recommend. They never start or stop an agent.
 `modelier` keeps your preferred models, forbidden models, limits and notes in `choices.json`, next to your configuration. A new policy never removes them.
 
 ```sh
-modelier choices pin cook --tier standard --domain coding
-modelier choices avoid --vendor cellar --note "Slow"
-modelier choices limit bistro --window weekly --stop-at 80
+modelier choices pin codex/gpt-6.3-astra --tier standard --domain coding
+modelier choices avoid --vendor openai --tier trivial --note "Too slow"
+modelier choices limit claude --window weekly --stop-at 80
 modelier choices priority saving
 modelier choices
 ```
@@ -317,7 +343,7 @@ Combine sources by repeating the options. Give each pool in only one file or pro
 
 ## Status and roadmap
 
-This is an early version, and its commands can change. The present commands are `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `choices`, `handoff`, `reservations`, `release`, `hook` and `mcp`. Read [the roadmap](docs/ROADMAP.md) and [the design](docs/DESIGN.md).
+This is an early version, and its commands can change. The present commands are `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `choices`, `handoff`, `reservations`, `release`, `hook` and `mcp`. [The roadmap](docs/ROADMAP.md) has the next steps.
 
 ## License
 

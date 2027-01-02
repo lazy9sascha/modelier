@@ -1,6 +1,6 @@
 # Contract between the policy and the grade
 
-`policy.py` makes the settings object. `grade.py` reads it. This file is the source for the names and types that both modules use. Read [the design](DESIGN.md) for the rules.
+`policy.py` makes the settings object. `grade.py` reads it. This file is the source for the names and types that both modules use.
 
 ## Settings object
 
@@ -122,12 +122,12 @@ If a window has no active time in its full length, do not apply the pace and exp
 - The usage is not above `expiring_max_pct` of the pool, and it is below 100%.
 - No reading with a reset that gives the percentage has a different reset or a different explicit length than the base. If one of two equal highest readings agrees with the base, this condition is true.
 
-An expiring window is `GREEN`. While a pool has an expiring window, only the usage of its windows of five hours or less adds a penalty, and `pace_state` is never `OVER_DAILY`. The other windows keep their grades, and the worst window sets the grade of the pool. The private router must get the same rule before the parity check.
+An expiring window is `GREEN`. While a pool has an expiring window, only the usage of its windows of five hours or less adds a penalty, and `pace_state` is never `OVER_DAILY`. The other windows keep their grades, and the worst window sets the grade of the pool.
 
 Three results of these rules are intentional:
 
-- A newer reading with unknown usage does not remove an older known reading. The private pipeline does the same. `usage_orca.py` must report the age of each reading, and `route.py` must not use a reading that is too old.
-- A newer reading with a reset can decrease the percentage, also when its reset is different. A provider can reset a quota early. For Codex, a private router keeps its more strict selection before it calls `grade_pool`.
+- A newer reading with unknown usage does not remove an older known reading. `usage_orca.py` must report the age of each reading, and `route.py` must not use a reading that is too old.
+- A newer reading with a reset can decrease the percentage, also when its reset is different. A provider can reset a quota early.
 - `observed_ts` in `windows` is the time of the base, not the time of a later reading without a reset.
 
 The time zone `UTC` works without time zone data on the system. This applies to each module.

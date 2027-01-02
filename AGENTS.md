@@ -1,8 +1,6 @@
 # Repository instructions
 
-Follow the [workspace instructions](../AGENTS.md) when they are available.
-
-- [The design](docs/DESIGN.md) is the source for scope, module limits and required rules.
+- [The contract](docs/CONTRACT.md) is the source for the rules of each module. Modelier recommends a model and explains the reason.
 - Use only the Python standard library. Support Python 3.9.
 - `grade.py` and `route.py` do no input or output.
 - Use fictional models, accounts and readings in examples and tests.

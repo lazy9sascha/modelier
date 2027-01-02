@@ -80,15 +80,41 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 
 ## 내 설정 만들기
 
-정책을 한 번 저장해 두면 명령마다 `--policy`를 쓰지 않아도 돼요.
+Orca에서 Claude와 Codex를 쓰는 사람의 예시예요. 써도 되는 모델을 `my-models.json`에 적으세요.
+
+```json
+{"schema": 1, "models": [
+  {"agent": "claude", "model": "claude-opus-5-6", "vendor": "anthropic", "pool": "claude", "tier": "leader"},
+  {"agent": "claude", "model": "claude-sonnet-5-6", "vendor": "anthropic", "pool": "claude", "tier": "middle"},
+  {"agent": "codex", "model": "gpt-6.3-astra", "vendor": "openai", "pool": "codex", "tier": "leader"}
+]}
+```
+
+가장 좋은 모델은 `leader`, 일반 코딩용은 `middle`, 작은 일은 `lower`로 적으면 돼요. 그다음 이 명령을 실행하세요.
 
 ```sh
 mkdir -p ~/.config/modelier
-cp examples/policy.json ~/.config/modelier/policy.json
+modelier score --models my-models.json --out my-scores.json
+modelier plan --models my-models.json --scores my-scores.json --out ~/.config/modelier/policy.json
 echo '{"schema": 1, "policy": "policy.json"}' > ~/.config/modelier/config.json
+modelier route --tier standard --domain coding
 ```
 
-`config.json`에 적는 경로는 그 파일이 있는 폴더가 기준이에요. `policy.json`에 있는 가상의 모델은 내 모델로 바꾸세요. 직접 정책을 작성하려면 [구독 하나](examples/one-subscription.json), [구독 두 개](examples/two-subscriptions.json), [구독 여러 개](examples/many-subscriptions.json)에서 시작하세요. 각 필드의 설명은 [정책 페이지](docs/POLICY.md)에 있어요. 오류가 나오거나 배정이 없으면 [문제 해결 페이지](docs/TROUBLESHOOTING.md)를 읽어 보세요.
+이제 `route`가 실제 남은 사용량을 보고 골라요. `--policy`도 안 써도 돼요. `config.json`에 적는 경로는 그 파일이 있는 폴더가 기준이에요. `score`는 공개된 벤치마크 점수를 내려받아요. `plan`은 있는 파일을 덮어쓰지 않으니, 다시 만들 때는 예전 정책 파일을 지우거나 이름을 바꾸세요.
+
+`pool`은 그 모델이 쓰는 한도예요. Orca에서 읽을 때는 이 이름을 쓰세요.
+
+| 구독 | `pool` | 창 |
+|---|---|---|
+| Claude | `claude` | `5h`, `weekly` |
+| Codex | `codex` | `5h`, `weekly` |
+| Antigravity | `antigravity_gemini`, `antigravity_3p` | `5h`, `weekly` |
+| Grok | `grok` | `weekly` |
+| OpenCode Go | `opencode_go` | `5h`, `weekly`, `monthly` |
+| MiniMax | `minimax` | `5h`, `weekly` |
+| Copilot | `copilot` | `chat`, `completions` |
+
+직접 정책을 작성하려면 [구독 하나](examples/one-subscription.json), [구독 두 개](examples/two-subscriptions.json), [구독 여러 개](examples/many-subscriptions.json)에서 시작하세요. 각 필드의 설명은 [정책 페이지](docs/POLICY.md)에 있어요. 오류가 나오거나 배정이 없으면 [문제 해결 페이지](docs/TROUBLESHOOTING.md)를 읽어 보세요.
 
 ## 설치된 에이전트 살펴보기
 
@@ -168,9 +194,9 @@ modelier failover --policy examples/policy.json --tier standard --domain coding 
 우선해서 쓸 모델, 쓰지 않을 모델, 한도, 메모를 `~/.config/modelier/choices.json`에 저장해요. 정책을 새로 만들어도 지워지지 않아요.
 
 ```sh
-modelier choices pin cook --tier standard --domain coding
-modelier choices avoid --vendor cellar --note "느림"
-modelier choices limit bistro --window weekly --stop-at 80
+modelier choices pin codex/gpt-6.3-astra --tier standard --domain coding
+modelier choices avoid --vendor openai --tier trivial --note "느림"
+modelier choices limit claude --window weekly --stop-at 80
 modelier choices priority saving
 modelier choices
 ```
@@ -298,7 +324,7 @@ modelier route --policy examples/policy.json --tier standard --domain coding \
 
 ## 상태와 로드맵
 
-아직 초기 버전이라 명령이 바뀔 수 있어요. 지금은 `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `choices`, `handoff`, `reservations`, `release`, `hook`, `mcp` 명령이 있어요. [로드맵](docs/ROADMAP.md)과 [설계 문서](docs/DESIGN.md)를 읽어 보세요.
+아직 초기 버전이라 명령이 바뀔 수 있어요. 지금은 `route`, `status`, `leader`, `failover`, `scan`, `score`, `plan`, `choices`, `handoff`, `reservations`, `release`, `hook`, `mcp` 명령이 있어요. 다음 계획은 [로드맵](docs/ROADMAP.md)에 있어요.
 
 ## 라이선스
 
