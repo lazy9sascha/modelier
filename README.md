@@ -4,6 +4,10 @@
 
 The right model for the task, from the quota you have left.
 
+![The modelier panel in Orca: the selected model for each task, and the quota left](plugins/orca/media/screenshot.png)
+
+The panel in [Orca](#see-your-quota-and-models-in-orca), with example data. Modelier also works from the command line, without Orca.
+
 ## What it does
 
 - Supports subscriptions with time limits, request counts, monthly budgets, prepaid balances and pools without a limit.
