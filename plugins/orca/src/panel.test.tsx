@@ -5,7 +5,6 @@ import {
   mockHost,
   mount,
   test,
-  type TestElement,
   type TestPanel,
   type TreeSnapshot
 } from 'orca/testing'
@@ -22,6 +21,8 @@ const good: State = {
   leaders,
   priority: 'balance',
   choices: emptyChoices,
+  choicesError: null,
+  choiceWarnings: [],
   readAt: Date.now(),
   error: null,
   loading: false
@@ -194,13 +195,12 @@ const several = [
   cellOf('standard', 'writing', 'basil')
 ]
 
-test('opens a row without repeating primary or route IDs, and formats windows in words', async () => {
+test('opens a row without repeating primary, route IDs, or single-domain heading, and formats windows', async () => {
   const view = await show(withCells(several))
   assert.ok(!all(view).includes('Note for'))
   assert.equal(items(view).length, 0)
 
   await view.press({ label: 'Normal Details' })
-  // Only Tasks, If blocked (no Selected list).
   assert.equal(view.find({ label: 'Selected' }), null)
   assert.deepEqual(
     items(view)
@@ -210,12 +210,13 @@ test('opens a row without repeating primary or route IDs, and formats windows in
   )
   assert.match(item(view, 'Review').text, /basil-2 \(free\) · Effort high/)
   assert.match(all(view), /Note for standard\/coding\./)
-  // Heading uses readable domain name instead of tier/domain.
+  // Heading shows when multiple domains share the selected group.
   assert.equal(view.find({ type: 'Heading' })?.text, 'Coding')
 
+  // Switching to single-domain group omits the duplicate Heading.
   await view.press(item(view, 'Review'))
   assert.match(all(view), /Note for standard\/review\./)
-  assert.equal(view.find({ type: 'Heading' })?.text, 'Review')
+  assert.equal(view.find({ type: 'Heading' }), null)
   assert.ok(!all(view).includes('grocer/basil-2-free'))
   assert.ok(!all(view).includes('cafe/grand'))
   assert.match(item(view, 'cellar-reserve').text, /Weekly 61% used/)
@@ -246,6 +247,9 @@ test('opens the details of one tier at a time', async () => {
   )
   await view.press({ label: 'Hard Details' })
   assert.match(all(view), /Note for frontier\/coding\./)
+  // Only one task/domain in Hard, so no duplicate Heading.
+  assert.equal(view.find({ type: 'Heading' }), null)
+
   await view.press({ label: 'Normal Details' })
   assert.match(all(view), /Note for standard\/coding\./)
   assert.ok(!all(view).includes('Note for frontier/coding.'))
@@ -529,7 +533,7 @@ test('speaks Korean for ko and ko-* across all four tabs in -요 style and reada
     }
     await view.press({ label: '어려운 일 자세히' })
     const openText = all(view)
-    assert.equal(view.find({ type: 'Heading' })?.text, '코딩')
+    assert.equal(view.find({ type: 'Heading' }), null)
     assert.ok(!openText.includes('frontier/'))
     assert.ok(!openText.includes('"coding"'))
     assert.ok(!openText.includes('bistro/petit'))
@@ -556,10 +560,21 @@ test('speaks Korean for ko and ko-* across all four tabs in -요 style and reada
     assert.match(rulesText, /여유.*60% 미만/)
     assert.match(rulesText, /아껴 쓰기.*60%~85%/)
     assert.match(rulesText, /멈춤.*85% 초과/)
-    assert.match(rulesText, /하루에 쓸 양: 주간 한도의 14\.3%까지\. 넘으면 순서가 밀려요\./)
-    assert.match(rulesText, /모델 순서는 아래 벤치마크 점수를 참고할 수 있어요\./)
-    assert.ok(!rulesText.includes('modelier score'))
-    assert.match(rulesText, /한도가 찬 모델로 시작하면 알려만 줘요\./)
+    assert.match(rulesText, /남은 기간에 비해 많이 썼으면 더 일찍 \\"아껴 쓰기\\"가 돼요\./)
+    assert.match(
+      rulesText,
+      /하루에 쓸 양: 주간 한도의 14\.3%까지\. 넘으면 순서가 밀려요 \(\\"성능\\" 빼고\)\./
+    )
+    assert.match(rulesText, /주간 한도가 16시간 이하 남았으면 98%까지 쓸 수 있어요\./)
+    assert.match(
+      rulesText,
+      /한도가 찼거나 사용량을 모르면 보통 고르지 않아요\./
+    )
+    assert.match(
+      rulesText,
+      /모델 순서를 정할 때 Arena 점수를 기준으로 쓸 수 있어요\. 나머지는 참고용이에요\./
+    )
+    assert.match(rulesText, /Claude Code에서 한도가 찬 모델로 시작하면 알려만 줘요\./)
     assertClean(view)
     await view.unmount()
   }
@@ -804,7 +819,7 @@ test('keeps the old priority and shows a short message when a change fails', asy
   }
 })
 
-test('shows settings first and form below, switches fields by type, and handles add and two-press removal', async () => {
+test('handles Settings groups, duplicate pin guard, limit replace, warnings, and full-item remove confirmation', async () => {
   const richData = {
     ...data,
     pools: [
@@ -821,22 +836,21 @@ test('shows settings first and form below, switches fields by type, and handles 
     ],
     cells: [
       ...data.cells,
-      cellOf('frontier', 'coding', 'grocer-free', { primary: route('grocer-free', { route: 'grocer/free' }) })
+      cellOf('frontier', 'coding', 'grocer-free', {
+        primary: route('grocer-free', { route: 'grocer/free' })
+      })
     ]
   }
-  let state: State = {
-    ...good,
-    data: richData,
-    choices: {
-      pins: [{ id: 'p1', route: 'bistro/petit', tiers: ['standard'], effort: 'high' }],
-      avoid: [
-        { id: 'a1', target: 'vendor', name: 'cafe', note: 'Slow' },
-        { id: 'a2', target: 'pool', name: 'bistro' }
-      ],
-      limits: [{ id: 'l1', pool: 'bistro', window: 'weekly', stopAt: 80 }],
-      notes: [{ id: 'n1', text: 'Ask before edits' }]
-    }
+  const initialChoices: ChoiceLists = {
+    pins: [{ id: 'p1', route: 'bistro/petit', tiers: ['standard'], effort: 'high' }],
+    avoid: [
+      { id: 'a1', target: 'vendor', name: 'cafe', note: 'Slow' },
+      { id: 'a2', target: 'pool', name: 'bistro' }
+    ],
+    limits: [{ id: 'l1', pool: 'bistro', window: 'weekly', stopAt: 80 }],
+    notes: [{ id: 'n1', text: 'Note 1' }]
   }
+  let state: State = { ...good, data: richData, choices: initialChoices }
   const calls: [string, unknown][] = []
   const view = await open({
     'status.get': () => state,
@@ -846,7 +860,13 @@ test('shows settings first and form below, switches fields by type, and handles 
     },
     'choices.avoid': (input) => {
       calls.push(['avoid', input])
-      return { state, ok: true }
+      return {
+        state: {
+          ...state,
+          choiceWarnings: ['no route is left for: standard/writing', 'no leader is left', 'custom notice']
+        },
+        ok: true
+      }
     },
     'choices.limit': (input) => {
       calls.push(['limit', input])
@@ -863,88 +883,102 @@ test('shows settings first and form below, switches fields by type, and handles 
   const serialized = all(view)
   assert.ok(serialized.indexOf('Preferred models') < serialized.indexOf('Add setting'))
 
-  // Form starts on Prefer: shows Model and For task level, hides Pool/Window/Percentage.
-  assert.ok(view.find({ label: 'Model' }))
-  assert.ok(view.find({ label: 'For task level' }))
-  assert.equal(view.find({ label: 'Pool' }), null)
-  assert.equal(view.find({ label: 'Stop at (%)' }), null)
+  // Existing pin for bistro/petit + standard disables Add and shows "Already saved."
+  await view.select({ label: 'For task level' }, 'standard')
+  assert.equal(view.find({ role: 'button', text: 'Add' })?.disabled, true)
+  assert.match(all(view), /Already saved\./)
 
-  // Add a pin for Hard tier.
+  // Selecting a non-pinned model enables Add.
   await view.select({ label: 'Model' }, 'grocer/free')
   await view.select({ label: 'For task level' }, 'frontier')
   await view.press({ role: 'button', text: 'Add' })
   assert.deepEqual(calls[0], ['pin', { route: 'grocer/free', tier: 'frontier' }])
 
-  // Switch to Do not use (all tasks).
+  // Switch to Do not use (all tasks), and verify action warnings appear in one callout.
   await view.select({ label: 'Type' }, 'avoid')
   await view.select({ label: 'For task level' }, '__all__')
   await view.press({ role: 'button', text: 'Add' })
   assert.deepEqual(calls[1], ['avoid', { route: 'grocer/free', tier: null }])
+  const notice = view.find({ type: 'Callout' })
+  assert.ok(notice)
+  assert.match(notice.text, /No model is left for: Normal · Writing/)
+  assert.match(notice.text, /No leader is left\./)
+  assert.match(notice.text, /custom notice/)
 
-  // Switch to Set limit: shows Pool, Window and Stop at (%), hides Model and For task level.
+  // Switch to Set limit: existing limit for bistro + weekly turns button into "Replace".
   await view.select({ label: 'Type' }, 'limit')
-  assert.equal(view.find({ label: 'Model' }), null)
-  assert.equal(view.find({ label: 'For task level' }), null)
-  assert.ok(view.find({ label: 'Pool' }))
-  assert.ok(view.find({ label: 'Window' }))
-  assert.ok(view.find({ label: 'Stop at (%)' }))
-
-  // Bad percentage never calls the worker.
+  assert.ok(view.find({ role: 'button', text: 'Replace' }))
   await view.type({ label: 'Stop at (%)' }, '101', { replace: true })
-  await view.press({ role: 'button', text: 'Add' })
+  await view.press({ role: 'button', text: 'Replace' })
   assert.equal(calls.length, 2)
   assert.match(all(view), /Enter a percentage from 1 to 100\./)
 
-  // Switching pool updates window to that pool's window.
+  // Switching pool to cafe (no limit yet) turns button back to "Add".
   await view.select({ label: 'Pool' }, 'cafe')
   assert.equal(view.valueOf({ label: 'Window' }), '5h')
   await view.type({ label: 'Stop at (%)' }, '75', { replace: true })
   await view.press({ role: 'button', text: 'Add' })
   assert.deepEqual(calls[2], ['limit', { pool: 'cafe', window: '5h', stopAt: 75 }])
 
-  // Removal requires a second press on the same row.
-  await view.press({ testId: 'remove-p1' })
-  assert.equal(calls.length, 3)
-  assert.equal(view.find({ testId: 'remove-p1' })?.text, 'Confirm')
+  // Multiple limits for same pool+window refuse replacement.
+  state = {
+    ...state,
+    choices: {
+      ...initialChoices,
+      limits: [
+        { id: 'l1', pool: 'bistro', window: 'weekly', stopAt: 80 },
+        { id: 'l2', pool: 'bistro', window: 'weekly', stopAt: 70 }
+      ]
+    }
+  }
+  await view.post('status.changed', {})
+  await view.select({ label: 'Pool' }, 'bistro')
+  assert.match(all(view), /Multiple limits exist for this window\. Delete one first\./)
+  assert.equal(view.find({ role: 'button', text: 'Add' })?.disabled, true)
 
-  // Pressing remove on another row moves confirmation without removing p1.
-  await view.press({ testId: 'remove-a1' })
-  assert.equal(calls.length, 3)
-  assert.equal(view.find({ testId: 'remove-p1' })?.text, 'Remove')
-  assert.equal(view.find({ testId: 'remove-a1' })?.text, 'Confirm')
+  // Finding 1: arming Remove on n1, then replacing n1 externally cancels Confirm.
+  await view.press({ testId: 'remove-n1' })
+  assert.equal(view.find({ testId: 'remove-n1' })?.text, 'Confirm')
+  state = {
+    ...state,
+    choices: { ...state.choices!, notes: [{ id: 'n1', text: 'Note 2 (replaced)' }] }
+  }
+  await view.post('status.changed', {})
+  assert.equal(view.find({ testId: 'remove-n1' })?.text, 'Remove')
 
-  // Second press on the same row removes a1.
-  await view.press({ testId: 'remove-a1' })
-  assert.deepEqual(calls[3], ['remove', { id: 'a1' }])
+  // Pressing again re-arms, and second press sends full item.
+  await view.press({ testId: 'remove-n1' })
+  assert.equal(view.find({ testId: 'remove-n1' })?.text, 'Confirm')
+  await view.press({ testId: 'remove-n1' })
+  assert.deepEqual(calls[3], ['remove', { item: { id: 'n1', text: 'Note 2 (replaced)' } }])
   assertClean(view)
 })
 
-test('shows one line when all choice groups are empty, handles failure and null choices', async () => {
+test('shows one line when all choice groups are empty, keeps last choices on read error, and shows null error', async () => {
   for (const [locale, emptyMsg] of [
     ['en', 'No settings yet. Add one below.'],
     ['ko', '아직 정한 게 없어요. 아래에서 추가하세요.']
   ] as const) {
     const view = await show({ choices: emptyChoices }, locale)
     await selectTab(view, 'settings')
-    // Only the form box renders; no empty group boxes.
     assert.equal(boxes(view).length, 1)
     assert.ok(all(view).includes(emptyMsg))
     assertClean(view)
     await view.unmount()
   }
 
+  // Finding 7: failed choices read keeps last good choices, shows short notice, and failed change still shows.
+  const keptState: State = {
+    ...good,
+    choices: { ...emptyChoices, notes: [{ id: 'n1', text: 'Keep' }] },
+    choicesError: { kind: 'failed', message: 'modelier stopped.' }
+  }
   const failedView = await open({
-    'status.get': {
-      ...good,
-      choices: { ...emptyChoices, notes: [{ id: 'n1', text: 'Keep' }] }
-    },
-    'choices.remove': {
-      state: { ...good, choices: { ...emptyChoices, notes: [{ id: 'n1', text: 'Keep' }] } },
-      ok: false
-    }
+    'status.get': keptState,
+    'choices.remove': { state: keptState, ok: false }
   })
   await selectTab(failedView, 'settings')
-  assert.match(boxes(failedView)[1].text, /None\./)
+  assert.match(all(failedView), /Could not read settings\. Showing the last saved values\./)
   await failedView.press({ testId: 'remove-n1' })
   await failedView.press({ testId: 'remove-n1' })
   assert.match(all(failedView), /Could not update settings\./)
@@ -952,13 +986,37 @@ test('shows one line when all choice groups are empty, handles failure and null 
   assertClean(failedView)
   await failedView.unmount()
 
-  const unavailable = await show({ choices: null })
+  // Even if choices is null (no good read ever), a failed action error still displays.
+  const unavailable = await open({
+    'status.get': { ...good, choices: null, choicesError: { kind: 'failed', message: 'x' } }
+  })
   await selectTab(unavailable, 'settings')
+  assert.match(all(unavailable), /Could not read settings\./)
   assert.match(all(unavailable), /Settings are not available\./)
   assertClean(unavailable)
 })
 
-test('shows sources, three grade badge rows, selection order and benchmark links, and hides missing parts', async () => {
+test('caps Model Select options at 500 when status has more than 500 routes', async () => {
+  const cells = Array.from({ length: 11 }, (_, c) =>
+    cellOf('standard', `d${c}`, `m-${c}`, {
+      primary: null,
+      rejected: Array.from({ length: 50 }, (_, r) => ({
+        route: `r-${c}-${r}`,
+        agent: 'bistro-cli',
+        model: `m-${c}-${r}`,
+        reason: 'pool_RED'
+      }))
+    })
+  )
+  const view = await show({ data: { ...data, cells } })
+  await selectTab(view, 'settings')
+  const modelSelect = view.find({ label: 'Model' })
+  assert.ok(modelSelect)
+  assert.equal((modelSelect.props.options as unknown[]).length, 500)
+  assertClean(view)
+})
+
+test('shows sources, three grade badge rows including red=100, and hides missing parts', async () => {
   const rich = {
     ...data,
     pools: [
@@ -1000,19 +1058,37 @@ test('shows sources, three grade badge rows, selection order and benchmark links
   assert.match(fullText, /below 60%/)
   assert.match(fullText, /60%–85%/)
   assert.match(fullText, /above 85%/)
-  assert.match(fullText, /Daily share: up to 14\.3% of weekly quota\. Going over lowers priority\./)
-  assert.match(fullText, /Resets soon: 16h or less left, up to 98% used/)
+  assert.match(fullText, /Heavy use for the time left moves a pool to \\"Go easy\\" sooner\./)
+  assert.match(
+    fullText,
+    /Daily share: up to 14\.3% of weekly quota\. Going over lowers priority \(except Performance\)\./
+  )
+  assert.match(fullText, /Resets soon: weekly limit stays available up to 98% with 16h or less left\./)
   assert.match(fullText, /Hours not counted: 00:00–08:00 \(Asia\/Seoul\)/)
-  assert.match(fullText, /Starting with a full-quota model is blocked\./)
-  assert.match(fullText, /The order in your policy\./)
-  assert.match(fullText, /The model order can use the benchmark scores below\./)
-  assert.ok(!fullText.includes('modelier score'))
+  assert.match(fullText, /In Claude Code, starting with a full-quota model is blocked\./)
+  assert.match(fullText, /Full or unknown pools are usually skipped\./)
+  assert.match(fullText, /Arena scores can set the model order\. The others are for reference only\./)
   assert.deepEqual(
     view.findAll({ type: 'Link' }).map((link) => link.props.href),
     ['https://arena.ai', 'https://epoch.ai/benchmarks', 'https://artificialanalysis.ai']
   )
   assertClean(view)
   await view.unmount()
+
+  // When red is 100, Stop starts from 100% (in both English and Korean).
+  const red100En = await show({ data: { ...data, rules: { amber: 60, red: 100 } } })
+  await selectTab(red100En, 'rules')
+  assert.match(all(red100En), /60% to below 100%/)
+  assert.match(all(red100En), /from 100%/)
+  assertClean(red100En)
+  await red100En.unmount()
+
+  const red100Ko = await show({ data: { ...data, rules: { amber: 60, red: 100 } } }, 'ko')
+  await selectTab(red100Ko, 'rules')
+  assert.match(all(red100Ko), /60%부터 100% 미만/)
+  assert.match(all(red100Ko), /100%부터/)
+  assertClean(red100Ko)
+  await red100Ko.unmount()
 
   // Older status without `source` or `rules` hides those sections while keeping selection & scores.
   const { source: _source, ...poolWithoutSource } = data.pools[0]
@@ -1042,7 +1118,7 @@ test('shows sources, three grade badge rows, selection order and benchmark links
   await selectTab(partial, 'rules')
   const partialText = all(partial)
   assert.match(partialText, /Hours not counted: none/)
-  assert.match(partialText, /Starting with a full-quota model shows a warning only\./)
+  assert.match(partialText, /In Claude Code, starting with a full-quota model shows a warning only\./)
   assert.ok(!partialText.includes('Daily share'))
   assertClean(partial)
 })

@@ -77,8 +77,6 @@ const en = {
   hideDetails: 'Hide details',
   tasks: 'Tasks',
   domain: 'Domain',
-  /** The domain `*`. */
-  other: 'Other',
   noRouteShort: 'no route',
   alternatives: 'If blocked',
   rejected: 'Skipped',
@@ -123,11 +121,22 @@ const en = {
   window: 'Window',
   limitPct: 'Stop at (%)',
   add: 'Add',
+  replace: 'Replace',
+  alreadyExists: 'Already saved.',
+  multipleLimits: 'Multiple limits exist for this window. Delete one first.',
   remove: 'Remove',
   confirmRemove: 'Confirm',
   choiceFailed: 'Could not update settings.',
+  choicesReadFailed: 'Could not read settings. Showing the last saved values.',
   invalidPct: 'Enter a percentage from 1 to 100.',
   noChoicesData: 'Settings are not available.',
+  warningsTitle: 'Setting notices',
+  warningNoLeader: 'No leader is left.',
+  warningNoRoute: (tasks: string): string => `No model is left for: ${tasks}`,
+  warningNoQuota: 'This pool has no quota in your policy, so the limit has no effect.',
+  warningWindowUnchecked:
+    'The window name was not checked. A pool without a reading for this window is not available.',
+  warningEffortUnchecked: 'The effort was not checked.',
   vendor: 'Vendor',
   stopAt: (percent: number): string => `Stop at ${percent}%`,
 
@@ -141,28 +150,32 @@ const en = {
   sourceNone: 'No limit or no reading',
   gradesTitle: 'What the grades mean',
   gradeBelow: (percent: number): string => `below ${percent}%`,
-  gradeRange: (low: number, high: number): string => `${low}%–${high}%`,
+  gradeRange: (low: number, high: number): string =>
+    high >= 100 ? `${low}% to below 100%` : `${low}%–${high}%`,
   gradeFrom: (percent: number): string => `from ${percent}%`,
-  gradeAbove: (percent: number): string => `above ${percent}%`,
+  gradeAbove: (percent: number): string => (percent >= 100 ? 'from 100%' : `above ${percent}%`),
+  paceEarlyAmber: 'Heavy use for the time left moves a pool to "Go easy" sooner.',
   dailyShare: (percent: number): string =>
-    `Daily share: up to ${percent}% of weekly quota. Going over lowers priority.`,
+    `Daily share: up to ${percent}% of weekly quota. Going over lowers priority (except Performance).`,
   expiringRule: (hours: number, maxPct: number): string =>
-    `Resets soon: ${hours}h or less left, up to ${maxPct}% used`,
-  expiringHoursOnly: (hours: number): string => `Resets soon: ${hours}h or less left`,
-  expiringMaxOnly: (maxPct: number): string => `Resets soon: up to ${maxPct}% used`,
+    `Resets soon: weekly limit stays available up to ${maxPct}% with ${hours}h or less left.`,
+  expiringHoursOnly: (hours: number): string =>
+    `Resets soon: weekly limit is preferred with ${hours}h or less left.`,
+  expiringMaxOnly: (maxPct: number): string =>
+    `Resets soon: weekly limit stays available up to ${maxPct}%.`,
   quietHoursNone: 'Hours not counted: none',
   quietHoursRange: (range: string, tz?: string): string =>
     `Hours not counted: ${range}${tz ? ` (${tz})` : ''}`,
-  modeBlock: 'Starting with a full-quota model is blocked.',
-  modeWarn: 'Starting with a full-quota model shows a warning only.',
+  modeBlock: 'In Claude Code, starting with a full-quota model is blocked.',
+  modeWarn: 'In Claude Code, starting with a full-quota model shows a warning only.',
   selectionTitle: 'How a model is selected',
   selectionSteps: [
     '1. The order in your policy.',
     '2. The quota left and your priority.',
-    '3. Your settings. A full or unknown quota is not selected.'
+    '3. Your settings. Full or unknown pools are usually skipped.'
   ] as [string, string, string],
   scoresTitle: 'Where the scores come from',
-  scoresExplain: 'The model order can use the benchmark scores below.',
+  scoresExplain: 'Arena scores can set the model order. The others are for reference only.',
 
   /** Why a route is rejected. `pool` gives the name of a pool. */
   why: (reason: string, pool: (id: string) => string = asIs): string => {
@@ -260,7 +273,6 @@ const ko: Words = {
   hideDetails: '접기',
   tasks: '작업',
   domain: '일 종류',
-  other: '그 밖',
   noRouteShort: '모델 없음',
   alternatives: '막히면',
   rejected: '빠진 모델',
@@ -305,11 +317,22 @@ const ko: Words = {
   window: '기간',
   limitPct: '멈출 비율 (%)',
   add: '추가',
+  replace: '바꾸기',
+  alreadyExists: '이미 있어요.',
+  multipleLimits: '이 기간에 한도가 여러 개 있어요. 먼저 하나를 삭제하세요.',
   remove: '삭제',
   confirmRemove: '삭제 확인',
   choiceFailed: '설정을 바꾸지 못했어요.',
+  choicesReadFailed: '설정을 새로 읽지 못했어요. 마지막으로 읽은 값을 보여 줘요.',
   invalidPct: '1부터 100 사이의 숫자를 입력하세요.',
   noChoicesData: '설정 정보를 불러오지 못했어요.',
+  warningsTitle: '설정 안내',
+  warningNoLeader: '남은 리더가 없어요.',
+  warningNoRoute: (tasks) => `이 일에 쓸 모델이 없어요: ${tasks}`,
+  warningNoQuota: '이 서비스에 한도 설정이 없어서 이 한도는 적용되지 않아요.',
+  warningWindowUnchecked:
+    '기간 이름은 확인하지 않았어요. 기간 읽은 값이 없으면 서비스를 쓸 수 없어요.',
+  warningEffortUnchecked: '추론 강도는 확인하지 않았어요.',
   vendor: '공급사',
   stopAt: (percent) => `${percent}%에서 멈춤`,
 
@@ -323,26 +346,28 @@ const ko: Words = {
   sourceNone: '제한 없음 또는 읽은 값 없음',
   gradesTitle: '상태 기준',
   gradeBelow: (percent) => `${percent}% 미만`,
-  gradeRange: (low, high) => `${low}%~${high}%`,
+  gradeRange: (low, high) => (high >= 100 ? `${low}%부터 100% 미만` : `${low}%~${high}%`),
   gradeFrom: (percent) => `${percent}%부터`,
-  gradeAbove: (percent) => `${percent}% 초과`,
-  dailyShare: (percent) => `하루에 쓸 양: 주간 한도의 ${percent}%까지. 넘으면 순서가 밀려요.`,
+  gradeAbove: (percent) => (percent >= 100 ? '100%부터' : `${percent}% 초과`),
+  paceEarlyAmber: '남은 기간에 비해 많이 썼으면 더 일찍 "아껴 쓰기"가 돼요.',
+  dailyShare: (percent) =>
+    `하루에 쓸 양: 주간 한도의 ${percent}%까지. 넘으면 순서가 밀려요 ("성능" 빼고).`,
   expiringRule: (hours, maxPct) =>
-    `곧 리셋: ${hours}시간 이하 남았을 때 ${maxPct}%까지 쓸 수 있어요.`,
-  expiringHoursOnly: (hours) => `곧 리셋: ${hours}시간 이하 남았을 때 먼저 써요.`,
-  expiringMaxOnly: (maxPct) => `곧 리셋: ${maxPct}%까지 쓸 수 있어요.`,
+    `곧 리셋: 주간 한도가 ${hours}시간 이하 남았으면 ${maxPct}%까지 쓸 수 있어요.`,
+  expiringHoursOnly: (hours) => `곧 리셋: 주간 한도가 ${hours}시간 이하 남았을 때 먼저 써요.`,
+  expiringMaxOnly: (maxPct) => `곧 리셋: 주간 한도는 ${maxPct}%까지 쓸 수 있어요.`,
   quietHoursNone: '세지 않는 시간: 없어요',
   quietHoursRange: (range, tz) => `세지 않는 시간: ${range}${tz ? ` (${tz})` : ''}`,
-  modeBlock: '한도가 찬 모델로 시작하면 막아요.',
-  modeWarn: '한도가 찬 모델로 시작하면 알려만 줘요.',
+  modeBlock: 'Claude Code에서 한도가 찬 모델로 시작하면 막아요.',
+  modeWarn: 'Claude Code에서 한도가 찬 모델로 시작하면 알려만 줘요.',
   selectionTitle: '모델을 고르는 순서',
   selectionSteps: [
     '1. 정해 둔 순서를 먼저 봐요.',
     '2. 남은 사용량과 우선순위를 봐요.',
-    '3. 내 설정을 따라요. 한도가 찼거나 모르면 고르지 않아요.'
+    '3. 내 설정을 따라요. 한도가 찼거나 사용량을 모르면 보통 고르지 않아요.'
   ],
   scoresTitle: '점수 출처',
-  scoresExplain: '모델 순서는 아래 벤치마크 점수를 참고할 수 있어요.',
+  scoresExplain: '모델 순서를 정할 때 Arena 점수를 기준으로 쓸 수 있어요. 나머지는 참고용이에요.',
 
   why: (reason, pool = asIs) => {
     if (reason === 'pool_RED') return '한도에 걸렸어요.'
@@ -380,6 +405,34 @@ export function windowText(t: Words, window: string): string {
   const hours = /^(\d+)h$/.exec(window)
   if (hours) return t.hoursWindow(hours[1])
   return window
+}
+
+export function warningText(t: Words, warning: string): string {
+  if (warning === 'no leader is left') return t.warningNoLeader
+  if (warning === 'the policy has no quota for this pool, so the limit has no effect') {
+    return t.warningNoQuota
+  }
+  if (
+    warning ===
+    'the window name was not checked; a pool without a reading of its window is not available'
+  ) {
+    return t.warningWindowUnchecked
+  }
+  if (warning === 'the effort was not checked') return t.warningEffortUnchecked
+  const prefix = 'no route is left for: '
+  if (warning.startsWith(prefix)) {
+    const tasks = warning
+      .slice(prefix.length)
+      .split(', ')
+      .map((pair) => {
+        const slash = pair.indexOf('/')
+        if (slash === -1) return pair
+        return `${tierText(t, pair.slice(0, slash))} · ${domainText(t, pair.slice(slash + 1))}`
+      })
+      .join(', ')
+    return t.warningNoRoute(tasks)
+  }
+  return warning
 }
 
 const WINDOW_ITEM = /^([A-Za-z0-9 _-]+?) ([\d.]+%|unknown|reset pending)(.*)$/

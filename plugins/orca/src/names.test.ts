@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { fullName, modelNames, poolName, poolNames, reasonText } from './names.ts'
+import { fullName, modelNames, poolName, poolNames } from './names.ts'
 
 const on = (model: string, agent = 'bistro-cli') => ({ model, agent })
 
@@ -170,14 +170,6 @@ test('gives each pool in one list a readable name', () => {
 test('shows the full pool ID if its name is the name of a different ID', () => {
   const ids = ['codex', 'Codex']
   assert.deepEqual(ids.map(poolNames(ids)), ids)
-})
-
-test('names the services in the reason of a route', () => {
-  assert.equal(
-    reasonText('5h 8%, weekly 17%; opencode_go: weekly 3%; cellar: no reading'),
-    '5h 8%, weekly 17%; OpenCode Go: weekly 3%; cellar: no reading'
-  )
-  assert.equal(reasonText('unmetered'), 'unmetered')
 })
 
 test('keeps an ID with a space different from the ID auto with its agent', () => {

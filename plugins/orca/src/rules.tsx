@@ -26,12 +26,14 @@ function gradeRows(t: Words, rules: Rules | undefined): { grade: string; tone: T
   const rows: { grade: string; tone: Tone; range: string }[] = []
   if (rules.amber !== undefined) {
     rows.push({ grade: 'GREEN', tone: 'success', range: t.gradeBelow(rules.amber) })
-    rows.push({
-      grade: 'AMBER',
-      tone: 'warning',
-      range:
-        rules.red !== undefined ? t.gradeRange(rules.amber, rules.red) : t.gradeFrom(rules.amber)
-    })
+    if (rules.red === undefined || rules.amber < rules.red || rules.red < 100) {
+      rows.push({
+        grade: 'AMBER',
+        tone: 'warning',
+        range:
+          rules.red !== undefined ? t.gradeRange(rules.amber, rules.red) : t.gradeFrom(rules.amber)
+      })
+    }
   }
   if (rules.red !== undefined) {
     rows.push({ grade: 'RED', tone: 'danger', range: t.gradeAbove(rules.red) })
@@ -39,9 +41,10 @@ function gradeRows(t: Words, rules: Rules | undefined): { grade: string; tone: T
   return rows
 }
 
-function ruleLines(t: Words, rules: Rules | undefined): string[] {
+function ruleLines(t: Words, rules: Rules | undefined, hasGrades: boolean): string[] {
   if (!rules) return []
   const lines: string[] = []
+  if (hasGrades) lines.push(t.paceEarlyAmber)
   if (rules.dailyPct !== undefined) lines.push(t.dailyShare(rules.dailyPct))
   const expiring = expiringText(t, rules)
   if (expiring) lines.push(expiring)
@@ -63,7 +66,7 @@ export function RulesTab({
 }) {
   const sourced = data.pools.filter((pool) => pool.source !== undefined)
   const grades = gradeRows(t, data.rules)
-  const lines = ruleLines(t, data.rules)
+  const lines = ruleLines(t, data.rules, grades.length > 0)
 
   return (
     <Stack gap="sm">

@@ -2,10 +2,10 @@ import { assert, test } from 'orca/testing'
 import { choicesOutput, leaderOutput, output } from './fixture.ts'
 import {
   LIMITS,
-  parseChoiceAction,
+  parseChoiceResult,
   parseChoices,
   parseLeaders,
-  parsePriority,
+  parsePriorityResult,
   parseStatus,
   TooMuch,
   UnknownSchema
@@ -353,10 +353,7 @@ test('takes a leader object at each limit and refuses one more', () => {
   }
 })
 
-test('parses priority and all choice lists from choices, defaulting absent fields', () => {
-  for (const priority of ['performance', 'balance', 'saving']) {
-    assert.equal(parsePriority(JSON.stringify({ ...choicesOutput, priority })), priority)
-  }
+test('parses priority and all choice lists from choices, counting value characters not escapes', () => {
   const without: Loose = structuredClone(choicesOutput)
   delete without.priority
   delete without.pins
@@ -371,19 +368,22 @@ test('parses priority and all choice lists from choices, defaulting absent field
     notes: []
   })
 
+  // 499 letters + 1 double quote = 500 characters in value, even though JSON adds an escape.
+  const quotedNote = `${'a'.repeat(499)}"`
   const full = {
     ...choicesOutput,
-    pins: [{ id: 'p1', route: 'bistro/petit', tiers: ['standard'], effort: 'high', note: 'n'.repeat(500) }],
+    pins: [{ id: 'p1', route: 'bistro/petit', tiers: ['standard'], effort: 'high', note: quotedNote }],
     avoid: [
       { id: 'a1', route: 'cafe/grand', tiers: ['frontier'] },
       { id: 'a2', vendor: 'cafe' },
       { id: 'a3', pool: 'cafe' }
     ],
     limits: [{ id: 'l1', pool: 'bistro', window: 'weekly', stop_at: 80 }],
-    notes: [{ id: 'n1', text: 'x'.repeat(500) }]
+    notes: [{ id: 'n1', text: quotedNote }]
   }
   const parsed = parseChoices(JSON.stringify(full))
   assert.equal(parsed.pins[0].effort, 'high')
+  assert.equal(parsed.pins[0].note?.length, 500)
   assert.deepEqual(
     parsed.avoid.map((a) => [a.target, a.name]),
     [
@@ -396,13 +396,14 @@ test('parses priority and all choice lists from choices, defaulting absent field
   assert.equal(parsed.notes[0].text.length, 500)
 })
 
-test('refuses an unknown schema or invalid fields in choices and choice actions', () => {
+test('refuses wrong schema, wrong action/priority/list or invalid fields in choices and actions', () => {
   assert.throws(
-    () => parsePriority(JSON.stringify({ ...choicesOutput, schema: 2 })),
+    () => parseChoices(JSON.stringify({ ...choicesOutput, schema: 2 })),
     (error) => error instanceof UnknownSchema
   )
+  assert.throws(() => parseChoices(JSON.stringify({ ...choicesOutput, action: 'priority' })))
   for (const bad of ['fast', null, 1, {}]) {
-    assert.throws(() => parsePriority(JSON.stringify({ ...choicesOutput, priority: bad })))
+    assert.throws(() => parseChoices(JSON.stringify({ ...choicesOutput, priority: bad })))
   }
   const badChoices: Loose[] = [
     { ...choicesOutput, pins: [{ id: 'p1' }] },
@@ -416,7 +417,44 @@ test('refuses an unknown schema or invalid fields in choices and choice actions'
   for (const bad of badChoices) {
     assert.throws(() => parseChoices(JSON.stringify(bad)))
   }
-  assert.equal(parseChoiceAction(JSON.stringify({ schema: 1, action: 'added' })), 'added')
-  assert.throws(() => parseChoiceAction(JSON.stringify({ schema: 2, action: 'added' })))
-  assert.throws(() => parseChoiceAction(JSON.stringify({ schema: 1, action: 1 })))
+
+  // Priority result must have action: "priority" and matching requested priority.
+  assert.equal(
+    parsePriorityResult(JSON.stringify({ schema: 1, action: 'priority', priority: 'saving' }), 'saving'),
+    'saving'
+  )
+  assert.throws(() =>
+    parsePriorityResult(JSON.stringify({ schema: 1, action: 'priority' }), 'balance')
+  )
+  assert.throws(() =>
+    parsePriorityResult(JSON.stringify({ schema: 1, action: 'priority', priority: 'balance' }), 'saving')
+  )
+  assert.throws(() =>
+    parsePriorityResult(JSON.stringify({ schema: 1, action: 'show', priority: 'saving' }), 'saving')
+  )
+
+  // Choice action result must match the command's valid action and list, and keeps warnings.
+  assert.deepEqual(
+    parseChoiceResult(
+      JSON.stringify({ schema: 1, action: 'added', list: 'avoid', warnings: ['no leader is left'] }),
+      'avoid'
+    ),
+    { action: 'added', warnings: ['no leader is left'] }
+  )
+  assert.deepEqual(
+    parseChoiceResult(JSON.stringify({ schema: 1, action: 'removed', list: 'notes' }), 'remove'),
+    { action: 'removed', warnings: [] }
+  )
+  assert.throws(() =>
+    parseChoiceResult(JSON.stringify({ schema: 1, action: 'show', list: 'avoid' }), 'avoid')
+  )
+  assert.throws(() =>
+    parseChoiceResult(JSON.stringify({ schema: 1, action: 'added', list: 'pins' }), 'avoid')
+  )
+  assert.throws(() =>
+    parseChoiceResult(JSON.stringify({ schema: 1, action: 'added', list: 'pins' }), 'remove')
+  )
+  assert.throws(() =>
+    parseChoiceResult(JSON.stringify({ schema: 1, action: 'replaced', list: 'avoid' }), 'avoid')
+  )
 })

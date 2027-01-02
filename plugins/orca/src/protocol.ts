@@ -6,6 +6,7 @@ export const isPriority = (value: unknown): value is Priority =>
   typeof value === 'string' && (PRIORITIES as readonly string[]).includes(value)
 
 export const TIERS = ['frontier', 'standard', 'fast', 'trivial'] as const
+export const MAX_MODEL_OPTIONS = 500
 
 export type Route = {
   route: string
@@ -101,6 +102,8 @@ export type NoteChoice = {
   date?: string
 }
 
+export type ChoiceItem = PinChoice | AvoidChoice | LimitChoice | NoteChoice
+
 export type ChoiceLists = {
   pins: PinChoice[]
   avoid: AvoidChoice[]
@@ -109,6 +112,57 @@ export type ChoiceLists = {
 }
 
 export type Choices = ChoiceLists & { priority: Priority }
+
+export type ListedRoute = { route: string; model: string; agent: string }
+
+/** First `MAX_MODEL_OPTIONS` unique routes in policy order, matching Orca's Select limit. */
+export function listedRoutes(data: Status | null): ListedRoute[] {
+  if (!data) return []
+  const seen = new Set<string>()
+  const result: ListedRoute[] = []
+  for (const cell of data.cells) {
+    const candidates = [
+      ...(cell.primary ? [cell.primary] : []),
+      ...cell.alternatives,
+      ...cell.rejected
+    ]
+    for (const item of candidates) {
+      if (seen.has(item.route)) continue
+      seen.add(item.route)
+      result.push({ route: item.route, model: item.model, agent: item.agent })
+      if (result.length >= MAX_MODEL_OPTIONS) return result
+    }
+  }
+  return result
+}
+
+/** Order-independent structural equality for JSON values (e.g. choice items). */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== typeof b || a === null || b === null) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    return a.every((item, index) => sameJson(item, b[index]))
+  }
+  if (typeof a === 'object' && typeof b === 'object') {
+    const objA = a as Record<string, unknown>
+    const objB = b as Record<string, unknown>
+    const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined)
+    const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined)
+    if (keysA.length !== keysB.length) return false
+    return keysA.every((key) => Object.hasOwn(objB, key) && sameJson(objA[key], objB[key]))
+  }
+  return false
+}
+
+/** Matches a pin's `tiers` field against a single tier or `null` (all tiers). */
+export function samePinTiers(tiers: string[] | undefined, targetTier: string | null): boolean {
+  if (targetTier === null) {
+    if (!tiers || tiers.length === 0) return true
+    return tiers.length === TIERS.length && TIERS.every((t) => tiers.includes(t))
+  }
+  return tiers?.length === 1 && tiers[0] === targetTier
+}
 
 /** `kind` selects the advice in the panel. `message` is fixed text: it never copies output. */
 export type ReadError = {
@@ -128,10 +182,14 @@ export type State = {
    * runs, after it failed, or if the answer to the panel would be too large with them.
    */
   leaders: Leader[] | null
-  /** Present priority from `modelier choices --json`, or null if that command failed. */
+  /** Present priority from `modelier choices --json`, or null if no read succeeded yet. */
   priority: Priority | null
-  /** Present choices from `modelier choices --json`, or null if that command failed. */
+  /** Present choices from `modelier choices --json`, or null if no read succeeded yet. */
   choices?: ChoiceLists | null
+  /** Error from the last `modelier choices --json` read, if it failed. */
+  choicesError?: ReadError | null
+  /** Warnings returned by the last choice change command. */
+  choiceWarnings?: string[]
   /** When `data` was read, in milliseconds. */
   readAt: number | null
   error: ReadError | null
@@ -161,8 +219,8 @@ declare module 'orca' {
       input: { pool: string; window: string; stopAt: number }
       output: { state: State; ok: boolean }
     }
-    /** Removes one choice item by ID, then re-reads choices and status. */
-    'choices.remove': { input: { id: string }; output: { state: State; ok: boolean } }
+    /** Removes one choice item matching the full object, then re-reads choices and status. */
+    'choices.remove': { input: { item: ChoiceItem }; output: { state: State; ok: boolean } }
   }
   interface PluginPanelEvents {
     /** A read ended. The panel then asks for the state, which can be larger than a post. */

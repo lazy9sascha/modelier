@@ -34,13 +34,14 @@ export const LIMITS = {
   problems: 100,
   /** Characters as JSON writes them, so a quote or a backslash counts as two. */
   text: 256,
-  /** Notes and choice comments in `choices.json`. */
+  /** Notes and choice comments in `choices.json`, counted in value characters. */
   note: 500
 }
 
 type Json = Record<string, unknown>
 
 const GRADES = new Set(['GREEN', 'AMBER', 'RED', 'DEGRADED', 'UNKNOWN'])
+const CHOICE_LISTS = new Set(['pins', 'avoid', 'limits', 'notes'])
 const TIME =
   /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/
 
@@ -58,6 +59,13 @@ function list(value: unknown, max: number): unknown[] {
 function text(value: unknown, max = LIMITS.text): string {
   if (typeof value !== 'string') throw new Error('text')
   if (JSON.stringify(value).length - 2 > max) throw new TooMuch()
+  return value
+}
+
+/** Counts characters of the string value (matching `choices.py`), not JSON escape length. */
+function choiceText(value: unknown, max = LIMITS.note): string {
+  if (typeof value !== 'string') throw new Error('text')
+  if (value.length > max) throw new TooMuch()
   return value
 }
 
@@ -249,27 +257,31 @@ export function parseStatus(json: string): Status {
 
 function scope(item: Json): { tiers?: string[]; domains?: string[] } {
   const result: { tiers?: string[]; domains?: string[] } = {}
-  if (item.tiers !== undefined) result.tiers = list(item.tiers, LIMITS.cells).map((v) => text(v))
-  if (item.domains !== undefined) result.domains = list(item.domains, LIMITS.cells).map((v) => text(v))
+  if (item.tiers !== undefined) {
+    result.tiers = list(item.tiers, LIMITS.cells).map((v) => choiceText(v, LIMITS.text))
+  }
+  if (item.domains !== undefined) {
+    result.domains = list(item.domains, LIMITS.cells).map((v) => choiceText(v, LIMITS.text))
+  }
   return result
 }
 
 function choiceMeta(item: Json): { note?: string | null; date?: string } {
   const result: { note?: string | null; date?: string } = {}
-  if (item.note !== undefined) result.note = orNull(item.note, (v) => text(v, LIMITS.note))
-  if (item.date !== undefined) result.date = text(item.date)
+  if (item.note !== undefined) result.note = orNull(item.note, (v) => choiceText(v, LIMITS.note))
+  if (item.date !== undefined) result.date = choiceText(item.date, LIMITS.text)
   return result
 }
 
 function pinChoice(value: unknown): PinChoice {
   const item = object(value)
   const result: PinChoice = {
-    id: text(item.id),
-    route: text(item.route),
+    id: choiceText(item.id, LIMITS.text),
+    route: choiceText(item.route, LIMITS.text),
     ...scope(item),
     ...choiceMeta(item)
   }
-  if (item.effort !== undefined) result.effort = orNull(item.effort, text)
+  if (item.effort !== undefined) result.effort = orNull(item.effort, (v) => choiceText(v, LIMITS.text))
   return result
 }
 
@@ -279,9 +291,9 @@ function avoidChoice(value: unknown): AvoidChoice {
   if (targets.length !== 1) throw new Error('avoid')
   const target = targets[0]
   return {
-    id: text(item.id),
+    id: choiceText(item.id, LIMITS.text),
     target,
-    name: text(item[target]),
+    name: choiceText(item[target], LIMITS.text),
     ...scope(item),
     ...choiceMeta(item)
   }
@@ -292,9 +304,9 @@ function limitChoice(value: unknown): LimitChoice {
   const stopAt = number(item.stop_at)
   if (stopAt < 0 || stopAt > 100) throw new Error('stop_at')
   return {
-    id: text(item.id),
-    pool: text(item.pool),
-    window: text(item.window),
+    id: choiceText(item.id, LIMITS.text),
+    pool: choiceText(item.pool, LIMITS.text),
+    window: choiceText(item.window, LIMITS.text),
     stopAt,
     ...choiceMeta(item)
   }
@@ -303,16 +315,17 @@ function limitChoice(value: unknown): LimitChoice {
 function noteChoice(value: unknown): NoteChoice {
   const item = object(value)
   const result: NoteChoice = {
-    id: text(item.id),
-    text: text(item.text, LIMITS.note)
+    id: choiceText(item.id, LIMITS.text),
+    text: choiceText(item.text, LIMITS.note)
   }
-  if (item.date !== undefined) result.date = text(item.date)
+  if (item.date !== undefined) result.date = choiceText(item.date, LIMITS.text)
   return result
 }
 
-/** Parses `modelier choices --json`. Priority defaults to `balance` when absent. */
+/** Parses `modelier choices --json`. Requires `action: "show"`. */
 export function parseChoices(json: string): Choices {
   const data = output(json)
+  if (data.action !== 'show') throw new Error('action')
   let priority: Priority = 'balance'
   if (data.priority !== undefined) {
     if (!isPriority(data.priority)) throw new Error('priority')
@@ -327,13 +340,39 @@ export function parseChoices(json: string): Choices {
   }
 }
 
-/** Parses the JSON answer of `modelier choices pin|avoid|limit|remove --json`. */
-export function parseChoiceAction(json: string): string {
+/** Parses `modelier choices priority VALUE --json` and verifies the exact requested priority. */
+export function parsePriorityResult(json: string, expected: Priority): Priority {
   const data = output(json)
-  return text(data.action)
+  if (data.action !== 'priority') throw new Error('action')
+  if (data.priority !== expected) throw new Error('priority')
+  return expected
 }
 
-/** The saved priority, or `balance` when the file has none. */
-export function parsePriority(json: string): Priority {
-  return parseChoices(json).priority
+export type ChoiceResult = { action: string; warnings: string[] }
+
+const VALID_ACTIONS: Record<'pins' | 'avoid' | 'limits' | 'remove', readonly string[]> = {
+  pins: ['added', 'replaced', 'unchanged'],
+  avoid: ['added', 'unchanged'],
+  limits: ['added', 'replaced', 'unchanged'],
+  remove: ['removed']
+}
+
+/** Parses the JSON answer of `modelier choices pin|avoid|limit|remove --json`. */
+export function parseChoiceResult(
+  json: string,
+  expected: 'pins' | 'avoid' | 'limits' | 'remove'
+): ChoiceResult {
+  const data = output(json)
+  const action = choiceText(data.action, LIMITS.text)
+  if (!VALID_ACTIONS[expected].includes(action)) throw new Error('action')
+  const listName = choiceText(data.list, LIMITS.text)
+  if (expected === 'remove') {
+    if (!CHOICE_LISTS.has(listName)) throw new Error('list')
+  } else if (listName !== expected) {
+    throw new Error('list')
+  }
+  const warnings =
+    optional(data.warnings, (v) => list(v, LIMITS.warnings).map((w) => choiceText(w, LIMITS.note))) ??
+    []
+  return { action, warnings }
 }

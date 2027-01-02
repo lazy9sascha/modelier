@@ -4,6 +4,9 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { BAR_ITEM, barItem } from './bar.ts'
 import {
   isPriority,
+  listedRoutes,
+  sameJson,
+  samePinTiers,
   TIERS,
   type Choices,
   type Leader,
@@ -42,14 +45,7 @@ function asObject(value: unknown): Record<string, unknown> {
 }
 
 function knownRoutes(data: Status | null): Set<string> {
-  const routes = new Set<string>()
-  if (!data) return routes
-  for (const cell of data.cells) {
-    if (cell.primary) routes.add(cell.primary.route)
-    for (const alt of cell.alternatives) routes.add(alt.route)
-    for (const rej of cell.rejected) routes.add(rej.route)
-  }
-  return routes
+  return new Set(listedRoutes(data).map((item) => item.route))
 }
 
 function knownTiers(data: Status | null): Set<string> {
@@ -87,6 +83,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     leaders: null,
     priority: null,
     choices: null,
+    choicesError: null,
+    choiceWarnings: [],
     readAt: null,
     error: null,
     loading: false
@@ -136,18 +134,18 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const changed = () => orca.panels.post('status.changed', {})
 
-  function setChoices(parsed: Choices | null): void {
-    if (!parsed) {
-      state.priority = null
-      state.choices = null
+  function applyChoices(result: ReadResult<Choices>): void {
+    if (!('data' in result)) {
+      state.choicesError = result.error
       return
     }
-    const { priority, ...lists } = parsed
-    state.priority = priority
-    if (fits(state.data, state.leaders, lists)) {
+    const { priority, ...lists } = result.data
+    if (fits(state.data, state.leaders, lists, state.choiceWarnings)) {
+      state.priority = priority
       state.choices = lists
+      state.choicesError = null
     } else {
-      state.choices = null
+      state.choicesError = TOO_MUCH.error
       orca.log('The choices do not show, because the panel cannot take that much data.')
     }
   }
@@ -157,7 +155,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const result = await leaders
     // A failed leader read is not an error: an older modelier or policy has no leaders.
     if (abort.signal.aborted || state.data !== data || !('data' in result)) return
-    if (!fits(data, result.data, state.choices)) {
+    if (!fits(data, result.data, state.choices, state.choiceWarnings)) {
       orca.log('The leaders do not show, because the panel cannot take that much data.')
       return
     }
@@ -186,7 +184,6 @@ export default function activate(orca: OrcaWorkerApi): void {
       ])
       if (abort.signal.aborted) return
       if (again) continue
-      const parsedChoices = 'data' in choice ? choice.data : null
       const result = 'data' in answer && !fits(answer.data) ? TOO_MUCH : answer
       if ('data' in result) {
         shownRun?.abort()
@@ -196,12 +193,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         state.leaders = null
         state.readAt = Date.now()
         state.error = null
-        setChoices(parsedChoices)
+        applyChoices(choice)
         void addLeaders(result.data, leaders)
       } else {
         run.abort()
         state.error = result.error
-        setChoices(parsedChoices)
+        applyChoices(choice)
       }
     } while (again)
     running = false
@@ -213,16 +210,24 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   async function mutateChoice<T>(
     run: (path: string) => Promise<ReadResult<T>>,
-    onSuccess?: (value: T) => void
+    onSuccess: (value: T) => void
   ): Promise<{ state: State; ok: boolean }> {
     if (changing) throw Object.assign(new Error('A choice change is running.'), { code: 'conflict' })
     changing = true
+    state.choiceWarnings = []
     try {
       const path = await command()
       if (abort.signal.aborted) return { state: { ...state }, ok: false }
       const result = await run(path)
-      if (!('data' in result)) return { state: { ...state }, ok: false }
-      onSuccess?.(result.data)
+      if (!('data' in result)) {
+        const refreshed = await readChoices(path, { signal: abort.signal })
+        if (!abort.signal.aborted) {
+          applyChoices(refreshed)
+          changed()
+        }
+        return { state: { ...state }, ok: false }
+      }
+      onSuccess(result.data)
       if (running) again = true
       else void read()
       return { state: { ...state }, ok: true }
@@ -248,11 +253,28 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
   orca.panels.handle('choices.pin', (input) => {
     const { route, tier } = validRouteAndTier(input, state.data)
-    return mutateChoice((path) => pinChoice(path, route, tier, { signal: abort.signal }))
+    const duplicate = (state.choices?.pins ?? []).some(
+      (pin) =>
+        pin.route === route &&
+        (!pin.domains || pin.domains.length === 0) &&
+        samePinTiers(pin.tiers, tier)
+    )
+    if (duplicate) throw invalidParams('A pin for this model and scope already exists.')
+    return mutateChoice(
+      (path) => pinChoice(path, route, tier, { signal: abort.signal }),
+      ({ warnings }) => {
+        state.choiceWarnings = warnings
+      }
+    )
   })
   orca.panels.handle('choices.avoid', (input) => {
     const { route, tier } = validRouteAndTier(input, state.data)
-    return mutateChoice((path) => avoidChoice(path, route, tier, { signal: abort.signal }))
+    return mutateChoice(
+      (path) => avoidChoice(path, route, tier, { signal: abort.signal }),
+      ({ warnings }) => {
+        state.choiceWarnings = warnings
+      }
+    )
   })
   orca.panels.handle('choices.limit', (input) => {
     const obj = asObject(input)
@@ -273,18 +295,36 @@ export default function activate(orca: OrcaWorkerApi): void {
       throw invalidParams('Invalid limit percentage.')
     }
     const window = obj.window
-    return mutateChoice((path) => limitChoice(path, pool.pool, window, stopAt, { signal: abort.signal }))
+    const existing = (state.choices?.limits ?? []).filter(
+      (item) => item.pool === pool.pool && item.window === window
+    )
+    if (existing.length > 1) {
+      throw invalidParams('Multiple limits exist for this pool and window.')
+    }
+    const note = existing[0]?.note ?? null
+    return mutateChoice(
+      (path) => limitChoice(path, pool.pool, window, stopAt, note, { signal: abort.signal }),
+      ({ warnings }) => {
+        state.choiceWarnings = warnings
+      }
+    )
   })
   orca.panels.handle('choices.remove', (input) => {
-    const id = asObject(input).id
+    const item = asObject(asObject(input).item)
     const list = state.choices
     const found =
-      typeof id === 'string' &&
-      list !== null &&
-      list !== undefined &&
-      [...list.pins, ...list.avoid, ...list.limits, ...list.notes].some((item) => item.id === id)
-    if (!found) throw invalidParams('Invalid choice ID.')
-    return mutateChoice((path) => removeChoice(path, id, { signal: abort.signal }))
+      list !== null && list !== undefined
+        ? [...list.pins, ...list.avoid, ...list.limits, ...list.notes].find((each) =>
+            sameJson(each, item)
+          )
+        : undefined
+    if (!found) throw invalidParams('Choice item changed or not found.')
+    return mutateChoice(
+      (path) => removeChoice(path, found.id, { signal: abort.signal }),
+      ({ warnings }) => {
+        state.choiceWarnings = warnings
+      }
+    )
   })
   orca.commands.register('read', () => {
     void read()

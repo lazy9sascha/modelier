@@ -29,8 +29,10 @@ import {
 import { modelNames, poolName, poolNames, type Model } from './names.ts'
 import {
   PRIORITIES,
+  sameJson,
   TIERS,
   type Cell,
+  type ChoiceItem,
   type Leader,
   type Pool,
   type Priority,
@@ -65,7 +67,20 @@ const selected = atom<string | null>(null)
 const changing = atom(false)
 const priorityError = atom(false)
 const choiceError = atom<string | null>(null)
-const confirmRemoveId = atom<string | null>(null)
+const confirmRemoveItem = atom<ChoiceItem | null>(null)
+
+function syncConfirm(next: State): void {
+  const armed = read(confirmRemoveItem)
+  if (!armed) return
+  const choices = next.choices
+  const stillSame =
+    choices !== null &&
+    choices !== undefined &&
+    [...choices.pins, ...choices.avoid, ...choices.limits, ...choices.notes].some((item) =>
+      sameJson(armed, item)
+    )
+  if (!stillSame) set(confirmRemoveItem, null)
+}
 
 async function ask(name: 'status.get' | 'status.read'): Promise<void> {
   if (name === 'status.read') {
@@ -73,7 +88,9 @@ async function ask(name: 'status.get' | 'status.read'): Promise<void> {
     set(choiceError, null)
   }
   try {
-    set(state, await plugin.request(name))
+    const next = await plugin.request(name)
+    set(state, next)
+    syncConfirm(next)
     set(lost, false)
   } catch {
     set(lost, true)
@@ -87,6 +104,7 @@ async function choose(value: string): Promise<void> {
   try {
     const result = await plugin.request('priority.set', { priority: value as Priority })
     set(state, result.state)
+    syncConfirm(result.state)
     set(lost, false)
     set(priorityError, !result.ok)
   } catch {
@@ -106,6 +124,7 @@ async function mutateChoice(
   try {
     const result = await run()
     set(state, result.state)
+    syncConfirm(result.state)
     set(lost, false)
     if (result.ok) {
       onSuccess?.()
@@ -128,7 +147,7 @@ const cellKey = (cell: Cell): string => `${cell.tier}/${cell.domain}`
 const domainName = (t: Words, cell: Cell): string => domainText(t, cell.domain)
 
 /** The cells of one tier, one primary route and one effort. `cells` is never empty. */
-type Group = { key: string; cells: Cell[] }
+type Group = { cells: Cell[] }
 
 function group(cells: Cell[]): Group[] {
   const members = new Map<string, Cell[]>()
@@ -139,8 +158,7 @@ function group(cells: Cell[]): Group[] {
     if (found) found.push(cell)
     else members.set(key, [cell])
   }
-  return [...members].map(([key, found]) => ({
-    key,
+  return [...members].map(([, found]) => ({
     // `other` goes last. The sort keeps the order of the other domains.
     cells: found.sort((a, b) => Number(a.domain === '*') - Number(b.domain === '*'))
   }))
@@ -338,7 +356,7 @@ function TierDetails({
           />
         ))}
       </List>
-      <Heading level={3}>{domainName(t, cell)}</Heading>
+      {shown.cells.length > 1 && <Heading level={3}>{domainName(t, cell)}</Heading>}
       {shown.cells.length > 1 && (
         <RadioGroup
           label={t.domain}
@@ -577,7 +595,7 @@ export default function Panel() {
           value={activeTab}
           onChange={(value) => {
             set(tab, value)
-            set(confirmRemoveId, null)
+            set(confirmRemoveItem, null)
             set(choiceError, null)
           }}
         >
@@ -667,12 +685,14 @@ export default function Panel() {
                 t={t}
                 data={data}
                 choices={current?.choices ?? null}
+                choicesError={current?.choicesError ?? null}
+                warnings={current?.choiceWarnings ?? []}
                 name={name}
                 subscription={subscription}
                 busy={busy}
                 error={read(choiceError)}
-                confirmId={read(confirmRemoveId)}
-                onArmRemove={(id) => set(confirmRemoveId, id)}
+                confirmItem={read(confirmRemoveItem)}
+                onArmRemove={(item) => set(confirmRemoveItem, item)}
                 onError={(message) => set(choiceError, message)}
                 onAddPin={(route, tier) =>
                   mutateChoice(t.choiceFailed, () => plugin.request('choices.pin', { route, tier }))
@@ -687,11 +707,11 @@ export default function Panel() {
                     plugin.request('choices.limit', { pool, window, stopAt })
                   )
                 }
-                onRemove={(id) =>
+                onRemove={(item) =>
                   mutateChoice(
                     t.choiceFailed,
-                    () => plugin.request('choices.remove', { id }),
-                    () => set(confirmRemoveId, null)
+                    () => plugin.request('choices.remove', { item }),
+                    () => set(confirmRemoveItem, null)
                   )
                 }
               />
