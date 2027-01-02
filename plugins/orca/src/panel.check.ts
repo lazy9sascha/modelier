@@ -1,10 +1,10 @@
 // `orca plugin check` renders the panel once per scenario. Each one answers `status.get` itself.
 // The command does not exist, so the worker that check mounts never runs a real modelier.
-// A scenario cannot set the language of Orca, so check draws only English. `panel.test.tsx` draws
-// the Korean panel.
+// `CheckScenario` has no `locale` field, so `check` draws all four tabs in English only;
+// `panel.test.tsx` tests all four tabs in both Korean and English.
 import { defineCheck } from 'orca/testing'
 import { leaderOutput, output } from './fixture.ts'
-import type { Cell, Route, State, Status } from './protocol.ts'
+import type { Cell, ChoiceLists, Route, State, Status } from './protocol.ts'
 import { parseLeaders, parseStatus } from './status.ts'
 
 const example = parseStatus(JSON.stringify(output))
@@ -17,12 +17,13 @@ function cell(tier: string, domain: string, route: Partial<Route>): Cell {
   return { ...first, tier, domain, primary: { ...first.primary!, ...route } }
 }
 
-// Long names and each form of a card, to see them in a narrow side bar.
+// Long names and each form of a row, to see them in a narrow side bar.
 const data: Status = {
   ...example,
   pools: [
     {
       pool: 'antigravity_3p',
+      source: 'orca',
       grade: 'RED',
       expiring: false,
       unmetered: false,
@@ -31,6 +32,7 @@ const data: Status = {
     {
       pool: 'bistro',
       plan: 'club',
+      source: 'program',
       grade: 'GREEN',
       expiring: true,
       unmetered: false,
@@ -40,7 +42,7 @@ const data: Status = {
         { window: 'monthly', usedPct: null, resetsAt: null }
       ]
     },
-    { pool: 'grocer', grade: 'GREEN', expiring: false, unmetered: true, windows: [] }
+    { pool: 'grocer', source: null, grade: 'GREEN', expiring: false, unmetered: true, windows: [] }
   ],
   cells: [
     {
@@ -63,14 +65,26 @@ const data: Status = {
   ]
 }
 
-function scenario(state: Partial<State>) {
+const choices: ChoiceLists = {
+  pins: [{ id: 'p1', route: 'bistro/petit', tiers: ['standard'], effort: 'high' }],
+  avoid: [{ id: 'a1', target: 'vendor', name: 'cafe', note: 'Slow' }],
+  limits: [{ id: 'l1', pool: 'bistro', window: 'weekly', stopAt: 80 }],
+  notes: [{ id: 'n1', text: 'Ask before database changes' }]
+}
+
+function scenario(
+  state: Partial<State>,
+  persisted?: { plugin?: Record<string, unknown> }
+) {
   return {
     settings: { command: 'modelier-absent-in-check' },
+    ...(persisted ? { persisted } : {}),
     requests: {
       'status.get': {
         data: null,
         leaders: null,
         priority: null,
+        choices: null,
         readAt: null,
         error: null,
         loading: false,
@@ -82,7 +96,29 @@ function scenario(state: Partial<State>) {
 
 export default defineCheck({
   reading: scenario({ loading: true }),
-  read: scenario({ data, leaders, priority: 'balance', readAt: READ_AT }),
+  read: scenario({ data, leaders, priority: 'balance', choices, readAt: READ_AT }),
+  readOpen: scenario(
+    { data, leaders, priority: 'balance', choices, readAt: READ_AT },
+    { plugin: { tab: 'models', opened: 'frontier' } }
+  ),
+  usage: scenario(
+    {
+      data: { ...data, problems: [{ name: 'bistro', reason: 'too_old' }] },
+      leaders,
+      priority: 'balance',
+      choices,
+      readAt: READ_AT
+    },
+    { plugin: { tab: 'usage' } }
+  ),
+  settings: scenario(
+    { data, leaders, priority: 'balance', choices, readAt: READ_AT },
+    { plugin: { tab: 'settings' } }
+  ),
+  rules: scenario(
+    { data, leaders, priority: 'balance', choices, readAt: READ_AT },
+    { plugin: { tab: 'rules' } }
+  ),
   withoutLeaders: scenario({ data, readAt: READ_AT }),
   missing: scenario({
     error: { kind: 'not_found', message: 'The modelier command was not found.' }

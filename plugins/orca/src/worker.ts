@@ -1,9 +1,27 @@
-// Reads the status and the leaders on a timer and on request. It keeps the result in memory only.
-// The status shows as soon as it is there. The leaders follow when their command ends.
+// Reads the status, choices and leaders on a timer and on request. It keeps the result in memory
+// only. The status shows as soon as it is there. The leaders follow when their command ends.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { BAR_ITEM, barItem } from './bar.ts'
-import { isPriority, type Leader, type State, type Status } from './protocol.ts'
-import { readLeaders, readPriority, readStatus, setPriority, TOO_MUCH, type ReadResult } from './read.ts'
+import {
+  isPriority,
+  TIERS,
+  type Choices,
+  type Leader,
+  type State,
+  type Status
+} from './protocol.ts'
+import {
+  avoidChoice,
+  limitChoice,
+  pinChoice,
+  readChoices,
+  readLeaders,
+  readStatus,
+  removeChoice,
+  setPriority,
+  TOO_MUCH,
+  type ReadResult
+} from './read.ts'
 import { fits } from './size.ts'
 
 const DEFAULT_MINUTES = 10
@@ -12,9 +30,66 @@ const MAX_MINUTES = 1440
 
 let stop = (): void => {}
 
+function invalidParams(message: string): Error {
+  return Object.assign(new Error(message), { code: 'invalid_params' })
+}
+
+function asObject(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw invalidParams('Expected an object.')
+  }
+  return value as Record<string, unknown>
+}
+
+function knownRoutes(data: Status | null): Set<string> {
+  const routes = new Set<string>()
+  if (!data) return routes
+  for (const cell of data.cells) {
+    if (cell.primary) routes.add(cell.primary.route)
+    for (const alt of cell.alternatives) routes.add(alt.route)
+    for (const rej of cell.rejected) routes.add(rej.route)
+  }
+  return routes
+}
+
+function knownTiers(data: Status | null): Set<string> {
+  const valid = new Set<string>(TIERS)
+  const tiers = new Set<string>()
+  if (!data) return tiers
+  for (const cell of data.cells) {
+    if (valid.has(cell.tier)) tiers.add(cell.tier)
+  }
+  return tiers
+}
+
+function validTier(value: unknown, data: Status | null): string | null {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string' || !knownTiers(data).has(value)) {
+    throw invalidParams('Invalid tier.')
+  }
+  return value
+}
+
+function validRouteAndTier(
+  input: unknown,
+  data: Status | null
+): { route: string; tier: string | null } {
+  const obj = asObject(input)
+  if (typeof obj.route !== 'string' || !knownRoutes(data).has(obj.route)) {
+    throw invalidParams('Invalid route.')
+  }
+  return { route: obj.route, tier: validTier(obj.tier, data) }
+}
+
 export default function activate(orca: OrcaWorkerApi): void {
   const state: State = {
-    data: null, leaders: null, priority: null, readAt: null, error: null, loading: false
+    data: null,
+    leaders: null,
+    priority: null,
+    choices: null,
+    readAt: null,
+    error: null,
+    loading: false
   }
   const abort = new AbortController()
   /** One for each leader command that runs. */
@@ -61,12 +136,28 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   const changed = () => orca.panels.post('status.changed', {})
 
+  function setChoices(parsed: Choices | null): void {
+    if (!parsed) {
+      state.priority = null
+      state.choices = null
+      return
+    }
+    const { priority, ...lists } = parsed
+    state.priority = priority
+    if (fits(state.data, state.leaders, lists)) {
+      state.choices = lists
+    } else {
+      state.choices = null
+      orca.log('The choices do not show, because the panel cannot take that much data.')
+    }
+  }
+
   /** Adds the leaders of one read, if the data of that read still shows. */
   async function addLeaders(data: Status, leaders: Promise<ReadResult<Leader[]>>): Promise<void> {
     const result = await leaders
     // A failed leader read is not an error: an older modelier or policy has no leaders.
     if (abort.signal.aborted || state.data !== data || !('data' in result)) return
-    if (!fits(data, result.data)) {
+    if (!fits(data, result.data, state.choices)) {
       orca.log('The leaders do not show, because the panel cannot take that much data.')
       return
     }
@@ -91,11 +182,11 @@ export default function activate(orca: OrcaWorkerApi): void {
       )
       const [answer, choice] = await Promise.all([
         readStatus(path, { signal: abort.signal }),
-        readPriority(path, { signal: abort.signal })
+        readChoices(path, { signal: abort.signal })
       ])
       if (abort.signal.aborted) return
       if (again) continue
-      state.priority = 'data' in choice ? choice.data : null
+      const parsedChoices = 'data' in choice ? choice.data : null
       const result = 'data' in answer && !fits(answer.data) ? TOO_MUCH : answer
       if ('data' in result) {
         shownRun?.abort()
@@ -105,10 +196,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         state.leaders = null
         state.readAt = Date.now()
         state.error = null
+        setChoices(parsedChoices)
         void addLeaders(result.data, leaders)
       } else {
         run.abort()
         state.error = result.error
+        setChoices(parsedChoices)
       }
     } while (again)
     running = false
@@ -118,26 +211,80 @@ export default function activate(orca: OrcaWorkerApi): void {
     await schedule()
   }
 
+  async function mutateChoice<T>(
+    run: (path: string) => Promise<ReadResult<T>>,
+    onSuccess?: (value: T) => void
+  ): Promise<{ state: State; ok: boolean }> {
+    if (changing) throw Object.assign(new Error('A choice change is running.'), { code: 'conflict' })
+    changing = true
+    try {
+      const path = await command()
+      if (abort.signal.aborted) return { state: { ...state }, ok: false }
+      const result = await run(path)
+      if (!('data' in result)) return { state: { ...state }, ok: false }
+      onSuccess?.(result.data)
+      if (running) again = true
+      else void read()
+      return { state: { ...state }, ok: true }
+    } finally {
+      changing = false
+    }
+  }
+
   orca.panels.handle('status.get', () => ({ ...state }))
   orca.panels.handle('status.read', () => {
     void read()
     return { ...state }
   })
-  orca.panels.handle('priority.set', async (input) => {
-    const value = typeof input === 'object' && input !== null ? (input as { priority?: unknown }).priority : undefined
-    if (!isPriority(value)) throw Object.assign(new Error('Invalid priority.'), { code: 'invalid_params' })
-    if (changing) throw Object.assign(new Error('A priority change is running.'), { code: 'conflict' })
-    changing = true
-    try {
-      const path = await command()
-      if (abort.signal.aborted) return { state: { ...state }, ok: false }
-      const result = await setPriority(path, value, { signal: abort.signal })
-      if (!('data' in result)) return { state: { ...state }, ok: false }
-      state.priority = result.data
-      if (running) again = true
-      else void read()
-      return { state: { ...state }, ok: true }
-    } finally { changing = false }
+  orca.panels.handle('priority.set', (input) => {
+    const value = asObject(input).priority
+    if (!isPriority(value)) throw invalidParams('Invalid priority.')
+    return mutateChoice(
+      (path) => setPriority(path, value, { signal: abort.signal }),
+      (priority) => {
+        state.priority = priority
+      }
+    )
+  })
+  orca.panels.handle('choices.pin', (input) => {
+    const { route, tier } = validRouteAndTier(input, state.data)
+    return mutateChoice((path) => pinChoice(path, route, tier, { signal: abort.signal }))
+  })
+  orca.panels.handle('choices.avoid', (input) => {
+    const { route, tier } = validRouteAndTier(input, state.data)
+    return mutateChoice((path) => avoidChoice(path, route, tier, { signal: abort.signal }))
+  })
+  orca.panels.handle('choices.limit', (input) => {
+    const obj = asObject(input)
+    const pool =
+      typeof obj.pool === 'string'
+        ? state.data?.pools.find((each) => each.pool === obj.pool && !each.unmetered)
+        : undefined
+    if (!pool) throw invalidParams('Invalid pool.')
+    if (
+      typeof obj.window !== 'string' ||
+      obj.window === 'balance' ||
+      !pool.windows.some((each) => each.window === obj.window)
+    ) {
+      throw invalidParams('Invalid window.')
+    }
+    const stopAt = obj.stopAt
+    if (typeof stopAt !== 'number' || !Number.isFinite(stopAt) || stopAt < 1 || stopAt > 100) {
+      throw invalidParams('Invalid limit percentage.')
+    }
+    const window = obj.window
+    return mutateChoice((path) => limitChoice(path, pool.pool, window, stopAt, { signal: abort.signal }))
+  })
+  orca.panels.handle('choices.remove', (input) => {
+    const id = asObject(input).id
+    const list = state.choices
+    const found =
+      typeof id === 'string' &&
+      list !== null &&
+      list !== undefined &&
+      [...list.pins, ...list.avoid, ...list.limits, ...list.notes].some((item) => item.id === id)
+    if (!found) throw invalidParams('Invalid choice ID.')
+    return mutateChoice((path) => removeChoice(path, id, { signal: abort.signal }))
   })
   orca.commands.register('read', () => {
     void read()

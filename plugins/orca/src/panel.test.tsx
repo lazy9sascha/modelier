@@ -6,19 +6,22 @@ import {
   mount,
   test,
   type TestElement,
-  type TestPanel
+  type TestPanel,
+  type TreeSnapshot
 } from 'orca/testing'
 import { leaderOutput, output } from './fixture.ts'
 import * as module from './panel.tsx'
-import type { Cell, Pool, ReadError, Route, State } from './protocol.ts'
+import type { Cell, ChoiceLists, Pool, ReadError, Route, State } from './protocol.ts'
 import { LIMITS, parseLeaders, parseStatus } from './status.ts'
 
 const data = parseStatus(JSON.stringify(output))
 const leaders = parseLeaders(JSON.stringify(leaderOutput))
+const emptyChoices: ChoiceLists = { pins: [], avoid: [], limits: [], notes: [] }
 const good: State = {
   data,
   leaders,
   priority: 'balance',
+  choices: emptyChoices,
   readAt: Date.now(),
   error: null,
   loading: false
@@ -40,23 +43,37 @@ function assertClean(view: TestPanel): void {
   assert.deepEqual(view.refusals, [])
 }
 
-/** The words of each card of the selected tab. */
-const cards = (view: TestPanel): TestElement[] => view.findAll({ type: 'Card' })
-const titles = (view: TestPanel) => cards(view).map((card) => card.label)
-function card(view: TestPanel, title: string): TestElement {
-  const found = view.find({ type: 'Card', label: title })
-  assert.ok(found, `no card ${title}`)
-  return found
-}
 /** All that a person reads in the panel. */
 const all = (view: TestPanel): string => JSON.stringify(view.tree())
 
-const usage = (view: TestPanel) => view.select({ type: 'Tabs' }, 'usage')
+const selectTab = (view: TestPanel, value: 'models' | 'usage' | 'settings' | 'rules') =>
+  view.select({ type: 'Tabs' }, value)
 
-/** The Collapsible of the card at `index`. */
-function details(view: TestPanel, index = 0): TestElement {
-  return view.findAll({ type: 'Collapsible' })[index]
+/** Walks the drawn tree to collect every card Box and its folded text (because `findAll` returns only innermost matches). */
+function nodeText(node: TreeSnapshot | string): string {
+  if (typeof node === 'string') return node
+  const own = typeof node.props?.title === 'string' ? [node.props.title] : []
+  const kids = (node.children ?? []).map(nodeText).filter(Boolean)
+  return [...own, ...kids].join(' ').replace(/\s+/g, ' ').trim()
 }
+
+function boxes(view: TestPanel): { text: string; props: Record<string, unknown> }[] {
+  const result: { text: string; props: Record<string, unknown> }[] = []
+  const walk = (node: TreeSnapshot | string | null) => {
+    if (!node || typeof node === 'string') return
+    if (node.type === 'Box' && node.props?.background === 'card') {
+      result.push({ text: nodeText(node), props: node.props })
+    }
+    for (const child of node.children ?? []) walk(child)
+  }
+  walk(view.tree())
+  return result
+}
+
+/** The expand/collapse button of the tier row at `index` (or matching `label`). */
+const detailButtons = (view: TestPanel) =>
+  view.findAll({ type: 'IconButton' }).filter((btn) => btn.label !== 'Read again' && btn.label !== '다시 읽기')
+
 const items = (view: TestPanel) => view.findAll({ type: 'ListItem' })
 const item = (view: TestPanel, label: string) => {
   const found = items(view).find((each) => each.label === label)
@@ -84,20 +101,26 @@ const cellOf = (tier: string, domain: string, model: string, change: Partial<Cel
 })
 const withCells = (cells: Cell[]): State => ({ ...good, data: { ...data, cells } })
 
-test('shows the leader and one card for each tier with cells, in a fixed order', async () => {
+test('draws the leader in one box and the tiers in one box with separators, without cards', async () => {
   const cells = ['trivial', 'standard', 'frontier'].map((tier) => cellOf(tier, 'coding', 'basil'))
   const view = await show({ data: { ...data, cells } })
-  assert.deepEqual(titles(view), ['Leader', 'Hard', 'Normal', 'Tiny'])
-  const leader = card(view, 'Leader').text
-  assert.match(leader, /bistro-grand/)
-  assert.match(leader, /Plenty/)
-  assert.match(leader, /Effort high/)
-  assert.match(leader, /Next: cellar-reserve/)
-  assert.ok(!all(view).includes('Active'))
+  assert.equal(view.findAll({ type: 'Card' }).length, 0)
+  assert.equal(boxes(view).length, 2)
+  assert.equal(view.findAll({ type: 'Separator' }).length, 2)
+
+  const leaderText = boxes(view)[0].text
+  assert.match(leaderText, /Leader.*bistro-grand/)
+  assert.match(leaderText, /Plenty/)
+  assert.match(leaderText, /Effort high/)
+  assert.match(leaderText, /Next: cellar-reserve/)
+
+  const tiersText = boxes(view)[1].text
+  assert.ok(tiersText.indexOf('Hard') < tiersText.indexOf('Normal'))
+  assert.ok(tiersText.indexOf('Normal') < tiersText.indexOf('Tiny'))
   assertClean(view)
 })
 
-test('shows the model, the effort, the grade and the next route of a tier', async () => {
+test('shows the model, pool, effort and grade of a tier row, and quota reason when blocked', async () => {
   const cells = [
     cellOf('standard', 'coding', 'claude-opus-9-1', {
       primary: route('claude-opus-9-1', { grade: 'AMBER', effort: 'medium' }),
@@ -110,18 +133,15 @@ test('shows the model, the effort, the grade and the next route of a tier', asyn
     })
   ]
   const view = await show({ data: { ...data, cells } })
-  const text = card(view, 'Normal').text
-  assert.match(text, /Claude Opus 9\.1/)
-  assert.match(text, /Effort medium/)
-  assert.match(text, /Go easy/)
-  assert.match(text, /If blocked: GPT-9\.1 Nova/)
+  const text = boxes(view)[1].text
+  assert.match(text, /Normal.*Claude Opus 9\.1.*Go easy/)
+  assert.match(text, /bistro · Effort medium/)
   assert.ok(!text.includes('Not used'))
   assertClean(view)
 
-  // Without a route, the card gives the first rejection that comes from the quota.
-  view.unmount()
+  await view.unmount()
   const blocked = await show({ data: { ...data, cells: [{ ...cells[0], primary: null }] } })
-  const reason = card(blocked, 'Normal').text
+  const reason = boxes(blocked)[1].text
   assert.match(reason, /Not used: cafe-grand\. Pool cafe is RED and blocks it\./)
   assert.ok(!reason.includes('thyme'))
   assert.ok(!reason.includes('sage'))
@@ -132,7 +152,6 @@ test('gives a rejection line only for the quota', async () => {
   const rejected = [{ route: 'a', agent: 'a', model: 'thyme', reason: 'excluded_vendor' }]
   const view = await show(withCells([cellOf('fast', 'coding', 'basil', { rejected })]))
   assert.ok(!all(view).includes('Not used'))
-  assert.match(card(view, 'Quick').text, /If blocked: none/)
   assertClean(view)
 })
 
@@ -147,18 +166,19 @@ test('uses the cell coding, or else the cell *', async () => {
       cellOf('trivial', 'coding', 'mint', { primary: null })
     ])
   )
-  assert.match(card(view, 'Hard').text, /basil/)
-  assert.ok(!card(view, 'Hard').text.includes('sage'))
-  assert.match(card(view, 'Normal').text, /thyme/)
-  assert.match(card(view, 'Quick').text, /no model for coding/)
-  assert.ok(!card(view, 'Quick').text.includes('mint'))
-  assert.match(card(view, 'Tiny').text, /No route is available\./)
+  const text = boxes(view)[1].text
+  assert.match(text, /Hard.*basil/)
+  assert.ok(!text.includes('sage'))
+  assert.match(text, /Normal.*thyme/)
+  assert.match(text, /Quick.*no model for coding/)
+  assert.ok(!text.includes('mint'))
+  assert.match(text, /Tiny.*No route is available\./)
   assertClean(view)
 })
 
-test('gives a tier that the plugin does not know its own card', async () => {
+test('gives a tier that the plugin does not know its own row', async () => {
   const view = await show(withCells([cellOf('banquet', '*', 'basil')]))
-  assert.deepEqual(titles(view), ['Leader', 'banquet'])
+  assert.match(boxes(view)[1].text, /banquet.*basil/)
   assertClean(view)
 })
 
@@ -172,14 +192,12 @@ const several = [
   cellOf('standard', 'writing', 'basil')
 ]
 
-test('has all routes, rejections and warnings of each cell in the closed details', async () => {
+test('opens a row to show next models, rejections and warnings, and closes it on second press', async () => {
   const view = await show(withCells(several))
-  assert.equal(details(view).props.open, false)
   assert.ok(!all(view).includes('Note for'))
   assert.equal(items(view).length, 0)
 
-  await view.toggle(details(view))
-  // The group of the card goes first, and then the other groups of the tier.
+  await view.press({ label: 'Normal Details' })
   assert.deepEqual(
     items(view)
       .slice(0, 2)
@@ -192,20 +210,19 @@ test('has all routes, rejections and warnings of each cell in the closed details
 
   await view.press(item(view, 'review'))
   assert.match(all(view), /Note for standard\/review\./)
-  // The details have the full ID.
   item(view, 'grocer/basil-2-free')
   assert.match(item(view, 'cellar-reserve').text, /weekly 61%/)
   assert.match(item(view, 'cafe-grand').text, /cafe\/grand · The pool is RED\./)
   assert.equal(domains(view), null)
 
-  await view.toggle(details(view))
+  await view.press({ label: 'Normal Hide details' })
   assert.ok(!all(view).includes('Note for'))
   assertClean(view)
 })
 
-test('selects the cell of the card, and then the domain that the user selects', async () => {
+test('selects the cell of the row, and then the domain that the user selects', async () => {
   const view = await show(withCells(several))
-  await view.toggle(details(view))
+  await view.press({ label: 'Normal Details' })
   assert.deepEqual(
     options(view).map((option) => option.label),
     ['coding', 'writing', 'other']
@@ -220,28 +237,27 @@ test('opens the details of one tier at a time', async () => {
   const view = await show(
     withCells([cellOf('frontier', 'coding', 'sage'), cellOf('standard', 'coding', 'basil')])
   )
-  await view.toggle(details(view, 0))
-  await view.toggle(details(view, 1))
-  assert.deepEqual(
-    [details(view, 0), details(view, 1)].map((each) => each.props.open),
-    [false, true]
-  )
+  await view.press({ label: 'Hard Details' })
+  assert.match(all(view), /Note for frontier\/coding\./)
+  await view.press({ label: 'Normal Details' })
   assert.match(all(view), /Note for standard\/coding\./)
   assert.ok(!all(view).includes('Note for frontier/coding.'))
+  assert.equal(detailButtons(view)[0].label, 'Hard Details')
+  assert.equal(detailButtons(view)[1].label, 'Normal Hide details')
   assertClean(view)
 })
 
-test('keeps the open details and the selected domain when a new read moves a cell', async () => {
+test('keeps the open row and the selected domain when a new read moves a cell', async () => {
   let state = withCells(several)
   const view = await open({ 'status.get': () => state })
-  await view.toggle(details(view))
+  await view.press({ label: 'Normal Details' })
   await view.select({ label: 'Domain' }, 'standard/writing')
 
   state = withCells(
     several.map((cell) => (cell.domain === 'writing' ? { ...cell, primary: route('mint') } : cell))
   )
   await view.post('status.changed', {})
-  assert.equal(details(view).props.open, true)
+  assert.equal(detailButtons(view)[0].label, 'Normal Hide details')
   assert.match(all(view), /Note for standard\/writing\./)
   assert.equal(item(view, 'writing').props.current, true)
 
@@ -259,9 +275,10 @@ test('never shows the same name for two different models', async () => {
     })
   ]
   const view = await show({ data: { ...data, cells } })
-  const text = card(view, 'Normal').text
+  const text = boxes(view)[1].text
   assert.match(text, /grocer\/basil/)
-  assert.match(text, /If blocked: market\/basil/)
+  await view.press({ label: 'Normal Details' })
+  assert.match(all(view), /market\/basil/)
   assertClean(view)
 })
 
@@ -273,15 +290,13 @@ test('puts the word free in the name of a free model, without a badge', async ()
   ]
   const free = [{ ...leaders[0], model: 'basil-free' }, { ...leaders[1], model: 'basil' }]
   const view = await show({ data: { ...data, cells }, leaders: free })
-  const text = card(view, 'Normal').text
-  assert.match(text, /DeepSeek V9\.1 Spark \(free\)/)
-  assert.match(text, /If blocked: DeepSeek V9\.1 Spark$|If blocked: DeepSeek V9\.1 Spark Details/)
-  assert.match(card(view, 'Leader').text, /basil \(free\).*Next: basil$/)
+  assert.match(boxes(view)[1].text, /DeepSeek V9\.1 Spark \(free\)/)
+  assert.match(boxes(view)[0].text, /basil \(free\).*Next: basil$/)
   assert.ok(!view.find({ type: 'Badge', text: /free/i }))
   assertClean(view)
 })
 
-test('shows the ID auto with its agent on the cards and in the details', async () => {
+test('shows the ID auto with its agent on the rows and in the details', async () => {
   const cells = [
     cellOf('standard', 'coding', 'auto', {
       primary: route('auto', { agent: 'bistro-cli' }),
@@ -293,11 +308,9 @@ test('shows the ID auto with its agent on the cards and in the details', async (
     data: { ...data, cells },
     leaders: [{ ...leaders[0], model: 'auto', agent: 'cellar-cli' }]
   })
-  assert.match(card(view, 'Leader').text, /auto \(cellar-cli\)/)
-  const text = card(view, 'Normal').text
-  assert.match(text, /auto \(bistro-cli\)/)
-  assert.match(text, /If blocked: auto \(cafe-cli\)/)
-  await view.toggle(details(view))
+  assert.match(boxes(view)[0].text, /auto \(cellar-cli\)/)
+  assert.match(boxes(view)[1].text, /auto \(bistro-cli\)/)
+  await view.press({ label: 'Normal Details' })
   for (const agent of ['bistro-cli', 'cafe-cli', 'grocer-cli']) item(view, `auto (${agent})`)
   assertClean(view)
 })
@@ -315,13 +328,19 @@ test('shows readable names of the services in all their places', async () => {
     { name: 'command 1', reason: 'command_failed' }
   ]
   const view = await show({ data: { pools, cells, problems } })
-  assert.match(all(view), /MiniMax: The quota reading is too old\./)
-  assert.match(all(view), /command 1: /)
-  await view.toggle(details(view))
+  // Usage problems live at the top of the Usage tab, not on Models.
+  assert.ok(!all(view).includes('The quota reading is too old.'))
+  await view.press({ label: 'Normal Details' })
   assert.match(all(view), /weekly 3%; Antigravity · Claude\/GPT: weekly 9%/)
   assert.match(item(view, 'sage').text, /Pool OpenCode Go is RED and blocks it\./)
-  await usage(view)
-  assert.deepEqual(titles(view), ['Antigravity · Gemini', 'cellar'])
+
+  await selectTab(view, 'usage')
+  assert.match(all(view), /MiniMax: The quota reading is too old\./)
+  assert.match(all(view), /command 1: /)
+  assert.deepEqual(
+    boxes(view).map((box) => box.text.split(' ')[0]),
+    ['Antigravity', 'cellar']
+  )
   assert.deepEqual(bars(view)[0], ['Antigravity · Gemini Weekly', 83])
   assertClean(view)
 })
@@ -334,21 +353,25 @@ test('says in Korean that a RED pool stopped a route', async () => {
   ]
   for (const [reason, pattern] of said) {
     const rejected = [{ route: 'a', agent: 'a', model: 'sage', reason }]
-    const view = await show(withCells([cellOf('fast', 'coding', 'basil', { primary: null, rejected })]), 'ko')
-    assert.match(card(view, '빠른 일').text, pattern)
+    const view = await show(
+      withCells([cellOf('fast', 'coding', 'basil', { primary: null, rejected })]),
+      'ko'
+    )
+    assert.match(boxes(view)[1].text, pattern)
     assertClean(view)
     await view.unmount()
   }
 })
 
-test('hides the leader section without leaders, and says when none is available', async () => {
+test('hides the leader box without leaders, and says when none is available', async () => {
   const view = await show({ leaders: null })
-  assert.deepEqual(titles(view), ['Normal'])
+  assert.equal(boxes(view).length, 1)
+  assert.match(boxes(view)[0].text, /Normal/)
   assertClean(view)
   await view.unmount()
 
   const none = await show({ leaders: [] })
-  assert.match(card(none, 'Leader').text, /No leader is available\./)
+  assert.match(boxes(none)[0].text, /No leader is available\./)
   assertClean(none)
 })
 
@@ -363,40 +386,42 @@ const pool = (name: string, grade: string, change: Partial<Pool> = {}): Pool => 
 const bars = (view: TestPanel) =>
   view.findAll({ type: 'Progress' }).map((bar) => [bar.label, bar.props.value])
 
-test('uses the main pool and plan on model cards and usage titles', async () => {
+test('uses the main pool and plan on model rows, usage blocks and rules sources', async () => {
   const raw = {
     ...output,
     pools: [
-      { ...output.pools[0], plan: 'plus XL' },
-      { ...output.pools[0], pool: 'market', plan: 'club' },
-      { ...output.pools[0], pool: 'grocer Free', plan: 'free' }
+      { ...output.pools[0], plan: 'plus XL', source: 'orca' },
+      { ...output.pools[0], pool: 'market', plan: 'club', source: 'program' },
+      { ...output.pools[0], pool: 'grocer Free', plan: 'free', source: null }
     ]
   }
   const view = await show({
     data: parseStatus(JSON.stringify(raw)),
     leaders: [{ ...leaders[0], pool: 'market' }]
   })
-  assert.match(cards(view)[0].text, /market · Club/)
-  assert.match(cards(view)[1].text, /bistro · Plus XL/)
-  await usage(view)
-  assert.deepEqual(titles(view), ['bistro · Plus XL', 'market · Club', 'grocer Free'])
+  assert.match(boxes(view)[0].text, /market · Club/)
+  assert.match(boxes(view)[1].text, /bistro · Plus XL/)
+  await selectTab(view, 'usage')
+  assert.match(boxes(view)[0].text, /bistro · Plus XL/)
+  assert.match(boxes(view)[1].text, /market · Club/)
+  assert.match(boxes(view)[2].text, /grocer Free/)
+  await selectTab(view, 'rules')
+  assert.match(boxes(view)[0].text, /bistro · Plus XL.*Orca/)
+  assert.match(boxes(view)[0].text, /market · Club.*Your program/)
+  assert.match(boxes(view)[0].text, /grocer Free.*No limit or no reading/)
   assertClean(view)
 })
 
 test('shows pool names with an older status without plans', async () => {
   const view = await show()
-  const labels = view.findAll({ type: 'Text' }).filter((text) => text.text === 'bistro')
-  assert.equal(labels.length, 2)
-  for (const label of labels) {
-    assert.equal(label.props.muted, true)
-    assert.equal(label.props.size, 'sm')
-  }
-  await usage(view)
-  assert.deepEqual(titles(view), ['bistro'])
+  assert.match(boxes(view)[0].text, /bistro · Effort high/)
+  assert.match(boxes(view)[1].text, /bistro · Effort high/)
+  await selectTab(view, 'usage')
+  assert.match(boxes(view)[0].text, /^bistro/)
   assertClean(view)
 })
 
-test('shows a card for each pool with the percentage that is left, and RED pools last', async () => {
+test('shows a compact block for each pool with percentage left, RED pools last, and problems at top', async () => {
   const windows = [
     { window: '5h', usedPct: -5, resetsAt: null },
     { window: 'weekly', usedPct: 130, resetsAt: null },
@@ -409,24 +434,31 @@ test('shows a card for each pool with the percentage that is left, and RED pools
     pool('grocer', 'GREEN', { unmetered: true, windows: [] }),
     pool('cellar', 'UNKNOWN', { windows: [] })
   ]
-  const view = await show({ data: { ...data, pools } })
-  await usage(view)
-  assert.deepEqual(titles(view), ['bistro', 'grocer', 'cellar', 'cafe'])
+  const view = await show({
+    data: { ...data, pools, problems: [{ name: 'bistro', reason: 'too_old' }] }
+  })
+  await selectTab(view, 'usage')
+  assert.equal(view.findAll({ type: 'Callout' }).length, 1)
+  assert.match(view.find({ type: 'Callout' })!.text, /The quota reading is too old\./)
+  assert.equal(boxes(view).length, 4)
+  assert.match(boxes(view)[0].text, /^bistro/)
+  assert.match(boxes(view)[1].text, /^grocer/)
+  assert.match(boxes(view)[2].text, /^cellar/)
+  assert.match(boxes(view)[3].text, /^cafe/)
   assert.deepEqual(bars(view), [
     ['bistro 5-hour', 100],
     ['bistro Weekly', 0],
     ['bistro Monthly', 83],
     ['cafe Weekly', 83]
   ])
-  const text = card(view, 'bistro').text
+  const text = boxes(view)[0].text
   assert.match(text, /5-hour: 100% left/)
   assert.match(text, /Weekly: 0% left/)
   assert.match(text, /Monthly: 83% left · resets/)
   assert.match(text, /daily: unknown/)
-  assert.ok(card(view, 'bistro').text.includes('Plenty'))
-  assert.match(card(view, 'grocer').text, /No limit/)
-  assert.match(card(view, 'cellar').text, /Unknown.*unknown/)
-  assert.match(card(view, 'cafe').text, /Stop/)
+  assert.match(boxes(view)[1].text, /No limit/)
+  assert.match(boxes(view)[2].text, /Unknown.*unknown/)
+  assert.match(boxes(view)[3].text, /Stop/)
   assertClean(view)
 })
 
@@ -438,7 +470,7 @@ test('shows each grade in words and with a tone, also for an expiring pool', asy
     pool('late', 'AMBER', { expiring: true })
   ]
   const view = await show({ data: { ...data, pools } })
-  await usage(view)
+  await selectTab(view, 'usage')
   const badges = view
     .findAll({ type: 'Badge' })
     .map((badge) => [badge.text, badge.props.tone])
@@ -451,11 +483,11 @@ test('shows each grade in words and with a tone, also for an expiring pool', asy
     ['Go easy', 'warning'],
     ['Stop', 'danger']
   ])
-  assert.match(card(view, 'late').text, /Resets soon/)
+  assert.match(boxes(view)[5].text, /Resets soon/)
   assertClean(view)
 })
 
-test('speaks Korean for ko and ko-*, and English for all other languages', async () => {
+test('speaks Korean for ko and ko-* across all four tabs, and English for others', async () => {
   for (const locale of ['ko', 'ko-KR']) {
     const cells = ['frontier', 'standard', 'fast', 'trivial'].map((tier) =>
       cellOf(tier, 'coding', 'basil', {
@@ -463,24 +495,56 @@ test('speaks Korean for ko and ko-*, and English for all other languages', async
         rejected: [{ route: 'a', agent: 'a', model: 'sage', reason: 'limited_by_cafe' }]
       })
     )
-    const view = await show({ data: { ...data, cells } }, locale)
-    assert.deepEqual(titles(view), ['리더', '어려운 일', '보통 일', '빠른 일', '아주 간단한 일'])
-    assert.ok(view.find({ role: 'button', text: '다시 읽기' }))
-    assert.match(card(view, '보통 일').text, /막히면 thyme \(무료\)/)
-    await view.toggle(details(view))
+    const view = await show(
+      {
+        data: { ...data, cells },
+        choices: {
+          pins: [{ id: 'p1', route: 'bistro/petit', tiers: ['standard'] }],
+          avoid: [],
+          limits: [{ id: 'l1', pool: 'bistro', window: 'weekly', stopAt: 80 }],
+          notes: [{ id: 'n1', text: '메모 테스트' }]
+        }
+      },
+      locale
+    )
+    assert.deepEqual(
+      view.findAll({ type: 'Tab' }).map((t) => t.label),
+      ['배정', '사용량', '설정', '기준']
+    )
+    assert.ok(view.find({ role: 'button', label: '다시 읽기' }))
+    const tiersText = boxes(view)[1].text
+    for (const label of ['어려운 일', '보통 일', '빠른 일', '아주 간단한 일']) {
+      assert.ok(tiersText.includes(label))
+    }
+    await view.press({ label: '보통 일 자세히' })
     assert.match(item(view, 'sage').text, /cafe 한도의 제한을 받습니다\./)
-    assert.match(card(view, '보통 일').text, /여유/)
-    await usage(view)
-    assert.match(card(view, 'bistro').text, /주간: 83% 남음 · 리셋/)
+
+    await selectTab(view, 'usage')
+    assert.match(boxes(view)[0].text, /주간: 83% 남음 · 리셋/)
+
+    await selectTab(view, 'settings')
+    assert.match(all(view), /선호 모델.*보통 일/)
+    assert.match(all(view), /쓰지 않을 모델.*없음/)
+    assert.match(all(view), /사용 한도.*80%에서 멈춤/)
+    assert.match(all(view), /메모.*메모 테스트/)
+
+    await selectTab(view, 'rules')
+    assert.match(all(view), /사용량을 가져오는 곳/)
+    assert.match(all(view), /상태 기준/)
+    assert.match(all(view), /모델을 고르는 순서/)
+    assert.match(all(view), /점수 출처/)
     assertClean(view)
     await view.unmount()
   }
   const view = await show({}, 'fr-FR')
-  assert.deepEqual(titles(view), ['Leader', 'Normal'])
-  assert.ok(view.find({ role: 'button', text: 'Read again' }))
+  assert.deepEqual(
+    view.findAll({ type: 'Tab' }).map((t) => t.label),
+    ['Models', 'Usage', 'Settings', 'Rules']
+  )
+  assert.ok(view.find({ role: 'button', label: 'Read again' }))
 })
 
-test('gives each read error and usage problem in Korean above the tabs', async () => {
+test('gives each read error above tabs and usage problem in Korean on usage tab', async () => {
   const errors: [ReadError, RegExp][] = [
     [{ kind: 'not_found', message: 'x' }, /명령을 찾지 못했습니다/],
     [{ kind: 'not_runnable', message: 'x' }, /실행할 수 없습니다/],
@@ -496,6 +560,7 @@ test('gives each read error and usage problem in Korean above the tabs', async (
     const view = await show({ error, data: { ...data, problems } }, 'ko')
     assert.match(all(view), said)
     assert.match(all(view), /읽기 실패/)
+    await selectTab(view, 'usage')
     assert.match(all(view), /bistro.*너무 오래되었습니다/)
     assertClean(view)
     await view.unmount()
@@ -508,13 +573,14 @@ test('writes usage problems in plain English, and an unknown code as it is', asy
     { name: 'cellar', reason: 'constructor' }
   ]
   const view = await show({ data: { ...data, problems } })
+  await selectTab(view, 'usage')
   assert.match(all(view), /The quota reading is too old\./)
   assert.match(all(view), /cellar: constructor"/)
   assert.ok(!all(view).includes('too_old'))
   assertClean(view)
 })
 
-test('reads again on the button and when the worker says that the data changed', async () => {
+test('reads again on the refresh IconButton and when the worker says that the data changed', async () => {
   let state: State = good
   let reads = 0
   const view = await open({
@@ -524,7 +590,7 @@ test('reads again on the button and when the worker says that the data changed',
       return { ...state, loading: true }
     }
   })
-  await view.press({ text: 'Read again' })
+  await view.press({ label: 'Read again' })
   assert.equal(reads, 1)
   assert.match(all(view), /Reading/)
 
@@ -532,19 +598,19 @@ test('reads again on the button and when the worker says that the data changed',
   await view.post('status.changed', {})
   assert.match(all(view), /did not answer in 60 seconds/)
   assert.match(all(view), /Old data, read/)
-  assert.deepEqual(titles(view), ['Leader', 'Normal'])
   assertClean(view)
 })
 
-test('stays on the selected tab when a later read fails', async () => {
+test('stays on the selected tab when a later read fails or new data arrives', async () => {
   let state: State = good
   const view = await open({ 'status.get': () => state })
-  await usage(view)
-  state = { ...good, error: { kind: 'failed', message: 'modelier stopped.' } }
-  await view.post('status.changed', {})
-  assert.equal(view.find({ type: 'Tabs' })?.props.value, 'usage')
-  assert.deepEqual(titles(view), ['bistro'])
-  assertClean(view)
+  for (const name of ['usage', 'settings', 'rules'] as const) {
+    await selectTab(view, name)
+    state = { ...good, error: { kind: 'failed', message: 'modelier stopped.' } }
+    await view.post('status.changed', {})
+    assert.equal(view.find({ type: 'Tabs' })?.props.value, name)
+    assertClean(view)
+  }
 })
 
 test('tells how to install modelier and to set its path', async () => {
@@ -566,9 +632,9 @@ test('says when the worker does not answer', async () => {
   assert.deepEqual(view.errors, [])
 })
 
-const button = (view: TestPanel) => view.find({ role: 'button', text: 'Read again' })
+const refreshButton = (view: TestPanel) => view.find({ role: 'button', label: 'Read again' })
 
-test('frees the button and keeps the old data after the worker fails to answer', async () => {
+test('frees the refresh button and keeps the old data after the worker fails to answer', async () => {
   let gets = 0
   let reads = 0
   const view = await open({
@@ -582,17 +648,315 @@ test('frees the button and keeps the old data after the worker fails to answer',
       return { ...good, loading: true }
     }
   })
-  await view.press({ text: 'Read again' })
+  await view.press({ label: 'Read again' })
   await view.post('status.changed', {})
   assert.ok(!all(view).includes('Reading'))
   assert.match(all(view), /Old data, read /)
   assert.match(all(view), /did not answer/)
-  assert.ok(!JSON.stringify(button(view)).includes('"disabled":true'))
-  assert.deepEqual(titles(view), ['Leader', 'Normal'])
+  assert.equal(refreshButton(view)?.disabled, false)
 
-  await view.press({ text: 'Read again' })
+  await view.press({ label: 'Read again' })
   assert.equal(reads, 2)
   assert.deepEqual(view.errors, [])
+})
+
+test('shows priority horizontally with one description line, hides when null, and speaks Korean', async () => {
+  const view = await show({ priority: 'balance' })
+  const group = view.find({ label: 'Priority' })
+  assert.ok(group)
+  assert.equal(group.props.orientation, 'horizontal')
+  assert.equal(group.props.labelHidden, true)
+  assert.equal(view.valueOf(group), 'balance')
+  assert.deepEqual(group.props.options, [
+    { value: 'performance', label: 'Performance' },
+    { value: 'balance', label: 'Balance' },
+    { value: 'saving', label: 'Saving' }
+  ])
+  assert.match(all(view), /The model and the quota left count together/)
+  assert.ok(!all(view).includes('The best model first'))
+  assert.ok(!all(view).includes('Free models first'))
+  assertClean(view)
+  await view.unmount()
+
+  const ko = await show({ priority: 'saving' }, 'ko')
+  const koGroup = ko.find({ label: '우선순위' })
+  assert.ok(koGroup)
+  assert.equal(ko.valueOf(koGroup), 'saving')
+  assert.match(all(ko), /무료 모델 먼저/)
+  assert.ok(!all(ko).includes('가장 좋은 모델 먼저'))
+  assertClean(ko)
+  await ko.unmount()
+
+  const none = await show({ priority: null })
+  assert.equal(none.find({ label: 'Priority' }), null)
+  assert.equal(boxes(none).length, 2)
+  assertClean(none)
+})
+
+test('disables priority selection while changing and reading, then shows new models', async () => {
+  let state = good
+  let finish: ((result: { state: State; ok: boolean }) => void) | undefined
+  const view = await open({
+    'status.get': () => state,
+    'priority.set': () =>
+      new Promise((resolve) => {
+        finish = resolve
+      })
+  })
+  const selecting = view.select({ label: 'Priority' }, 'saving')
+  while (!finish) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(view.find({ label: 'Priority' })?.disabled, true)
+
+  state = { ...good, priority: 'saving', loading: true }
+  finish({ state, ok: true })
+  await selecting
+  assert.equal(view.find({ label: 'Priority' })?.props.value, 'saving')
+  assert.equal(view.find({ label: 'Priority' })?.disabled, true)
+  assert.match(all(view), /Reading/)
+
+  state = {
+    ...withCells([cellOf('standard', 'coding', 'grocer-free')]),
+    priority: 'saving',
+    loading: false
+  }
+  await view.post('status.changed', {})
+  assert.equal(view.find({ label: 'Priority' })?.disabled, false)
+  assert.match(boxes(view)[1].text, /grocer \(free\)/)
+  assertClean(view)
+})
+
+test('keeps the old priority and shows a short message when a change fails', async () => {
+  for (const [locale, label, message] of [
+    ['en', 'Priority', /Could not change the priority\./],
+    ['ko', '우선순위', /우선순위를 바꾸지 못했습니다\./]
+  ] as const) {
+    const view = await open(
+      {
+        'status.get': { ...good, priority: 'balance' },
+        'priority.set': { state: { ...good, priority: 'balance' }, ok: false }
+      },
+      locale
+    )
+    await view.select({ label }, 'saving')
+    assert.equal(view.valueOf({ label }), 'balance')
+    assert.equal(view.find({ label })?.disabled, false)
+    assert.match(all(view), message)
+    assertClean(view)
+    await view.unmount()
+  }
+})
+
+test('shows all four choice groups, switches form fields by type, and handles add and two-press removal', async () => {
+  const richData = {
+    ...data,
+    pools: [
+      ...data.pools,
+      {
+        pool: 'cafe',
+        plan: 'pro',
+        source: 'program',
+        grade: 'AMBER',
+        expiring: false,
+        unmetered: false,
+        windows: [{ window: '5h', usedPct: 50, resetsAt: null }]
+      }
+    ],
+    cells: [
+      ...data.cells,
+      cellOf('frontier', 'coding', 'grocer-free', { primary: route('grocer-free', { route: 'grocer/free' }) })
+    ]
+  }
+  let state: State = {
+    ...good,
+    data: richData,
+    choices: {
+      pins: [{ id: 'p1', route: 'bistro/petit', tiers: ['standard'], effort: 'high' }],
+      avoid: [
+        { id: 'a1', target: 'vendor', name: 'cafe', note: 'Slow' },
+        { id: 'a2', target: 'pool', name: 'bistro' }
+      ],
+      limits: [{ id: 'l1', pool: 'bistro', window: 'weekly', stopAt: 80 }],
+      notes: [{ id: 'n1', text: 'Ask before edits' }]
+    }
+  }
+  const calls: [string, unknown][] = []
+  const view = await open({
+    'status.get': () => state,
+    'choices.pin': (input) => {
+      calls.push(['pin', input])
+      return { state, ok: true }
+    },
+    'choices.avoid': (input) => {
+      calls.push(['avoid', input])
+      return { state, ok: true }
+    },
+    'choices.limit': (input) => {
+      calls.push(['limit', input])
+      return { state, ok: true }
+    },
+    'choices.remove': (input) => {
+      calls.push(['remove', input])
+      return { state, ok: true }
+    }
+  })
+
+  await selectTab(view, 'settings')
+  // Form starts on Prefer: shows Model and Tier, hides Pool/Window/Percentage.
+  assert.ok(view.find({ label: 'Model' }))
+  assert.ok(view.find({ label: 'Tier' }))
+  assert.equal(view.find({ label: 'Pool' }), null)
+  assert.equal(view.find({ label: 'Stop at (%)' }), null)
+
+  // Add a pin for Hard tier.
+  await view.select({ label: 'Model' }, 'grocer/free')
+  await view.select({ label: 'Tier' }, 'frontier')
+  await view.press({ role: 'button', text: 'Add' })
+  assert.deepEqual(calls[0], ['pin', { route: 'grocer/free', tier: 'frontier' }])
+
+  // Switch to Do not use (all tiers).
+  await view.select({ label: 'Type' }, 'avoid')
+  await view.select({ label: 'Tier' }, '__all__')
+  await view.press({ role: 'button', text: 'Add' })
+  assert.deepEqual(calls[1], ['avoid', { route: 'grocer/free', tier: null }])
+
+  // Switch to Limit: shows Pool, Window and Stop at (%), hides Model and Tier.
+  await view.select({ label: 'Type' }, 'limit')
+  assert.equal(view.find({ label: 'Model' }), null)
+  assert.equal(view.find({ label: 'Tier' }), null)
+  assert.ok(view.find({ label: 'Pool' }))
+  assert.ok(view.find({ label: 'Window' }))
+  assert.ok(view.find({ label: 'Stop at (%)' }))
+
+  // Bad percentage never calls the worker.
+  await view.type({ label: 'Stop at (%)' }, '101', { replace: true })
+  await view.press({ role: 'button', text: 'Add' })
+  assert.equal(calls.length, 2)
+  assert.match(all(view), /Enter a percentage from 1 to 100\./)
+
+  // Switching pool updates window to that pool's window.
+  await view.select({ label: 'Pool' }, 'cafe')
+  assert.equal(view.valueOf({ label: 'Window' }), '5h')
+  await view.type({ label: 'Stop at (%)' }, '75', { replace: true })
+  await view.press({ role: 'button', text: 'Add' })
+  assert.deepEqual(calls[2], ['limit', { pool: 'cafe', window: '5h', stopAt: 75 }])
+
+  // Removal requires a second press on the same row.
+  await view.press({ testId: 'remove-p1' })
+  assert.equal(calls.length, 3)
+  assert.equal(view.find({ testId: 'remove-p1' })?.text, 'Confirm')
+
+  // Pressing remove on another row moves confirmation without removing p1.
+  await view.press({ testId: 'remove-a1' })
+  assert.equal(calls.length, 3)
+  assert.equal(view.find({ testId: 'remove-p1' })?.text, 'Remove')
+  assert.equal(view.find({ testId: 'remove-a1' })?.text, 'Confirm')
+
+  // Second press on the same row removes a1.
+  await view.press({ testId: 'remove-a1' })
+  assert.deepEqual(calls[3], ['remove', { id: 'a1' }])
+  assertClean(view)
+})
+
+test('keeps old settings and shows a short message when a choice change fails, and handles empty or null choices', async () => {
+  const view = await open({
+    'status.get': {
+      ...good,
+      choices: { ...emptyChoices, notes: [{ id: 'n1', text: 'Keep' }] }
+    },
+    'choices.remove': { state: { ...good, choices: { ...emptyChoices, notes: [{ id: 'n1', text: 'Keep' }] } }, ok: false }
+  })
+  await selectTab(view, 'settings')
+  assert.match(boxes(view)[1].text, /None\./)
+  await view.press({ testId: 'remove-n1' })
+  await view.press({ testId: 'remove-n1' })
+  assert.match(all(view), /Could not update settings\./)
+  assert.match(all(view), /Keep/)
+  assertClean(view)
+  await view.unmount()
+
+  const unavailable = await show({ choices: null })
+  await selectTab(unavailable, 'settings')
+  assert.match(all(unavailable), /Settings are not available\./)
+  assertClean(unavailable)
+})
+
+test('shows sources, rules, selection order and benchmark links, and hides missing parts in older status', async () => {
+  const rich = {
+    ...data,
+    pools: [
+      { ...data.pools[0], pool: 'a', source: 'orca' },
+      { ...data.pools[0], pool: 'b', source: 'program' },
+      { ...data.pools[0], pool: 'c', source: 'openrouter' },
+      { ...data.pools[0], pool: 'd', source: 'deepseek' },
+      { ...data.pools[0], pool: 'e', source: null }
+    ],
+    rules: {
+      amber: 60,
+      red: 85,
+      dailyPct: 14.3,
+      expiringHours: 16,
+      expiringMaxPct: 98,
+      quietHours: [0, 8] as [number, number],
+      timezone: 'Asia/Seoul',
+      mode: 'block' as const
+    }
+  }
+  const view = await show({ data: rich })
+  await selectTab(view, 'rules')
+  const fullText = all(view)
+  assert.match(fullText, /Where the quota comes from/)
+  assert.match(fullText, /Orca/)
+  assert.match(fullText, /Your program/)
+  assert.match(fullText, /OpenRouter API/)
+  assert.match(fullText, /DeepSeek API/)
+  assert.match(fullText, /No limit or no reading/)
+  assert.match(fullText, /Plenty: below 60%/)
+  assert.match(fullText, /Go easy: from 60%/)
+  assert.match(fullText, /Stop: above 85%/)
+  assert.match(fullText, /Daily share: up to 14\.3% a day/)
+  assert.match(fullText, /Resets soon: 16h or less left, up to 98% used/)
+  assert.match(fullText, /Hours not counted: 00:00–08:00 \(Asia\/Seoul\)/)
+  assert.match(fullText, /Full quota: refuses to start an agent\./)
+  assert.match(fullText, /The order in your policy\./)
+  assert.match(fullText, /modelier score.*modelier plan/)
+  assert.deepEqual(
+    view.findAll({ type: 'Link' }).map((link) => link.props.href),
+    ['https://arena.ai', 'https://epoch.ai/benchmarks', 'https://artificialanalysis.ai']
+  )
+  assertClean(view)
+  await view.unmount()
+
+  // Older status without `source` or `rules` hides those sections while keeping selection & scores.
+  const { source: _source, ...poolWithoutSource } = data.pools[0]
+  const { rules: _rules, ...dataWithoutRules } = data
+  const older = await show({
+    data: {
+      ...dataWithoutRules,
+      pools: [poolWithoutSource]
+    }
+  })
+  await selectTab(older, 'rules')
+  const olderText = all(older)
+  assert.ok(!olderText.includes('Where the quota comes from'))
+  assert.ok(!olderText.includes('What the grades mean'))
+  assert.match(olderText, /How a model is selected/)
+  assert.match(olderText, /Where the scores come from/)
+  assertClean(older)
+  await older.unmount()
+
+  // Partial rules show only present fields, and null quiet_hours says none.
+  const partial = await show({
+    data: {
+      ...data,
+      rules: { quietHours: null, mode: 'warn' }
+    }
+  })
+  await selectTab(partial, 'rules')
+  const partialText = all(partial)
+  assert.match(partialText, /Hours not counted: none/)
+  assert.match(partialText, /Full quota: warns only\./)
+  assert.ok(!partialText.includes('Daily share'))
+  assertClean(partial)
 })
 
 const numbered = <T,>(count: number, make: (number: number) => T): T[] =>
@@ -615,7 +979,7 @@ function atLimits() {
     grade: 'UNKNOWN',
     reason: longest(i)
   })
-  // One pool has all windows, so that the others each add one more card.
+  // One pool has all windows, so that the others each add one more block.
   const pools = numbered(LIMITS.pools, (i) => ({
     ...output.pools[0],
     pool: longest(i),
@@ -655,22 +1019,37 @@ const longLeaders = numbered(LIMITS.routes + 1, (i) => ({
   grade: 'UNKNOWN'
 }))
 
+const maxChoices: ChoiceLists = {
+  pins: numbered(LIMITS.routes, (i) => ({ id: `p${i}`, route: longest(i), note: 'n'.repeat(LIMITS.note) })),
+  avoid: numbered(LIMITS.routes, (i) => ({ id: `a${i}`, target: 'route', name: longest(i) })),
+  limits: numbered(LIMITS.routes, (i) => ({ id: `l${i}`, pool: longest(i), window: 'weekly', stopAt: 80 })),
+  notes: numbered(LIMITS.routes, (i) => ({ id: `n${i}`, text: 't'.repeat(LIMITS.note) }))
+}
+
 const error = { kind: 'failed' as const, message: 'modelier stopped with exit code 2.', value: 2 }
 
-test('draws data at all limits, with open details', async () => {
+test('draws data at all limits across all four tabs', async () => {
   const raw = JSON.stringify(atLimits())
   assert.ok(Buffer.byteLength(raw) < 1024 * 1024, 'the reader takes this output')
   const full = parseStatus(raw)
   for (const locale of ['en', 'ko']) {
-    const view = await show({ data: full, leaders: longLeaders, error }, locale)
+    const view = await show({ data: full, leaders: longLeaders, choices: maxChoices, error }, locale)
     assertClean(view)
-    assert.equal(view.findAll({ type: 'Collapsible' }).length, LIMITS.cells)
-    await view.toggle(details(view))
+    assert.equal(detailButtons(view).length, LIMITS.cells)
+    await view.press(detailButtons(view)[0])
     assertClean(view)
     assert.equal(view.findAll({ type: 'List' }).length, 4)
-    await view.select({ type: 'Tabs' }, 'usage')
-    assert.equal(cards(view).length, LIMITS.pools)
+
+    await selectTab(view, 'usage')
+    assert.equal(boxes(view).length, LIMITS.pools)
     assert.equal(view.findAll({ type: 'Progress' }).length, LIMITS.windows)
+    assertClean(view)
+
+    await selectTab(view, 'settings')
+    assert.equal(boxes(view).length, 5)
+    assertClean(view)
+
+    await selectTab(view, 'rules')
     assertClean(view)
     await view.unmount()
   }
@@ -684,95 +1063,7 @@ test('draws all domains of one tier in one group, with open details', async () =
     primary: full.cells[0].primary
   }))
   const view = await show({ data: { ...full, cells }, leaders: longLeaders, error })
-  await view.toggle(details(view))
+  await view.press(detailButtons(view)[0])
   assertClean(view)
   assert.equal(options(view).length, LIMITS.cells)
-})
-
-test('shows priority selection above the leader card, hides when null, and speaks Korean', async () => {
-  const view = await show({ priority: 'balance' })
-  const group = view.find({ label: 'Priority' })
-  assert.ok(group)
-  assert.equal(view.valueOf(group), 'balance')
-  assert.deepEqual(group.props.options, [
-    { value: 'performance', label: 'Performance', description: 'The best model first' },
-    {
-      value: 'balance',
-      label: 'Balance',
-      description: 'The model and the quota left count together'
-    },
-    { value: 'saving', label: 'Saving', description: 'Free models first' }
-  ])
-  const serialized = all(view)
-  assert.ok(serialized.indexOf('"label":"Priority"') < serialized.indexOf('"title":"Leader"'))
-  assertClean(view)
-  await view.unmount()
-
-  const ko = await show({ priority: 'saving' }, 'ko')
-  const koGroup = ko.find({ label: '우선순위' })
-  assert.ok(koGroup)
-  assert.equal(ko.valueOf(koGroup), 'saving')
-  assert.match(all(ko), /성능.*가장 좋은 모델 먼저/)
-  assert.match(all(ko), /균형.*모델과 남은 사용량을 함께 봅니다/)
-  assert.match(all(ko), /절약.*무료 모델 먼저/)
-  assertClean(ko)
-  await ko.unmount()
-
-  const none = await show({ priority: null })
-  assert.equal(none.find({ label: 'Priority' }), null)
-  assert.deepEqual(titles(none), ['Leader', 'Normal'])
-  assertClean(none)
-})
-
-test('disables priority selection while changing and reading, then shows new models', async () => {
-  let state = good
-  let finish: ((result: { state: State; ok: boolean }) => void) | undefined
-  const view = await open({
-    'status.get': () => state,
-    'priority.set': () =>
-      new Promise((resolve) => {
-        finish = resolve
-      })
-  })
-  const selecting = view.select({ label: 'Priority' }, 'saving')
-  while (!finish) await new Promise((resolve) => setTimeout(resolve, 5))
-  assert.equal(view.find({ label: 'Priority' })?.disabled, true)
-
-  state = { ...good, priority: 'saving', loading: true }
-  finish({ state, ok: true })
-  await selecting
-  assert.equal(view.find({ label: 'Priority' })?.props.value, 'saving')
-  assert.equal(view.find({ label: 'Priority' })?.disabled, true)
-  assert.match(all(view), /Reading/)
-
-  state = {
-    ...withCells([cellOf('standard', 'coding', 'grocer-free')]),
-    priority: 'saving',
-    loading: false
-  }
-  await view.post('status.changed', {})
-  assert.equal(view.find({ label: 'Priority' })?.disabled, false)
-  assert.match(card(view, 'Normal').text, /grocer \(free\)/)
-  assertClean(view)
-})
-
-test('keeps the old priority and shows a short message when a change fails', async () => {
-  for (const [locale, label, message] of [
-    ['en', 'Priority', /Could not change the priority\./],
-    ['ko', '우선순위', /우선순위를 바꾸지 못했습니다\./]
-  ] as const) {
-    const view = await open(
-      {
-        'status.get': { ...good, priority: 'balance' },
-        'priority.set': { state: { ...good, priority: 'balance' }, ok: false }
-      },
-      locale
-    )
-    await view.select({ label }, 'saving')
-    assert.equal(view.valueOf({ label }), 'balance')
-    assert.equal(view.find({ label })?.disabled, false)
-    assert.match(all(view), message)
-    assertClean(view)
-    await view.unmount()
-  }
 })

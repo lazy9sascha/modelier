@@ -1,16 +1,14 @@
-// The panel shows the last read. State is in memory only.
+// The panel shows the last read. State is in memory, except the selected tab and open tier.
 import {
   atom,
   Badge,
   Box,
-  Button,
   Callout,
-  Card,
   Code,
-  Collapsible,
   EmptyState,
   env,
   Heading,
+  IconButton,
   List,
   ListItem,
   plugin,
@@ -19,6 +17,7 @@ import {
   read,
   RelativeTime,
   Row,
+  Separator,
   set,
   Stack,
   Tab,
@@ -28,24 +27,42 @@ import {
   type Tone
 } from 'orca'
 import { fullName, modelNames, poolName, poolNames, reasonText, type Model } from './names.ts'
-import { PRIORITIES, type Cell, type Leader, type Pool, type Priority, type ReadError } from './protocol.ts'
-import type { Route, State, Status, Window } from './protocol.ts'
+import {
+  PRIORITIES,
+  TIERS,
+  type Cell,
+  type Leader,
+  type Pool,
+  type Priority,
+  type ReadError,
+  type Route,
+  type State,
+  type Status,
+  type Window
+} from './protocol.ts'
+import { RulesTab } from './rules.tsx'
+import { SettingsTab } from './settings.tsx'
 import { gradeText, problemText, tierText, windowText, words, type Words } from './words.ts'
 
 const state = atom<State | null>(null)
 /** The message of a request to the worker that failed. */
 const lost = atom(false)
-/** Panel state, so that a new callout above the tabs cannot move the person to the first tab. */
-const tab = atom('models')
+/** Persisted across reloads so a data update never switches away from the active tab. */
+const tab = atom('tab', 'models', { persist: 'plugin' })
 /** The tier with open details. Only one opens, so that all data stays below the limits of Orca. */
-const opened = atom<string | null>(null)
+const opened = atom<string | null>('opened', null, { persist: 'plugin' })
 /** The key of a cell, not of a group: a new read can move the cell to a different group. */
 const selected = atom<string | null>(null)
 const changing = atom(false)
 const priorityError = atom(false)
+const choiceError = atom<string | null>(null)
+const confirmRemoveId = atom<string | null>(null)
 
 async function ask(name: 'status.get' | 'status.read'): Promise<void> {
-  if (name === 'status.read') set(priorityError, false)
+  if (name === 'status.read') {
+    set(priorityError, false)
+    set(choiceError, null)
+  }
   try {
     set(state, await plugin.request(name))
     set(lost, false)
@@ -65,6 +82,29 @@ async function choose(value: string): Promise<void> {
     set(priorityError, !result.ok)
   } catch {
     set(lost, true)
+  } finally {
+    set(changing, false)
+  }
+}
+
+async function mutateChoice(
+  fallbackMessage: string,
+  run: () => Promise<{ state: State; ok: boolean }>,
+  onSuccess?: () => void
+): Promise<void> {
+  set(changing, true)
+  set(choiceError, null)
+  try {
+    const result = await run()
+    set(state, result.state)
+    set(lost, false)
+    if (result.ok) {
+      onSuccess?.()
+    } else {
+      set(choiceError, fallbackMessage)
+    }
+  } catch {
+    set(choiceError, fallbackMessage)
   } finally {
     set(changing, false)
   }
@@ -96,8 +136,6 @@ function group(cells: Cell[]): Group[] {
     cells: found.sort((a, b) => Number(a.domain === '*') - Number(b.domain === '*'))
   }))
 }
-
-const TIERS = ['frontier', 'standard', 'fast', 'trivial']
 
 /** Only the tiers with cells. A tier that the plugin does not know goes after the four. */
 function tiers(cells: Cell[]): [string, Cell[]][] {
@@ -146,30 +184,7 @@ function Grade({ t, grade, text }: { t: Words; grade: string; text?: string }) {
   return <Badge tone={TONES[grade]}>{text ?? gradeText(t, grade)}</Badge>
 }
 
-/** A model, its effort and its grade. */
-function Chosen({
-  t,
-  name,
-  route
-}: {
-  t: Words
-  name: Names
-  route: Model & { effort: string | null; grade: string }
-}) {
-  return (
-    <Row gap="sm" align="center" wrap>
-      <Text weight="semibold">{name(route)}</Text>
-      <Grade t={t} grade={route.grade} />
-      {route.effort && (
-        <Text muted size="sm">
-          {`${t.effort}${route.effort}`}
-        </Text>
-      )}
-    </Row>
-  )
-}
-
-function LeaderCard({
+function LeaderBox({
   t,
   name,
   leaders,
@@ -182,19 +197,43 @@ function LeaderCard({
 }) {
   const [first, next] = leaders
   return (
-    <Card title={t.leader}>
+    <Box border radius="md" background="card" paddingX="sm" paddingY="xs">
       {first ? (
         <Stack gap="xs">
-          <Chosen t={t} name={name} route={first} />
-          <Text muted size="sm">{subscription(first.pool)}</Text>
-          {next && <Text size="sm">{`${t.nextLeader}${name(next)}`}</Text>}
+          <Row justify="between" align="center" gap="sm">
+            <Box direction="row" gap="xs" align="center" grow shrink>
+              <Text muted size="sm">
+                {t.leader}
+              </Text>
+              <Text weight="semibold" size="sm" truncate>
+                {name(first)}
+              </Text>
+            </Box>
+            <Box shrink={false}>
+              <Grade t={t} grade={first.grade} />
+            </Box>
+          </Row>
+          <Text muted size="xs">
+            {[
+              subscription(first.pool),
+              first.effort ? `${t.effort}${first.effort}` : null,
+              next ? `${t.nextLeader}${name(next)}` : null
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </Text>
         </Stack>
       ) : (
-        <Text tone="warning" size="sm">
-          {t.noLeader}
-        </Text>
+        <Row justify="between" align="center" gap="sm">
+          <Text muted size="sm">
+            {t.leader}
+          </Text>
+          <Text tone="warning" size="sm">
+            {t.noLeader}
+          </Text>
+        </Row>
       )}
-    </Card>
+    </Box>
   )
 }
 
@@ -269,7 +308,7 @@ function TierDetails({
   main: Cell | undefined
 }) {
   const has = (each: Group) => main !== undefined && each.cells.includes(main)
-  // The group of the card goes first.
+  // The group of the row goes first.
   const groups = group([...cells]).sort((a, b) => Number(has(b)) - Number(has(a)))
   const cell =
     cells.find((each) => cellKey(each) === read(selected)) ?? main ?? groups[0].cells[0]
@@ -323,7 +362,7 @@ const fromQuota = (reason: string): boolean =>
   reason.startsWith('vetoed_by_') ||
   reason.startsWith('limited_by_')
 
-function TierCard({
+function TierRow({
   t,
   name,
   tier,
@@ -338,38 +377,58 @@ function TierCard({
 }) {
   const find = (domain: string) => cells.find((cell) => cell.domain === domain)
   const main = find('coding') ?? find('*')
-  const next = main?.alternatives[0]
   const skipped = main?.rejected.find((route) => fromQuota(route.reason))
   const open = read(opened) === tier
+  const label = tierText(t, tier)
+
   return (
-    <Card key={tier} title={tierText(t, tier)}>
-      <Stack gap="xs">
-        {!main && (
+    <Stack gap="xs">
+      <Row justify="between" align="center" gap="sm">
+        <Box direction="row" gap="xs" align="center" grow shrink>
           <Text muted size="sm">
-            {t.noCoding}
+            {label}
           </Text>
-        )}
-        {main?.primary && <Chosen t={t} name={name} route={main.primary} />}
-        {main?.primary && <Text muted size="sm">{subscription(main.primary.pool)}</Text>}
-        {main && !main.primary && (
-          <Text tone="warning" size="sm">
-            {t.noRoute}
-          </Text>
-        )}
-        {!main?.primary && skipped && (
-          <Text muted size="sm">
-            {`${t.notUsed}${name(skipped)}. ${t.why(skipped.reason, poolName)}`}
-          </Text>
-        )}
-        <Collapsible
-          title={main?.primary ? `${t.ifBlocked}${next ? name(next) : t.noBackup}` : t.details}
-          open={open}
-          onChange={(next) => set(opened, next ? tier : null)}
-        >
-          {open && <TierDetails t={t} name={name} cells={cells} main={main} />}
-        </Collapsible>
-      </Stack>
-    </Card>
+          {main?.primary && (
+            <Text weight="semibold" size="sm" truncate>
+              {name(main.primary)}
+            </Text>
+          )}
+          {!main && (
+            <Text muted size="sm" truncate>
+              {t.noCoding}
+            </Text>
+          )}
+          {main && !main.primary && (
+            <Text tone="warning" size="sm" truncate>
+              {t.noRoute}
+            </Text>
+          )}
+        </Box>
+        <Box direction="row" gap="xs" align="center" shrink={false}>
+          {main?.primary && <Grade t={t} grade={main.primary.grade} />}
+          <IconButton
+            icon={open ? 'collapse' : 'expand'}
+            label={`${label} ${open ? t.hideDetails : t.details}`}
+            size="xs"
+            variant="ghost"
+            onPress={() => set(opened, open ? null : tier)}
+          />
+        </Box>
+      </Row>
+      {main?.primary && (
+        <Text muted size="xs">
+          {main.primary.effort
+            ? `${subscription(main.primary.pool)} · ${t.effort}${main.primary.effort}`
+            : subscription(main.primary.pool)}
+        </Text>
+      )}
+      {!main?.primary && skipped && (
+        <Text muted size="xs">
+          {`${t.notUsed}${name(skipped)}. ${t.why(skipped.reason, poolName)}`}
+        </Text>
+      )}
+      {open && <TierDetails t={t} name={name} cells={cells} main={main} />}
+    </Stack>
   )
 }
 
@@ -382,7 +441,7 @@ function WindowUse({ t, pool, window }: { t: Words; pool: string; window: Window
       : Math.round(Math.min(100, Math.max(0, 100 - window.usedPct)))
   return (
     <Stack gap="xs">
-      <Text size="sm">
+      <Text size="xs">
         {`${label}: ${left === null ? t.unknown : t.left(left)}`}
         {window.resetsAt !== null && ` · ${t.resets[0]}`}
         {window.resetsAt !== null && <RelativeTime at={window.resetsAt} />}
@@ -393,25 +452,36 @@ function WindowUse({ t, pool, window }: { t: Words; pool: string; window: Window
   )
 }
 
-function PoolCard({ t, pool, title }: { t: Words; pool: Pool; title: string }) {
+function PoolBox({ t, pool, title }: { t: Words; pool: Pool; title: string }) {
   return (
-    <Card key={pool.pool} title={title}>
-      <Stack gap="sm">
-        <Row gap="sm" align="center" wrap>
-          <Grade
-            t={t}
-            grade={pool.grade}
-            text={pool.expiring && pool.grade === 'GREEN' ? t.useSoon : undefined}
-          />
-          {pool.expiring && pool.grade !== 'GREEN' && (
-            <Text muted size="sm">
-              {t.resetsSoon}
+    <Box key={pool.pool} border radius="md" background="card" padding="sm">
+      <Stack gap="xs">
+        <Row justify="between" align="center" gap="sm">
+          <Box grow shrink>
+            <Text weight="semibold" size="sm" truncate>
+              {title}
             </Text>
-          )}
+          </Box>
+          <Box direction="row" gap="xs" align="center" shrink={false}>
+            {pool.expiring && pool.grade !== 'GREEN' && (
+              <Text muted size="xs">
+                {t.resetsSoon}
+              </Text>
+            )}
+            <Grade
+              t={t}
+              grade={pool.grade}
+              text={pool.expiring && pool.grade === 'GREEN' ? t.useSoon : undefined}
+            />
+          </Box>
         </Row>
-        {pool.unmetered && <Text size="sm">{t.noLimit}</Text>}
+        {pool.unmetered && (
+          <Text muted size="xs">
+            {t.noLimit}
+          </Text>
+        )}
         {!pool.unmetered && pool.windows.length === 0 && (
-          <Text muted size="sm">
+          <Text muted size="xs">
             {t.unknown}
           </Text>
         )}
@@ -419,7 +489,7 @@ function PoolCard({ t, pool, title }: { t: Words; pool: Pool; title: string }) {
           <WindowUse t={t} pool={title} window={window} />
         ))}
       </Stack>
-    </Card>
+    </Box>
   )
 }
 
@@ -457,13 +527,16 @@ export default function Panel() {
   // A worker that did not answer ends the wait, so that the button works again.
   const failed = read(lost)
   const loading = !failed && (current?.loading ?? true)
+  const busy = read(changing) || loading
   const name = data ? names(t, data, leaders ?? []) : fullName
   const subscription = subscriptions(data?.pools ?? [])
   const age = failed || current?.error ? t.oldData : t.read
+  const tierList = data ? tiers(data.cells) : []
+  const activeTab = read(tab)
 
   return (
-    <Stack gap="md">
-      <Row justify="between" align="center" gap="sm" wrap>
+    <Stack gap="sm">
+      <Row justify="between" align="center" gap="sm">
         {loading ? (
           <Text muted size="sm">
             {t.reading}
@@ -479,15 +552,14 @@ export default function Panel() {
             {t.noData}
           </Text>
         )}
-        <Button
-          size="sm"
-          variant="outline"
+        <IconButton
           icon="refresh"
+          label={t.readAgain}
+          size="xs"
+          variant="ghost"
           disabled={loading}
           onPress={() => ask('status.read')}
-        >
-          {t.readAgain}
-        </Button>
+        />
       </Row>
 
       {failed && (
@@ -496,60 +568,137 @@ export default function Panel() {
         </Callout>
       )}
       {current?.error && <Failure t={t} error={current.error} />}
-      {data && data.problems.length > 0 && (
-        <Callout tone="warning" title={t.usageProblems}>
-          <Box direction="column" gap="xs">
-            {data.problems.map((problem) => (
-              <Text size="sm">
-                {`${poolName(problem.name)}: ${problemText(t, problem.reason)}`}
-              </Text>
-            ))}
-          </Box>
-        </Callout>
-      )}
 
       {data && (
-        <Tabs label={t.sections} value={read(tab)} onChange={(value) => set(tab, value)}>
+        <Tabs
+          label={t.sections}
+          value={activeTab}
+          onChange={(value) => {
+            set(tab, value)
+            set(confirmRemoveId, null)
+            set(choiceError, null)
+          }}
+        >
           <Tab value="models" label={t.models}>
-            <Stack gap="sm">
-              {current?.priority && (
-                <RadioGroup
-                  label={t.priority}
-                  value={current.priority}
-                  disabled={read(changing) || loading}
-                  options={PRIORITIES.map((key) => ({ value: key, ...t.priorities[key] }))}
-                  onChange={(next) => void choose(next)}
-                />
-              )}
-              {current?.priority && read(priorityError) && (
-                <Text tone="warning" size="sm">
-                  {t.priorityFailed}
-                </Text>
-              )}
-              {leaders && (
-                <LeaderCard t={t} name={name} leaders={leaders} subscription={subscription} />
-              )}
-              {tiers(data.cells).map(([tier, cells]) => (
-                <TierCard t={t} name={name} tier={tier} cells={cells} subscription={subscription} />
-              ))}
-              {data.cells.length === 0 && (
-                <Text muted size="sm">
-                  {t.noTasks}
-                </Text>
-              )}
-            </Stack>
+            {activeTab === 'models' ? (
+              <Stack gap="sm">
+                {current?.priority && (
+                  <Stack gap="xs">
+                    <RadioGroup
+                      label={t.priority}
+                      labelHidden
+                      orientation="horizontal"
+                      value={current.priority}
+                      disabled={busy}
+                      options={PRIORITIES.map((key) => ({
+                        value: key,
+                        label: t.priorities[key].label
+                      }))}
+                      onChange={(next) => void choose(next)}
+                    />
+                    <Text muted size="xs">
+                      {t.priorities[current.priority].description}
+                    </Text>
+                  </Stack>
+                )}
+                {current?.priority && read(priorityError) && (
+                  <Text tone="warning" size="sm">
+                    {t.priorityFailed}
+                  </Text>
+                )}
+                {leaders && (
+                  <LeaderBox t={t} name={name} leaders={leaders} subscription={subscription} />
+                )}
+                {tierList.length > 0 ? (
+                  <Box border radius="md" background="card" paddingX="sm" paddingY="xs">
+                    <Stack gap="xs">
+                      {tierList.map(([tier, cells], index) => (
+                        <Box key={tier} gap="xs">
+                          {index > 0 && <Separator />}
+                          <TierRow
+                            t={t}
+                            name={name}
+                            tier={tier}
+                            cells={cells}
+                            subscription={subscription}
+                          />
+                        </Box>
+                      ))}
+                    </Stack>
+                  </Box>
+                ) : (
+                  <Text muted size="sm">
+                    {t.noTasks}
+                  </Text>
+                )}
+              </Stack>
+            ) : null}
           </Tab>
           <Tab value="usage" label={t.usage}>
-            <Stack gap="sm">
-              {redLast(data.pools).map((pool) => (
-                <PoolCard t={t} pool={pool} title={subscription(pool.pool)} />
-              ))}
-              {data.pools.length === 0 && (
-                <Text muted size="sm">
-                  {t.noPools}
-                </Text>
-              )}
-            </Stack>
+            {activeTab === 'usage' ? (
+              <Stack gap="sm">
+                {data.problems.length > 0 && (
+                  <Callout tone="warning" title={t.usageProblems}>
+                    <Box direction="column" gap="xs">
+                      {data.problems.map((problem) => (
+                        <Text size="sm">
+                          {`${poolName(problem.name)}: ${problemText(t, problem.reason)}`}
+                        </Text>
+                      ))}
+                    </Box>
+                  </Callout>
+                )}
+                {redLast(data.pools).map((pool) => (
+                  <PoolBox t={t} pool={pool} title={subscription(pool.pool)} />
+                ))}
+                {data.pools.length === 0 && (
+                  <Text muted size="sm">
+                    {t.noPools}
+                  </Text>
+                )}
+              </Stack>
+            ) : null}
+          </Tab>
+          <Tab value="settings" label={t.settings}>
+            {activeTab === 'settings' ? (
+              <SettingsTab
+                t={t}
+                data={data}
+                choices={current?.choices ?? null}
+                name={name}
+                subscription={subscription}
+                busy={busy}
+                error={read(choiceError)}
+                confirmId={read(confirmRemoveId)}
+                onArmRemove={(id) => set(confirmRemoveId, id)}
+                onError={(message) => set(choiceError, message)}
+                onAddPin={(route, tier) =>
+                  mutateChoice(t.choiceFailed, () => plugin.request('choices.pin', { route, tier }))
+                }
+                onAddAvoid={(route, tier) =>
+                  mutateChoice(t.choiceFailed, () =>
+                    plugin.request('choices.avoid', { route, tier })
+                  )
+                }
+                onAddLimit={(pool, window, stopAt) =>
+                  mutateChoice(t.choiceFailed, () =>
+                    plugin.request('choices.limit', { pool, window, stopAt })
+                  )
+                }
+                onRemove={(id) =>
+                  mutateChoice(
+                    t.choiceFailed,
+                    () => plugin.request('choices.remove', { id }),
+                    () => set(confirmRemoveId, null)
+                  )
+                }
+              />
+            ) : null}
+          </Tab>
+          <Tab value="rules" label={t.rules}>
+            {activeTab === 'rules' ? (
+              <RulesTab t={t} data={data} subscription={subscription} />
+            ) : null}
           </Tab>
         </Tabs>
       )}

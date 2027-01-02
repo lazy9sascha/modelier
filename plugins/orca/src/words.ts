@@ -40,6 +40,8 @@ const en = {
   sections: 'Sections',
   models: 'Models',
   usage: 'Usage',
+  settings: 'Settings',
+  rules: 'Rules',
   priority: 'Priority',
   priorities: {
     performance: { label: 'Performance', description: 'The best model first' },
@@ -53,13 +55,12 @@ const en = {
   nextLeader: 'Next: ',
   tiers: { frontier: 'Hard', standard: 'Normal', fast: 'Quick', trivial: 'Tiny' },
   effort: 'Effort ',
-  ifBlocked: 'If blocked: ',
-  noBackup: 'none',
   notUsed: 'Not used: ',
   noRoute: 'No route is available.',
   noCoding: 'This level has no model for coding.',
   noTasks: 'No tasks.',
   details: 'Details',
+  hideDetails: 'Hide details',
   tasks: 'Tasks',
   domain: 'Domain',
   /** The domain `*`. */
@@ -86,6 +87,59 @@ const en = {
   left: (percent: number): string => `${percent}% left`,
   resets: ['resets ', ''] as [string, string],
   windows: { '5h': '5-hour', weekly: 'Weekly', monthly: 'Monthly' },
+
+  pinsGroup: 'Preferred models',
+  avoidGroup: 'Do not use',
+  limitsGroup: 'Limits',
+  notesGroup: 'Notes',
+  addChoice: 'Add setting',
+  choiceType: 'Type',
+  choiceTypes: { pin: 'Prefer', avoid: 'Do not use', limit: 'Limit' },
+  model: 'Model',
+  tier: 'Tier',
+  allTiers: 'All tiers',
+  pool: 'Pool',
+  window: 'Window',
+  limitPct: 'Stop at (%)',
+  add: 'Add',
+  remove: 'Remove',
+  confirmRemove: 'Confirm',
+  choiceFailed: 'Could not update settings.',
+  invalidPct: 'Enter a percentage from 1 to 100.',
+  noChoicesData: 'Settings are not available.',
+  vendor: 'Vendor',
+  stopAt: (percent: number): string => `Stop at ${percent}%`,
+
+  sourcesTitle: 'Where the quota comes from',
+  sources: {
+    orca: 'Orca',
+    program: 'Your program',
+    openrouter: 'OpenRouter API',
+    deepseek: 'DeepSeek API'
+  },
+  sourceNone: 'No limit or no reading',
+  gradesTitle: 'What the grades mean',
+  gradeBelow: (percent: number): string => `below ${percent}%`,
+  gradeFrom: (percent: number): string => `from ${percent}%`,
+  gradeAbove: (percent: number): string => `above ${percent}%`,
+  dailyShare: (percent: number): string => `Daily share: up to ${percent}% a day`,
+  expiringRule: (hours: number, maxPct: number): string =>
+    `Resets soon: ${hours}h or less left, up to ${maxPct}% used`,
+  expiringHoursOnly: (hours: number): string => `Resets soon: ${hours}h or less left`,
+  expiringMaxOnly: (maxPct: number): string => `Resets soon: up to ${maxPct}% used`,
+  quietHoursNone: 'Hours not counted: none',
+  quietHoursRange: (range: string, tz?: string): string =>
+    `Hours not counted: ${range}${tz ? ` (${tz})` : ''}`,
+  modeBlock: 'Full quota: refuses to start an agent.',
+  modeWarn: 'Full quota: warns only.',
+  selectionTitle: 'How a model is selected',
+  selectionSteps: [
+    '1. The order in your policy.',
+    '2. The quota left and your priority.',
+    '3. Your settings. A full or unknown quota is not selected.'
+  ] as [string, string, string],
+  scoresTitle: 'Where the scores come from',
+  scoresExplain: ['', ' and ', ' use them to propose the order.'] as [string, string, string],
 
   /** Why a route is rejected. `pool` gives the name of a pool. */
   why: (reason: string, pool: (id: string) => string = asIs): string => {
@@ -146,6 +200,8 @@ const ko: Words = {
   sections: '구분',
   models: '배정',
   usage: '사용량',
+  settings: '설정',
+  rules: '기준',
   priority: '우선순위',
   priorities: {
     performance: { label: '성능', description: '가장 좋은 모델 먼저' },
@@ -159,13 +215,12 @@ const ko: Words = {
   nextLeader: '다음 순서: ',
   tiers: { frontier: '어려운 일', standard: '보통 일', fast: '빠른 일', trivial: '아주 간단한 일' },
   effort: '추론 강도 ',
-  ifBlocked: '막히면 ',
-  noBackup: '없음',
   notUsed: '제외: ',
-  noRoute: '쓸 수 있는 경로가 없습니다.',
+  noRoute: '쓸 수 있는 모델이 없습니다.',
   noCoding: '이 단계에는 코딩용 모델이 없습니다.',
   noTasks: '작업이 없습니다.',
   details: '자세히',
+  hideDetails: '접기',
   tasks: '작업',
   domain: '분야',
   other: '그 밖',
@@ -191,6 +246,58 @@ const ko: Words = {
   left: (percent) => `${percent}% 남음`,
   resets: ['리셋 ', ''],
   windows: { '5h': '5시간', weekly: '주간', monthly: '월간' },
+
+  pinsGroup: '선호 모델',
+  avoidGroup: '쓰지 않을 모델',
+  limitsGroup: '사용 한도',
+  notesGroup: '메모',
+  addChoice: '설정 추가',
+  choiceType: '종류',
+  choiceTypes: { pin: '선호', avoid: '제외', limit: '한도' },
+  model: '모델',
+  tier: '단계',
+  allTiers: '모든 단계',
+  pool: '서비스',
+  window: '기간',
+  limitPct: '멈출 비율 (%)',
+  add: '추가',
+  remove: '삭제',
+  confirmRemove: '삭제 확인',
+  choiceFailed: '설정을 바꾸지 못했습니다.',
+  invalidPct: '1부터 100 사이의 숫자를 입력하세요.',
+  noChoicesData: '설정 정보를 불러오지 못했습니다.',
+  vendor: '공급사',
+  stopAt: (percent) => `${percent}%에서 멈춤`,
+
+  sourcesTitle: '사용량을 가져오는 곳',
+  sources: {
+    orca: 'Orca',
+    program: '설정한 프로그램',
+    openrouter: 'OpenRouter API',
+    deepseek: 'DeepSeek API'
+  },
+  sourceNone: '제한 없음 또는 읽은 값 없음',
+  gradesTitle: '상태 기준',
+  gradeBelow: (percent) => `${percent}% 미만`,
+  gradeFrom: (percent) => `${percent}%부터`,
+  gradeAbove: (percent) => `${percent}% 초과`,
+  dailyShare: (percent) => `하루 기준: 하루 ${percent}% 이하`,
+  expiringRule: (hours, maxPct) =>
+    `곧 리셋: ${hours}시간 이하 남았을 때 ${maxPct}%까지 사용`,
+  expiringHoursOnly: (hours) => `곧 리셋: ${hours}시간 이하 남음`,
+  expiringMaxOnly: (maxPct) => `곧 리셋: ${maxPct}%까지 사용`,
+  quietHoursNone: '세지 않는 시간: 없음',
+  quietHoursRange: (range, tz) => `세지 않는 시간: ${range}${tz ? ` (${tz})` : ''}`,
+  modeBlock: '한도가 차면: 시작을 막습니다.',
+  modeWarn: '한도가 차면: 알림만 주고 막지 않습니다.',
+  selectionTitle: '모델을 고르는 순서',
+  selectionSteps: [
+    '1. 정해 둔 순서를 먼저 봅니다.',
+    '2. 남은 사용량과 우선순위를 봅니다.',
+    '3. 내 설정을 따릅니다. 한도가 찼거나 모르면 고르지 않습니다.'
+  ],
+  scoresTitle: '점수 출처',
+  scoresExplain: ['', '와 ', '이 이 점수로 순서를 제안합니다.'],
 
   why: (reason, pool = asIs) => {
     if (reason === 'pool_RED') return '한도에 걸렸습니다.'
@@ -220,3 +327,5 @@ export const gradeText = (t: Words, grade: string): string => pick(t.grades, gra
 export const windowText = (t: Words, window: string): string => pick(t.windows, window)
 export const problemText = (t: Words, reason: string): string => pick(t.problems, reason)
 export const tierText = (t: Words, tier: string): string => pick(t.tiers, tier)
+export const sourceText = (t: Words, source: string | null): string =>
+  source === null ? t.sourceNone : pick(t.sources, source)

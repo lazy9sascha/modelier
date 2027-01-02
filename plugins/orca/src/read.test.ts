@@ -3,14 +3,25 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, test } from 'orca/testing'
 import { choicesOutput, leaderOutput, output } from './fixture.ts'
-import { readLeaders, readPriority, readStatus, setPriority, type ReadResult } from './read.ts'
+import {
+  avoidChoice,
+  limitChoice,
+  pinChoice,
+  readChoices,
+  readLeaders,
+  readPriority,
+  readStatus,
+  removeChoice,
+  setPriority,
+  type ReadResult
+} from './read.ts'
 
 const folders: string[] = []
 afterEach(() => {
   for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true })
 })
 
-/** A fake command: a shell script, after a check of its two arguments. */
+/** A fake command: a shell script, after a check of its exact arguments. */
 function fake(body: string, name = 'status'): string {
   const folder = mkdtempSync(join(tmpdir(), 'modelier-fake-'))
   folders.push(folder)
@@ -36,6 +47,8 @@ shellTest('reads a good object, also with exit 3', async () => {
     assert.ok('data' in result)
     assert.equal(result.data.cells[0].primary?.model, 'bistro-petit')
     assert.equal(result.data.pools[0].windows[0].resetsAt, Date.parse('2030-01-06T00:00:00Z'))
+    assert.equal(result.data.pools[0].source, 'orca')
+    assert.equal(result.data.rules?.amber, 60)
   }
 })
 
@@ -219,9 +232,19 @@ shellTest('gives an error for a modelier or a policy without leaders', async () 
   assert.equal(errorOf(await readLeaders(fake(print(output), 'leader')))?.kind, 'bad_data')
 })
 
-shellTest('reads the priority from choices, and defaults to balance when absent', async () => {
+shellTest('reads the priority and lists from choices, defaulting to balance when absent', async () => {
   const saved = await readPriority(fake(print({ ...choicesOutput, priority: 'saving' }), 'choices'))
   assert.deepEqual(saved, { data: 'saving' })
+
+  const full = {
+    ...choicesOutput,
+    pins: [{ id: 'p1', route: 'bistro/petit' }],
+    notes: [{ id: 'n1', text: 'Keep calm' }]
+  }
+  const choices = await readChoices(fake(print(full), 'choices'))
+  assert.ok('data' in choices)
+  assert.equal(choices.data.pins[0].route, 'bistro/petit')
+  assert.equal(choices.data.notes[0].text, 'Keep calm')
 
   const { priority: _, ...without } = choicesOutput
   const fallback = await readPriority(fake(print(without), 'choices'))
@@ -244,4 +267,53 @@ shellTest('sets the priority without a shell and reports failures', async () => 
   })
   const slow = fake('sleep 5', 'choices priority saving')
   assert.equal(errorOf(await setPriority(slow, 'saving', { timeoutMs: 200 }))?.kind, 'timeout')
+})
+
+shellTest('runs pin, avoid, limit and remove without a shell and reports failures', async () => {
+  const reply = (action: string) => print({ schema: 1, action, file: 'choices.json' })
+  assert.deepEqual(
+    await pinChoice(fake(reply('added'), 'choices pin bistro/petit'), 'bistro/petit', null),
+    { data: 'added' }
+  )
+  assert.deepEqual(
+    await pinChoice(
+      fake(reply('added'), 'choices pin bistro/petit --tier standard'),
+      'bistro/petit',
+      'standard'
+    ),
+    { data: 'added' }
+  )
+  assert.deepEqual(
+    await avoidChoice(
+      fake(reply('added'), 'choices avoid --route bistro/petit'),
+      'bistro/petit',
+      null
+    ),
+    { data: 'added' }
+  )
+  assert.deepEqual(
+    await avoidChoice(
+      fake(reply('added'), 'choices avoid --route bistro/petit --tier fast'),
+      'bistro/petit',
+      'fast'
+    ),
+    { data: 'added' }
+  )
+  assert.deepEqual(
+    await limitChoice(
+      fake(reply('added'), 'choices limit bistro --window weekly --stop-at 80'),
+      'bistro',
+      'weekly',
+      80
+    ),
+    { data: 'added' }
+  )
+  assert.deepEqual(
+    await removeChoice(fake(reply('removed'), 'choices remove p1'), 'p1'),
+    { data: 'removed' }
+  )
+  assert.equal(
+    errorOf(await removeChoice(fake('echo "secret" >&2\nexit 2', 'choices remove p1'), 'p1'))?.kind,
+    'failed'
+  )
 })

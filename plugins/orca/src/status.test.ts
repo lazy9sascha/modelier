@@ -1,6 +1,15 @@
 import { assert, test } from 'orca/testing'
 import { choicesOutput, leaderOutput, output } from './fixture.ts'
-import { LIMITS, parseLeaders, parsePriority, parseStatus, TooMuch, UnknownSchema } from './status.ts'
+import {
+  LIMITS,
+  parseChoiceAction,
+  parseChoices,
+  parseLeaders,
+  parsePriority,
+  parseStatus,
+  TooMuch,
+  UnknownSchema
+} from './status.ts'
 
 type Loose = any
 
@@ -19,6 +28,7 @@ test('refuses a wrong type and an unknown grade', () => {
   const changes: Record<string, (v: Loose) => void> = {
     'time is a number': (v) => (v.time = 123),
     'pool grade is unknown': (v) => (pool(v).grade = 'BLUE'),
+    'pool source is a number': (v) => (pool(v).source = 1),
     'route grade is unknown': (v) => (primary(v).grade = 'BLUE'),
     'expiring is a text': (v) => (pool(v).expiring = 'no'),
     'unmetered is a text': (v) => (pool(v).unmetered = 'true'),
@@ -35,7 +45,18 @@ test('refuses a wrong type and an unknown grade', () => {
     'blind is null': (v) => (primary(v).blind = null),
     'model is a number': (v) => (primary(v).model = 99),
     'primary is missing': (v) => delete v.cells[0].primary,
-    'a warning is a number': (v) => (v.cells[0].warnings = [1])
+    'a warning is a number': (v) => (v.cells[0].warnings = [1]),
+    'rules is null': (v) => (v.rules = null),
+    'rules amber is text': (v) => (v.rules.amber = '60'),
+    'rules red is null': (v) => (v.rules.red = null),
+    'rules daily_pct is text': (v) => (v.rules.daily_pct = '14'),
+    'rules expiring_hours is boolean': (v) => (v.rules.expiring_hours = false),
+    'rules expiring_max_pct is null': (v) => (v.rules.expiring_max_pct = null),
+    'rules quiet_hours has one item': (v) => (v.rules.quiet_hours = [0]),
+    'rules quiet_hours has three items': (v) => (v.rules.quiet_hours = [0, 8, 9]),
+    'rules quiet_hours has text': (v) => (v.rules.quiet_hours = ['0', '8']),
+    'rules timezone is null': (v) => (v.rules.timezone = null),
+    'rules mode is unknown': (v) => (v.rules.mode = 'strict')
   }
   const taken = Object.entries(changes).filter(([, change]) => {
     try {
@@ -58,13 +79,37 @@ test('takes each grade, and null where the contract permits it', () => {
   const data = parseStatus(
     changed((v) => {
       pool(v).pace = null
+      pool(v).source = null
       window(v).used_pct = null
       window(v).resets_at = null
       primary(v).effort = null
+      v.rules.quiet_hours = null
+      v.rules.mode = null
     })
   )
   assert.equal(data.cells[0].primary?.effort, null)
   assert.equal(data.pools[0].windows[0].usedPct, null)
+  assert.equal(data.pools[0].source, null)
+  assert.equal(data.rules?.quietHours, null)
+  assert.equal(data.rules?.mode, null)
+})
+
+test('accepts older status without source or rules, and partial rules', () => {
+  const older = parseStatus(
+    changed((v) => {
+      delete pool(v).source
+      delete v.rules
+    })
+  )
+  assert.equal(older.pools[0].source, undefined)
+  assert.equal(older.rules, undefined)
+
+  const partial = parseStatus(
+    changed((v) => {
+      v.rules = { amber: 60, mode: 'block' }
+    })
+  )
+  assert.deepEqual(partial.rules, { amber: 60, mode: 'block' })
 })
 
 test('refuses a date that does not exist', () => {
@@ -208,16 +253,50 @@ test('takes a leader object at each limit and refuses one more', () => {
   }
 })
 
-test('parses priority from choices, defaulting to balance when absent', () => {
+test('parses priority and all choice lists from choices, defaulting absent fields', () => {
   for (const priority of ['performance', 'balance', 'saving']) {
     assert.equal(parsePriority(JSON.stringify({ ...choicesOutput, priority })), priority)
   }
   const without: Loose = structuredClone(choicesOutput)
   delete without.priority
-  assert.equal(parsePriority(JSON.stringify(without)), 'balance')
+  delete without.pins
+  delete without.avoid
+  delete without.limits
+  delete without.notes
+  assert.deepEqual(parseChoices(JSON.stringify(without)), {
+    priority: 'balance',
+    pins: [],
+    avoid: [],
+    limits: [],
+    notes: []
+  })
+
+  const full = {
+    ...choicesOutput,
+    pins: [{ id: 'p1', route: 'bistro/petit', tiers: ['standard'], effort: 'high', note: 'n'.repeat(500) }],
+    avoid: [
+      { id: 'a1', route: 'cafe/grand', tiers: ['frontier'] },
+      { id: 'a2', vendor: 'cafe' },
+      { id: 'a3', pool: 'cafe' }
+    ],
+    limits: [{ id: 'l1', pool: 'bistro', window: 'weekly', stop_at: 80 }],
+    notes: [{ id: 'n1', text: 'x'.repeat(500) }]
+  }
+  const parsed = parseChoices(JSON.stringify(full))
+  assert.equal(parsed.pins[0].effort, 'high')
+  assert.deepEqual(
+    parsed.avoid.map((a) => [a.target, a.name]),
+    [
+      ['route', 'cafe/grand'],
+      ['vendor', 'cafe'],
+      ['pool', 'cafe']
+    ]
+  )
+  assert.equal(parsed.limits[0].stopAt, 80)
+  assert.equal(parsed.notes[0].text.length, 500)
 })
 
-test('refuses an unknown schema or invalid priority in choices', () => {
+test('refuses an unknown schema or invalid fields in choices and choice actions', () => {
   assert.throws(
     () => parsePriority(JSON.stringify({ ...choicesOutput, schema: 2 })),
     (error) => error instanceof UnknownSchema
@@ -225,4 +304,19 @@ test('refuses an unknown schema or invalid priority in choices', () => {
   for (const bad of ['fast', null, 1, {}]) {
     assert.throws(() => parsePriority(JSON.stringify({ ...choicesOutput, priority: bad })))
   }
+  const badChoices: Loose[] = [
+    { ...choicesOutput, pins: [{ id: 'p1' }] },
+    { ...choicesOutput, avoid: [{ id: 'a1' }] },
+    { ...choicesOutput, avoid: [{ id: 'a1', route: 'a', vendor: 'b' }] },
+    { ...choicesOutput, limits: [{ id: 'l1', pool: 'bistro', window: 'weekly', stop_at: 101 }] },
+    { ...choicesOutput, limits: [{ id: 'l1', pool: 'bistro', window: 'weekly', stop_at: -1 }] },
+    { ...choicesOutput, notes: [{ id: 'n1', text: 1 }] },
+    { ...choicesOutput, notes: [{ id: 'n1', text: 'x'.repeat(501) }] }
+  ]
+  for (const bad of badChoices) {
+    assert.throws(() => parseChoices(JSON.stringify(bad)))
+  }
+  assert.equal(parseChoiceAction(JSON.stringify({ schema: 1, action: 'added' })), 'added')
+  assert.throws(() => parseChoiceAction(JSON.stringify({ schema: 2, action: 'added' })))
+  assert.throws(() => parseChoiceAction(JSON.stringify({ schema: 1, action: 1 })))
 })

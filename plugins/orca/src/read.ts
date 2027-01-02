@@ -1,10 +1,18 @@
-// Runs `<command> status --json` or `<command> leader --json` without a shell, in its own process
+// Runs `<command> status|leader|choices ... --json` without a shell, in its own process
 // group. Standard error is discarded, because it can contain a path or an account.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { Leader, Priority, ReadError, Status } from './protocol.ts'
-import { parseLeaders, parsePriority, parseStatus, TooMuch, UnknownSchema } from './status.ts'
+import type { Choices, Leader, Priority, ReadError, Status } from './protocol.ts'
+import {
+  parseChoiceAction,
+  parseChoices,
+  parseLeaders,
+  parsePriority,
+  parseStatus,
+  TooMuch,
+  UnknownSchema
+} from './status.ts'
 
 export type ReadResult<T = Status> = { data: T } | { error: ReadError }
 type Failed = { error: ReadError }
@@ -91,6 +99,10 @@ export function readLeaders(command: string, options: Options = {}): Promise<Rea
   return run(command, ['leader', '--json'], parseLeaders, options)
 }
 
+export function readChoices(command: string, options: Options = {}): Promise<ReadResult<Choices>> {
+  return run(command, ['choices', '--json'], parseChoices, options)
+}
+
 export function readPriority(command: string, options: Options = {}): Promise<ReadResult<Priority>> {
   return run(command, ['choices', '--json'], parsePriority, options)
 }
@@ -101,6 +113,53 @@ export function setPriority(
   options: Options = {}
 ): Promise<ReadResult<Priority>> {
   return run(command, ['choices', 'priority', priority, '--json'], parsePriority, options)
+}
+
+export function pinChoice(
+  command: string,
+  route: string,
+  tier: string | null,
+  options: Options = {}
+): Promise<ReadResult<string>> {
+  const args = tier
+    ? ['choices', 'pin', route, '--tier', tier, '--json']
+    : ['choices', 'pin', route, '--json']
+  return run(command, args, parseChoiceAction, options)
+}
+
+export function avoidChoice(
+  command: string,
+  route: string,
+  tier: string | null,
+  options: Options = {}
+): Promise<ReadResult<string>> {
+  const args = tier
+    ? ['choices', 'avoid', '--route', route, '--tier', tier, '--json']
+    : ['choices', 'avoid', '--route', route, '--json']
+  return run(command, args, parseChoiceAction, options)
+}
+
+export function limitChoice(
+  command: string,
+  pool: string,
+  window: string,
+  stopAt: number,
+  options: Options = {}
+): Promise<ReadResult<string>> {
+  return run(
+    command,
+    ['choices', 'limit', pool, '--window', window, '--stop-at', String(stopAt), '--json'],
+    parseChoiceAction,
+    options
+  )
+}
+
+export function removeChoice(
+  command: string,
+  id: string,
+  options: Options = {}
+): Promise<ReadResult<string>> {
+  return run(command, ['choices', 'remove', id, '--json'], parseChoiceAction, options)
 }
 
 function run<T>(

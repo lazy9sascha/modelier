@@ -67,6 +67,7 @@ if (process.platform !== 'win32') {
         assert.equal(state.data?.cells[0].primary?.model, 'bistro-petit')
         assert.equal(state.leaders?.length, 2)
         assert.equal(state.priority, 'balance')
+        assert.deepEqual(state.choices, { pins: [], avoid: [], limits: [], notes: [] })
         assert.equal(state.error, null)
         assert.equal(state.loading, false)
         const post = { event: 'status.changed', payload: {} }
@@ -410,7 +411,7 @@ if (process.platform !== 'win32') {
     })
   })
 
-  void test('reads the priority, defaults without the field, and hides it on failure', async () => {
+  void test('reads the priority and choices, defaults without priority, and hides on failure', async () => {
     await run(
       (folder) => `cat "${folder}/status.json"`,
       async (worker, folder) => {
@@ -421,16 +422,26 @@ if (process.platform !== 'win32') {
         await posted(worker, 4)
         assert.equal((await worker.request('status.get')).priority, 'balance')
 
-        writeFileSync(join(folder, 'choices.json'), JSON.stringify({ ...choicesOutput, priority: 'saving' }))
+        writeFileSync(
+          join(folder, 'choices.json'),
+          JSON.stringify({
+            ...choicesOutput,
+            priority: 'saving',
+            pins: [{ id: 'p1', route: 'bistro/petit' }]
+          })
+        )
         await worker.request('status.read')
         await posted(worker, 6)
-        assert.equal((await worker.request('status.get')).priority, 'saving')
+        const loaded = await worker.request('status.get')
+        assert.equal(loaded.priority, 'saving')
+        assert.equal(loaded.choices?.pins[0].id, 'p1')
 
         rmSync(join(folder, 'choices.json'))
         await worker.request('status.read')
         await posted(worker, 8)
         const state = await worker.request('status.get')
         assert.equal(state.priority, null)
+        assert.equal(state.choices, null)
         assert.equal(state.data?.cells[0].primary?.model, 'bistro-petit')
         assert.equal(state.error, null)
       }
@@ -488,6 +499,97 @@ if (process.platform !== 'win32') {
         assert.equal(state.priority, 'saving')
         assert.equal(state.data?.cells[0].primary?.model, 'grocer-free')
         assert.equal(state.loading, false)
+      }
+    )
+  })
+
+  void test('runs pin, avoid, limit and remove, re-reads choices and status, and rejects bad values', async () => {
+    await run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await posted(worker, 2)
+        writeFileSync(join(folder, 'choices.json'), JSON.stringify(choicesOutput))
+        const script = [
+          '#!/bin/sh',
+          `if [ "$1" = leader ]; then cat "${folder}/leader.json"`,
+          `elif [ "$1" = choices ] && [ $# -eq 2 ]; then cat "${folder}/choices.json"`,
+          `elif [ "$1" = choices ]; then`,
+          `  echo "$*" >> "${folder}/calls"`,
+          `  [ -f "${folder}/fail" ] && exit 2`,
+          `  printf '%s' '{"schema":1,"action":"ok"}'`,
+          'else',
+          `  echo status >> "${folder}/runs"`,
+          `  cat "${folder}/status.json"`,
+          'fi'
+        ]
+        writeFileSync(join(folder, 'modelier'), script.join('\n'))
+
+        // Bad values never run modelier.
+        const badCalls: Promise<unknown>[] = [
+          worker.request('choices.pin', { route: 'unknown/route', tier: null }),
+          worker.request('choices.pin', { route: 'bistro/petit', tier: 'frontier' }),
+          worker.request('choices.avoid', { route: 'unknown/route', tier: 'standard' }),
+          worker.request('choices.limit', { pool: 'unknown', window: 'weekly', stopAt: 80 }),
+          worker.request('choices.limit', { pool: 'bistro', window: 'balance', stopAt: 80 }),
+          worker.request('choices.limit', { pool: 'bistro', window: '5h', stopAt: 80 }),
+          worker.request('choices.limit', { pool: 'bistro', window: 'weekly', stopAt: 0 }),
+          worker.request('choices.limit', { pool: 'bistro', window: 'weekly', stopAt: 101 }),
+          worker.request('choices.remove', { id: 'p1' })
+        ]
+        for (const call of badCalls) {
+          await assert.rejects(() => call, { code: 'invalid_params' })
+        }
+        assert.equal(existsSync(join(folder, 'calls')), false)
+        assert.equal(existsSync(join(folder, 'runs')), false)
+
+        // Failed change keeps old data and does not re-read status.
+        writeFileSync(join(folder, 'fail'), '')
+        const failed = await worker.request('choices.pin', { route: 'bistro/petit', tier: 'standard' })
+        assert.equal(failed.ok, false)
+        assert.deepEqual(failed.state.choices?.pins, [])
+        assert.equal(existsSync(join(folder, 'runs')), false)
+
+        // Success runs the command, then re-reads choices and status.
+        rmSync(join(folder, 'fail'))
+        const updated = {
+          ...choicesOutput,
+          pins: [{ id: 'p1', route: 'bistro/petit', tiers: ['standard'] }]
+        }
+        writeFileSync(join(folder, 'choices.json'), JSON.stringify(updated))
+
+        let before = worker.posts.length
+        const pinned = await worker.request('choices.pin', { route: 'bistro/petit', tier: 'standard' })
+        assert.equal(pinned.ok, true)
+        await posted(worker, before + 2)
+        assert.equal((await worker.request('status.get')).choices?.pins[0].id, 'p1')
+
+        before = worker.posts.length
+        assert.equal((await worker.request('choices.avoid', { route: 'cafe/grand', tier: null })).ok, true)
+        await posted(worker, before + 2)
+
+        before = worker.posts.length
+        assert.equal(
+          (await worker.request('choices.limit', { pool: 'bistro', window: 'weekly', stopAt: 75 })).ok,
+          true
+        )
+        await posted(worker, before + 2)
+
+        writeFileSync(join(folder, 'choices.json'), JSON.stringify(choicesOutput))
+        before = worker.posts.length
+        assert.equal((await worker.request('choices.remove', { id: 'p1' })).ok, true)
+        await posted(worker, before + 2)
+        assert.deepEqual((await worker.request('status.get')).choices?.pins, [])
+
+        assert.deepEqual(
+          readFileSync(join(folder, 'calls'), 'utf8').trim().split('\n'),
+          [
+            'choices pin bistro/petit --tier standard --json',
+            'choices pin bistro/petit --tier standard --json',
+            'choices avoid --route cafe/grand --json',
+            'choices limit bistro --window weekly --stop-at 75 --json',
+            'choices remove p1 --json'
+          ]
+        )
       }
     )
   })
