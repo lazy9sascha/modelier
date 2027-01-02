@@ -30,6 +30,7 @@ const data: Status = {
     },
     {
       pool: 'bistro',
+      plan: 'club',
       grade: 'GREEN',
       expiring: true,
       unmetered: false,
@@ -53,6 +54,7 @@ const data: Status = {
     // A free model and a paid model with the same long name.
     cell('fast', 'coding', {
       route: 'grocer/free',
+      pool: 'grocer',
       model: 'grocer/greengrocer-v4.1-flash-free',
       grade: 'AMBER'
     }),

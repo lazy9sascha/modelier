@@ -593,7 +593,8 @@ Both functions return `{"readings": [], "problems": [], "withheld": []}`. A prob
 - **Withheld usage.** `withheld` is a sorted list of distinct pool IDs without a final reading whose provider supplied usage data. Any non-null `session`, `weekly`, `monthly` or `buckets` value counts, including malformed values and empty lists, regardless of status. A status alone or an absent provider supplies no usage data.
 - **Provider scope.** A pool belongs to a provider if its ID equals the normalized provider ID or starts with that ID followed by `_`. For example, data for `bistro` covers `bistro_tea` even if only a different bucket has a reading. If any entry with usage data has a missing or invalid provider name, all pools without a final reading are withheld. Standalone `parse_usage` can check only the provider and bucket pool IDs identifiable in the input.
 - **Status.** If `status` is not `ok`, the pool has no readings and the problem `unavailable`. The status `fetching` gives the problem `missing`, because a second run can help. A provider with the status `ok` and without a window also has the problem `missing`.
-- **Privacy.** The result contains only the fields of a normalized reading and the reasons in this section. Never copy an email, an account ID, a plan, an error text or a description. An exception that these functions make does not contain a part of the output, and has no cause. Python adds an exception that the caller handles at that time. That exception belongs to the caller. `read_usage` never lets an exception of the decoder out.
+- **Plans.** Read only `planType` on the provider entry for the plan. Accept 1 to 24 ASCII letters, digits, spaces, `+`, `-` and `_`, with no initial or final space. Ignore other values without a usage problem. The optional `plans` object maps pool IDs to plan names. Each bucket pool inherits its provider's plan. If valid values for a pool differ, including across attempts, use `null`.
+- **Privacy.** Return only the readings, withheld pool IDs, problems and permitted plans in this section. Never copy an email, an account ID, an error text or a description. An exception that these functions make does not contain a part of the output, and has no cause. Python adds an exception that the caller handles at that time. That exception belongs to the caller. `read_usage` never lets an exception of the decoder out.
 
 `read_usage` runs the command and calls `parse_usage`. `pools` contains the pool IDs that the policy uses and that have quota. The result has only these pools. `pools` is a list, a tuple or a set of strings. Each other type raises `ValueError`.
 
@@ -1202,7 +1203,7 @@ Text output has one line per pool with its grade and reason, then one line per c
   "schema": 1,
   "time": "2030-01-01T00:00:00Z",
   "pools": [
-    {"pool": "bistro", "grade": "GREEN", "expiring": false, "pace": null,
+    {"pool": "bistro", "plan": "club", "grade": "GREEN", "expiring": false, "pace": null,
      "unmetered": false, "reason": "5h 8%",
      "windows": [{"window": "5h", "used_pct": 8.0, "resets_at": null}]}
   ],
@@ -1218,10 +1219,11 @@ Text output has one line per pool with its grade and reason, then one line per c
 ```
 
 - `pools` lists all referenced pools, including unmetered pools, in ascending order by ID. Use the same grade as the router. `pace` is the pool's `pace_state` or `null`. A window has `used_pct` and `resets_at`, each of which can be `null`. Times are UTC to whole seconds.
+- Each pool in `status --json` has a `plan` string or `null` if unavailable or conflicting. Plans are for display only. They have no effect on grades, scores, routing or exit status. Omit them from text output, CLI `route` and MCP `route`.
 - `cells` lists each policy cell once in policy order. Each entry has the fields of the [route result](#route-function) except `schema`. The whole response has one `schema` and one `usage_problems` list.
 - A fallback cell keeps the label `*`. Evaluate it for `general` if that domain uses the fallback. Otherwise use the first domain in the policy module's domain list that uses the fallback. If every domain has its own cell, evaluate the fallback alone for `general`. To apply the rules for a specific domain, request a route for that domain.
 - Exit 0 if any cell has a primary route. Exit 3 if all primary routes are `null`. An input error gives exit 2 and one line on standard error.
-- Both commands show policy labels as `route` does. They omit configuration paths, Orca account data and exception details from errors and results.
+- Both commands show policy labels as `route` does. They omit configuration paths, all other Orca account data and exception details from errors and results.
 
 ## MCP
 

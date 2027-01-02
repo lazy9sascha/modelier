@@ -176,7 +176,8 @@ def _pool(settings, name, usage, now):
     windows = [{"window": key, "used_pct": window["used_pct"], "resets_at": _utc(window["reset_ts"])}
                for key, window in grade["windows"].items()]
     return {
-        "pool": name, "grade": grade["grade"], "expiring": grade["expiring"],
+        "pool": name, "plan": usage.get("plans", {}).get(name),
+        "grade": grade["grade"], "expiring": grade["expiring"],
         "pace": grade["pace_state"], "unmetered": settings["pools"][name]["unmetered"],
         "reason": "no reading" if withheld else grade["reason"], "windows": windows,
     }

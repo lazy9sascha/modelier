@@ -22,6 +22,7 @@ test('refuses a wrong type and an unknown grade', () => {
     'route grade is unknown': (v) => (primary(v).grade = 'BLUE'),
     'expiring is a text': (v) => (pool(v).expiring = 'no'),
     'unmetered is a text': (v) => (pool(v).unmetered = 'true'),
+    'plan is a number': (v) => (pool(v).plan = 1),
     'pace is a number': (v) => (pool(v).pace = 1),
     'pool reason is null': (v) => (pool(v).reason = null),
     'used_pct is a text': (v) => (window(v).used_pct = '99'),
@@ -131,6 +132,7 @@ test('gives the next leader and then the alternatives, with the fields that show
     {
       route: 'bistro/chef',
       agent: 'bistro-cli',
+      pool: 'bistro',
       model: 'bistro-grand',
       effort: 'high',
       grade: 'GREEN'
@@ -138,6 +140,7 @@ test('gives the next leader and then the alternatives, with the fields that show
     {
       route: 'cellar/sommelier',
       agent: 'bistro-cli',
+      pool: 'bistro',
       model: 'cellar-reserve',
       effort: 'high',
       grade: 'AMBER'

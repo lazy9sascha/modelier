@@ -363,6 +363,39 @@ const pool = (name: string, grade: string, change: Partial<Pool> = {}): Pool => 
 const bars = (view: TestPanel) =>
   view.findAll({ type: 'Progress' }).map((bar) => [bar.label, bar.props.value])
 
+test('uses the main pool and plan on model cards and usage titles', async () => {
+  const raw = {
+    ...output,
+    pools: [
+      { ...output.pools[0], plan: 'plus XL' },
+      { ...output.pools[0], pool: 'market', plan: 'club' },
+      { ...output.pools[0], pool: 'grocer Free', plan: 'free' }
+    ]
+  }
+  const view = await show({
+    data: parseStatus(JSON.stringify(raw)),
+    leaders: [{ ...leaders[0], pool: 'market' }]
+  })
+  assert.match(cards(view)[0].text, /market · Club/)
+  assert.match(cards(view)[1].text, /bistro · Plus XL/)
+  await usage(view)
+  assert.deepEqual(titles(view), ['bistro · Plus XL', 'market · Club', 'grocer Free'])
+  assertClean(view)
+})
+
+test('shows pool names with an older status without plans', async () => {
+  const view = await show()
+  const labels = view.findAll({ type: 'Text' }).filter((text) => text.text === 'bistro')
+  assert.equal(labels.length, 2)
+  for (const label of labels) {
+    assert.equal(label.props.muted, true)
+    assert.equal(label.props.size, 'sm')
+  }
+  await usage(view)
+  assert.deepEqual(titles(view), ['bistro'])
+  assertClean(view)
+})
+
 test('shows a card for each pool with the percentage that is left, and RED pools last', async () => {
   const windows = [
     { window: '5h', usedPct: -5, resetsAt: null },
@@ -586,6 +619,7 @@ function atLimits() {
   const pools = numbered(LIMITS.pools, (i) => ({
     ...output.pools[0],
     pool: longest(i),
+    plan: 'a'.repeat(24),
     grade: 'UNKNOWN',
     expiring: true,
     windows: numbered(i === 1 ? LIMITS.windows : 0, (j) => ({
@@ -614,6 +648,7 @@ function atLimits() {
 
 const longLeaders = numbered(LIMITS.routes + 1, (i) => ({
   route: longest(i),
+  pool: longest(i),
   agent: longest(i),
   model: longest(i),
   effort: longest(i),

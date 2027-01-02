@@ -134,11 +134,19 @@ def read_sources(pools, required, *, commands, orca, max_age, files=(), run=read
         withheld.update(pools)
 
     remaining = {p: required[p] for p in required if p not in covered}
-    usage = read_live(pools, remaining, orca=orca, max_age=max_age)
+    # read_live merges only readings and problems. Keep Orca's display metadata separately.
+    plans = {}
+
+    def read_orca(*args, **kwargs):
+        result = orca(*args, **kwargs)
+        plans.update(result.get("plans", {}))
+        return result
+
+    usage = read_live(pools, remaining, orca=read_orca if orca else None, max_age=max_age)
     readings.extend(usage["readings"])
     problems.extend(usage["problems"])
     withheld.update(usage["withheld"])
-    return {"readings": readings, "problems": problems, "withheld": withheld}
+    return {"readings": readings, "problems": problems, "withheld": withheld, "plans": plans}
 
 
 def decode_usage(content):

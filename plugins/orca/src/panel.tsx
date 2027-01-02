@@ -110,6 +110,19 @@ function tiers(cells: Cell[]): [string, Cell[]][] {
   return [...found].filter(([, members]) => members.length > 0)
 }
 
+type Subscription = (pool: string) => string
+
+function subscriptions(pools: Pool[]): Subscription {
+  const label = poolNames(pools.map((pool) => pool.pool))
+  const plans = new Map(pools.map(({ pool, plan }) => [pool, plan]))
+  return (id) => {
+    const name = label(id)
+    const plan = plans.get(id)
+    if (!plan || (' ' + name.toLowerCase()).endsWith(' ' + plan.toLowerCase())) return name
+    return `${name} · ${plan[0].toUpperCase()}${plan.slice(1)}`
+  }
+}
+
 type Names = (model: Model) => string
 
 function names(t: Words, data: Status, leaders: Leader[]): Names {
@@ -156,13 +169,24 @@ function Chosen({
   )
 }
 
-function LeaderCard({ t, name, leaders }: { t: Words; name: Names; leaders: Leader[] }) {
+function LeaderCard({
+  t,
+  name,
+  leaders,
+  subscription
+}: {
+  t: Words
+  name: Names
+  leaders: Leader[]
+  subscription: Subscription
+}) {
   const [first, next] = leaders
   return (
     <Card title={t.leader}>
       {first ? (
         <Stack gap="xs">
           <Chosen t={t} name={name} route={first} />
+          <Text muted size="sm">{subscription(first.pool)}</Text>
           {next && <Text size="sm">{`${t.nextLeader}${name(next)}`}</Text>}
         </Stack>
       ) : (
@@ -299,7 +323,19 @@ const fromQuota = (reason: string): boolean =>
   reason.startsWith('vetoed_by_') ||
   reason.startsWith('limited_by_')
 
-function TierCard({ t, name, tier, cells }: { t: Words; name: Names; tier: string; cells: Cell[] }) {
+function TierCard({
+  t,
+  name,
+  tier,
+  cells,
+  subscription
+}: {
+  t: Words
+  name: Names
+  tier: string
+  cells: Cell[]
+  subscription: Subscription
+}) {
   const find = (domain: string) => cells.find((cell) => cell.domain === domain)
   const main = find('coding') ?? find('*')
   const next = main?.alternatives[0]
@@ -314,6 +350,7 @@ function TierCard({ t, name, tier, cells }: { t: Words; name: Names; tier: strin
           </Text>
         )}
         {main?.primary && <Chosen t={t} name={name} route={main.primary} />}
+        {main?.primary && <Text muted size="sm">{subscription(main.primary.pool)}</Text>}
         {main && !main.primary && (
           <Text tone="warning" size="sm">
             {t.noRoute}
@@ -421,6 +458,7 @@ export default function Panel() {
   const failed = read(lost)
   const loading = !failed && (current?.loading ?? true)
   const name = data ? names(t, data, leaders ?? []) : fullName
+  const subscription = subscriptions(data?.pools ?? [])
   const age = failed || current?.error ? t.oldData : t.read
 
   return (
@@ -488,9 +526,11 @@ export default function Panel() {
                   {t.priorityFailed}
                 </Text>
               )}
-              {leaders && <LeaderCard t={t} name={name} leaders={leaders} />}
+              {leaders && (
+                <LeaderCard t={t} name={name} leaders={leaders} subscription={subscription} />
+              )}
               {tiers(data.cells).map(([tier, cells]) => (
-                <TierCard t={t} name={name} tier={tier} cells={cells} />
+                <TierCard t={t} name={name} tier={tier} cells={cells} subscription={subscription} />
               ))}
               {data.cells.length === 0 && (
                 <Text muted size="sm">
@@ -502,11 +542,7 @@ export default function Panel() {
           <Tab value="usage" label={t.usage}>
             <Stack gap="sm">
               {redLast(data.pools).map((pool) => (
-                <PoolCard
-                  t={t}
-                  pool={pool}
-                  title={poolNames(data.pools.map((each) => each.pool))(pool.pool)}
-                />
+                <PoolCard t={t} pool={pool} title={subscription(pool.pool)} />
               ))}
               {data.pools.length === 0 && (
                 <Text muted size="sm">

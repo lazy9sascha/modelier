@@ -12,6 +12,8 @@ See the quota you have left and the model to use for each task, in a side panel 
 - **Status bar:** the model for ordinary code. Press it to read again.
 - **Tools for agents (an MCP server):** the agents that Orca starts can ask modelier for a model before they start a worker.
 
+Below each recommended model, the panel shows its main quota pool and the plan name, for example `bistro · Club`. The Usage tab uses the same title. If Orca or an older modelier gives no plan, you see only the pool name.
+
 The panel is in Korean when the language of Orca is Korean, or else in English. The plugin never blocks or starts an agent.
 
 ## Setup

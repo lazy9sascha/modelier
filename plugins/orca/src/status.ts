@@ -91,6 +91,7 @@ function pool(value: unknown): Pool {
   text(item.reason)
   return {
     pool: text(item.pool),
+    plan: orNull(item.plan ?? null, text),
     grade: grade(item.grade),
     expiring: flag(item.expiring),
     unmetered: flag(item.unmetered),
@@ -101,12 +102,12 @@ function pool(value: unknown): Pool {
 function route(value: unknown): Route {
   const item = object(value)
   text(item.vendor)
-  text(item.pool)
   number(item.score)
   flag(item.blind)
   flag(item.overflow)
   return {
     route: text(item.route),
+    pool: text(item.pool),
     agent: text(item.agent),
     model: text(item.model),
     effort: orNull(item.effort, text),
@@ -146,11 +147,11 @@ function problem(value: unknown): Problem {
 function leader(value: unknown): Leader {
   const item = object(value)
   text(item.vendor)
-  text(item.pool)
   flag(item.emergency)
   text(item.reason)
   return {
     route: text(item.route),
+    pool: text(item.pool),
     agent: text(item.agent),
     model: text(item.model),
     effort: orNull(item.effort, text),

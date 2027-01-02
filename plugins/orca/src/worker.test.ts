@@ -295,6 +295,7 @@ if (process.platform !== 'win32') {
   function mostLeaders() {
     const leader = (i: number) => ({
       ...leaderOutput.next,
+      pool: long(i),
       route: long(i),
       agent: long(i),
       model: long(i),
@@ -309,7 +310,7 @@ if (process.platform !== 'win32') {
     const [pool] = output.pools
     return {
       ...output,
-      pools: numbered(LIMITS.pools, () => ({ ...pool, windows: [pool.windows[0]] })),
+      pools: numbered(LIMITS.pools, () => ({ ...pool, plan: 'x'.repeat(24), windows: [pool.windows[0]] })),
       cells: numbered(LIMITS.cells, () => ({
         ...cell,
         warnings: numbered(LIMITS.warnings, () => 'w'),

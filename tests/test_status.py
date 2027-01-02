@@ -52,6 +52,15 @@ class StatusCase(unittest.TestCase):
         self.clock = timer.start()
         self.addCleanup(timer.stop)
 
+    def test_plan_only_changes_json_pool(self):
+        old = status.status(self.policy)
+        self.usage["plans"] = {"vine": "club", "gate": None}
+        current = status.status(self.policy)
+        self.assertEqual(list(status.lines(old)), list(status.lines(current)))
+        self.assertTrue(all(pool["plan"] is None for pool in old["pools"]))
+        old["pools"][-1]["plan"] = "club"
+        self.assertEqual(current, old)
+
     def test_required_windows_go_to_the_reader(self):
         self.policy["settings"]["pools"]["gate"]["required_windows"] = ["weekly"]
         status.status(self.policy)
@@ -71,12 +80,12 @@ class StatusCase(unittest.TestCase):
         rows = result["pools"]
         self.assertEqual([p["pool"] for p in rows], ["basket", "gate", "grove", "leaf", "seed", "shade", "vine"])
         self.assertEqual(rows[-1], {
-            "pool": "vine", "grade": "GREEN", "expiring": True, "pace": "UNDER",
+            "pool": "vine", "plan": None, "grade": "GREEN", "expiring": True, "pace": "UNDER",
             "unmetered": False, "reason": "weekly 92% expiring",
             "windows": [{"window": "weekly", "used_pct": 92, "resets_at": "2030-01-01T01:00:00Z"}],
         })
         self.assertEqual(rows[2], {
-            "pool": "grove", "grade": "GREEN", "expiring": False, "pace": None,
+            "pool": "grove", "plan": None, "grade": "GREEN", "expiring": False, "pace": None,
             "unmetered": True, "reason": "unmetered", "windows": [],
         })
         cells = result["cells"]

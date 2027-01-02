@@ -16,6 +16,7 @@ from modelier.grade import _MAX_MINUTES, _MAX_RESET, _number, _positive
 _WINDOWS = ("session", "weekly", "monthly")
 _ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _NAME = re.compile(r"(?! *\Z)[A-Za-z0-9 _-]{1,64}")
+_PLAN = re.compile(r"(?! )[A-Za-z0-9 +_-]{1,24}(?<! )")
 _TIMEOUT = 20
 _RETRY_DELAY = 5
 
@@ -89,7 +90,8 @@ def _bad_bucket_pools(entries):
 def parse_usage(data) -> dict:
     """Convert the decoded output of `orca account list --json`."""
     usage = _parse_usage(data, None)
-    return {key: usage[key] for key in ("readings", "withheld", "problems")}
+    result = {key: usage[key] for key in ("readings", "withheld", "problems")}
+    return _with_plans(result, [usage], None)
 
 
 def _parse_usage(data, requested):
@@ -115,9 +117,13 @@ def _parse_usage(data, requested):
     blocked = set(defective)
     problems = {(pool, "bad_value") for pool in blocked}
     faults = set()  # Problems of a value that no reading shows.
+    plans = {}
     families = {}  # The pool of each provider and the pools of its buckets.
     known = set()
     for pool, entry in entries:
+        plan = entry.get("planType")
+        if _permitted(_PLAN, plan):
+            plans.setdefault(pool, set()).add(plan)
         known.add(pool)
         family = families.setdefault(pool, {pool})
         buckets = entry.get("buckets")
@@ -161,6 +167,7 @@ def _parse_usage(data, requested):
         "withheld": sorted(missing),
         "problems": [{"pool": pool, "reason": reason}
                      for pool, reason in sorted(problems | faults)],
+        "plans": plans,
         "defective": defective, "faults": faults, "families": families,
     }
 
@@ -199,6 +206,25 @@ def _window_problems(rows, max_age, now):
     return found
 
 
+def _with_plans(result, outputs, pools):
+    """Keep display metadata separate from readings, including across retries."""
+    # A provider can give its plan in one attempt and its buckets in another.
+    families = {}
+    for output in outputs:
+        for provider, family in output["families"].items():
+            families.setdefault(provider, set()).update(family)
+    values = {}
+    for output in outputs:
+        for provider, plans in output["plans"].items():
+            family = families[provider]
+            for pool in family if pools is None else family & pools:
+                values.setdefault(pool, set()).update(plans)
+    if values:
+        result["plans"] = {pool: next(iter(names)) if len(names) == 1 else None
+                           for pool, names in values.items()}
+    return result
+
+
 def _combine(outputs, pools, required, max_age, now):
     """Put the readings of all outputs together and find the problems that stay."""
     last = outputs[-1]
@@ -233,7 +259,7 @@ def _combine(outputs, pools, required, max_age, now):
                 found = {"unavailable" if pool.startswith(unavailable) else "missing"}
         order = ("bad_value", "too_old", "missing", "unavailable")
         problems += [{"pool": pool, "reason": reason} for reason in order if reason in found]
-    return {"readings": readings, "problems": problems}
+    return _with_plans({"readings": readings, "problems": problems}, outputs, set(pools))
 
 
 def read_usage(pools, *, max_age=1800, required_windows=None, run=None, clock=time.time,

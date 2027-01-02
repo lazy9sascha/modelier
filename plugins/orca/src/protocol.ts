@@ -7,6 +7,7 @@ export const isPriority = (value: unknown): value is Priority =>
 
 export type Route = {
   route: string
+  pool: string
   agent: string
   model: string
   effort: string | null
@@ -28,6 +29,7 @@ export type Cell = {
 export type Window = { window: string; usedPct: number | null; resetsAt: number | null }
 
 export type Pool = {
+  plan?: string | null
   pool: string
   grade: string
   /** The quota ends soon, so the grade can be GREEN with a high use. */
@@ -43,6 +45,7 @@ export type Status = { pools: Pool[]; cells: Cell[]; problems: Problem[] }
 /** A route that can lead. It does not say who leads now. */
 export type Leader = {
   route: string
+  pool: string
   agent: string
   model: string
   effort: string | null
