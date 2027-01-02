@@ -1,7 +1,8 @@
 // Reads the objects of `modelier status --json` and `modelier leader --json`. It refuses a wrong
 // type, also in a field that the plugin does not show, and copies only the fields that the plugin
 // shows.
-import type { Cell, Leader, Pool, Problem, Rejected, Route, Status, Window } from './protocol.ts'
+import { isPriority, type Cell, type Leader, type Pool, type Priority, type Problem } from './protocol.ts'
+import type { Rejected, Route, Status, Window } from './protocol.ts'
 
 export class UnknownSchema extends Error {}
 export class TooMuch extends Error {}
@@ -194,4 +195,12 @@ export function parseStatus(json: string): Status {
     cells: list(data.cells, LIMITS.cells).map(cell),
     problems: list(data.usage_problems, LIMITS.problems).map(problem)
   }
+}
+
+/** The saved priority, or `balance` when the file has none. */
+export function parsePriority(json: string): Priority {
+  const data = output(json)
+  if (data.priority === undefined) return 'balance'
+  if (!isPriority(data.priority)) throw new Error('priority')
+  return data.priority
 }

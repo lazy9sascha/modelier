@@ -2,8 +2,8 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, test } from 'orca/testing'
-import { leaderOutput, output } from './fixture.ts'
-import { readLeaders, readStatus, type ReadResult } from './read.ts'
+import { choicesOutput, leaderOutput, output } from './fixture.ts'
+import { readLeaders, readPriority, readStatus, setPriority, type ReadResult } from './read.ts'
 
 const folders: string[] = []
 afterEach(() => {
@@ -217,4 +217,31 @@ shellTest('reads the leaders, also with exit 3', async () => {
 shellTest('gives an error for a modelier or a policy without leaders', async () => {
   assert.equal(errorOf(await readLeaders(fake('exit 2', 'leader')))?.kind, 'failed')
   assert.equal(errorOf(await readLeaders(fake(print(output), 'leader')))?.kind, 'bad_data')
+})
+
+shellTest('reads the priority from choices, and defaults to balance when absent', async () => {
+  const saved = await readPriority(fake(print({ ...choicesOutput, priority: 'saving' }), 'choices'))
+  assert.deepEqual(saved, { data: 'saving' })
+
+  const { priority: _, ...without } = choicesOutput
+  const fallback = await readPriority(fake(print(without), 'choices'))
+  assert.deepEqual(fallback, { data: 'balance' })
+
+  assert.equal(errorOf(await readPriority(fake('exit 2', 'choices')))?.kind, 'failed')
+})
+
+shellTest('sets the priority without a shell and reports failures', async () => {
+  for (const priority of ['performance', 'balance', 'saving'] as const) {
+    const reply = { schema: 1, action: 'priority', file: 'choices.json', priority }
+    const result = await setPriority(fake(print(reply), `choices priority ${priority}`), priority)
+    assert.deepEqual(result, { data: priority })
+  }
+  const fail = fake('echo "/home/chef/choices.json" >&2\nexit 2', 'choices priority saving')
+  assert.deepEqual(errorOf(await setPriority(fail, 'saving')), {
+    kind: 'failed',
+    message: 'modelier stopped with exit code 2.',
+    value: 2
+  })
+  const slow = fake('sleep 5', 'choices priority saving')
+  assert.equal(errorOf(await setPriority(slow, 'saving', { timeoutMs: 200 }))?.kind, 'timeout')
 })

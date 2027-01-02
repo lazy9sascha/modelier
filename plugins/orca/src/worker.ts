@@ -2,8 +2,8 @@
 // The status shows as soon as it is there. The leaders follow when their command ends.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { BAR_ITEM, barItem } from './bar.ts'
-import type { Leader, State, Status } from './protocol.ts'
-import { readLeaders, readStatus, TOO_MUCH, type ReadResult } from './read.ts'
+import { isPriority, type Leader, type State, type Status } from './protocol.ts'
+import { readLeaders, readPriority, readStatus, setPriority, TOO_MUCH, type ReadResult } from './read.ts'
 import { fits } from './size.ts'
 
 const DEFAULT_MINUTES = 10
@@ -13,7 +13,9 @@ const MAX_MINUTES = 1440
 let stop = (): void => {}
 
 export default function activate(orca: OrcaWorkerApi): void {
-  const state: State = { data: null, leaders: null, readAt: null, error: null, loading: false }
+  const state: State = {
+    data: null, leaders: null, priority: null, readAt: null, error: null, loading: false
+  }
   const abort = new AbortController()
   /** One for each leader command that runs. */
   const leaderRuns = new Set<AbortController>()
@@ -22,6 +24,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   let timer: ReturnType<typeof setTimeout> | undefined
   let running = false
   let again = false
+  let changing = false
 
   async function setting(key: string): Promise<unknown> {
     try {
@@ -86,8 +89,13 @@ export default function activate(orca: OrcaWorkerApi): void {
       const leaders = readLeaders(path, { signal: run.signal }).finally(() =>
         leaderRuns.delete(run)
       )
-      const answer = await readStatus(path, { signal: abort.signal })
+      const [answer, choice] = await Promise.all([
+        readStatus(path, { signal: abort.signal }),
+        readPriority(path, { signal: abort.signal })
+      ])
       if (abort.signal.aborted) return
+      if (again) continue
+      state.priority = 'data' in choice ? choice.data : null
       const result = 'data' in answer && !fits(answer.data) ? TOO_MUCH : answer
       if ('data' in result) {
         shownRun?.abort()
@@ -114,6 +122,22 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('status.read', () => {
     void read()
     return { ...state }
+  })
+  orca.panels.handle('priority.set', async (input) => {
+    const value = typeof input === 'object' && input !== null ? (input as { priority?: unknown }).priority : undefined
+    if (!isPriority(value)) throw Object.assign(new Error('Invalid priority.'), { code: 'invalid_params' })
+    if (changing) throw Object.assign(new Error('A priority change is running.'), { code: 'conflict' })
+    changing = true
+    try {
+      const path = await command()
+      if (abort.signal.aborted) return { state: { ...state }, ok: false }
+      const result = await setPriority(path, value, { signal: abort.signal })
+      if (!('data' in result)) return { state: { ...state }, ok: false }
+      state.priority = result.data
+      if (running) again = true
+      else void read()
+      return { state: { ...state }, ok: true }
+    } finally { changing = false }
   })
   orca.commands.register('read', () => {
     void read()

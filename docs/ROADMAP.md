@@ -136,7 +136,7 @@ The panel of the Orca plugin must be clear for a person who never reads the poli
 2. The user can pin a model to a task level and select a mode. Modelier saves these selections in a separate file, so a new policy does not remove them.
 3. The user can add a service in the panel: a subscription, a prepaid credit or a monthly budget. OpenRouter and DeepSeek come first. The API key stays in the encrypted storage of Orca.
 
-Priority selection is complete. Use `modelier choices priority VALUE` to set it. Adding the panel button remains an open task.
+Priority selection and its panel button are complete. Use the panel or `modelier choices priority VALUE` to set it.
 
 | Priority | Selection |
 |---|---|

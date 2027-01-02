@@ -1,5 +1,10 @@
 // The panel <-> worker contract, and the parts of the `modelier` output that both read.
 
+export const PRIORITIES = ['performance', 'balance', 'saving'] as const
+export type Priority = (typeof PRIORITIES)[number]
+export const isPriority = (value: unknown): value is Priority =>
+  typeof value === 'string' && (PRIORITIES as readonly string[]).includes(value)
+
 export type Route = {
   route: string
   agent: string
@@ -62,6 +67,8 @@ export type State = {
    * runs, after it failed, or if the answer to the panel would be too large with them.
    */
   leaders: Leader[] | null
+  /** Present priority from `modelier choices --json`, or null if that command failed. */
+  priority: Priority | null
   /** When `data` was read, in milliseconds. */
   readAt: number | null
   error: ReadError | null
@@ -74,6 +81,8 @@ declare module 'orca' {
     'status.get': { output: State }
     /** Starts a read, if none runs, and answers the state now. */
     'status.read': { output: State }
+    /** Changes the priority and starts a status read when it succeeds. */
+    'priority.set': { input: { priority: Priority }; output: { state: State; ok: boolean } }
   }
   interface PluginPanelEvents {
     /** A read ended. The panel then asks for the state, which can be larger than a post. */

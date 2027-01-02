@@ -68,3 +68,15 @@ export const leaderOutput = {
   rejected: [] as unknown[],
   usage_problems: [] as unknown[]
 }
+
+/** The object that `modelier choices --json` writes. */
+export const choicesOutput = {
+  schema: 1,
+  action: 'show',
+  file: 'choices.json',
+  priority: 'balance',
+  pins: [] as unknown[],
+  avoid: [] as unknown[],
+  limits: [] as unknown[],
+  notes: [] as unknown[]
+}

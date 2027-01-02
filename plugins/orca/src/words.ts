@@ -40,6 +40,13 @@ const en = {
   sections: 'Sections',
   models: 'Models',
   usage: 'Usage',
+  priority: 'Priority',
+  priorities: {
+    performance: { label: 'Performance', description: 'The best model first' },
+    balance: { label: 'Balance', description: 'The model and the quota left count together' },
+    saving: { label: 'Saving', description: 'Free models first' }
+  },
+  priorityFailed: 'Could not change the priority.',
 
   leader: 'Leader',
   noLeader: 'No leader is available.',
@@ -139,6 +146,13 @@ const ko: Words = {
   sections: '구분',
   models: '배정',
   usage: '사용량',
+  priority: '우선순위',
+  priorities: {
+    performance: { label: '성능', description: '가장 좋은 모델 먼저' },
+    balance: { label: '균형', description: '모델과 남은 사용량을 함께 봅니다' },
+    saving: { label: '절약', description: '무료 모델 먼저' }
+  },
+  priorityFailed: '우선순위를 바꾸지 못했습니다.',
 
   leader: '리더',
   noLeader: '지금 쓸 수 있는 리더가 없습니다.',

@@ -28,7 +28,8 @@ import {
   type Tone
 } from 'orca'
 import { fullName, modelNames, poolName, poolNames, reasonText, type Model } from './names.ts'
-import type { Cell, Leader, Pool, ReadError, Route, State, Status, Window } from './protocol.ts'
+import { PRIORITIES, type Cell, type Leader, type Pool, type Priority, type ReadError } from './protocol.ts'
+import type { Route, State, Status, Window } from './protocol.ts'
 import { gradeText, problemText, tierText, windowText, words, type Words } from './words.ts'
 
 const state = atom<State | null>(null)
@@ -40,13 +41,32 @@ const tab = atom('models')
 const opened = atom<string | null>(null)
 /** The key of a cell, not of a group: a new read can move the cell to a different group. */
 const selected = atom<string | null>(null)
+const changing = atom(false)
+const priorityError = atom(false)
 
 async function ask(name: 'status.get' | 'status.read'): Promise<void> {
+  if (name === 'status.read') set(priorityError, false)
   try {
     set(state, await plugin.request(name))
     set(lost, false)
   } catch {
     set(lost, true)
+  }
+}
+
+async function choose(value: string): Promise<void> {
+  if (value === read(state)?.priority) return
+  set(changing, true)
+  set(priorityError, false)
+  try {
+    const result = await plugin.request('priority.set', { priority: value as Priority })
+    set(state, result.state)
+    set(lost, false)
+    set(priorityError, !result.ok)
+  } catch {
+    set(lost, true)
+  } finally {
+    set(changing, false)
   }
 }
 
@@ -454,6 +474,20 @@ export default function Panel() {
         <Tabs label={t.sections} value={read(tab)} onChange={(value) => set(tab, value)}>
           <Tab value="models" label={t.models}>
             <Stack gap="sm">
+              {current?.priority && (
+                <RadioGroup
+                  label={t.priority}
+                  value={current.priority}
+                  disabled={read(changing) || loading}
+                  options={PRIORITIES.map((key) => ({ value: key, ...t.priorities[key] }))}
+                  onChange={(next) => void choose(next)}
+                />
+              )}
+              {current?.priority && read(priorityError) && (
+                <Text tone="warning" size="sm">
+                  {t.priorityFailed}
+                </Text>
+              )}
               {leaders && <LeaderCard t={t} name={name} leaders={leaders} />}
               {tiers(data.cells).map(([tier, cells]) => (
                 <TierCard t={t} name={name} tier={tier} cells={cells} />

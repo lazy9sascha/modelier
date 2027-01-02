@@ -68,6 +68,7 @@ function scenario(state: Partial<State>) {
       'status.get': {
         data: null,
         leaders: null,
+        priority: null,
         readAt: null,
         error: null,
         loading: false,
@@ -79,7 +80,7 @@ function scenario(state: Partial<State>) {
 
 export default defineCheck({
   reading: scenario({ loading: true }),
-  read: scenario({ data, leaders, readAt: READ_AT }),
+  read: scenario({ data, leaders, priority: 'balance', readAt: READ_AT }),
   withoutLeaders: scenario({ data, readAt: READ_AT }),
   missing: scenario({
     error: { kind: 'not_found', message: 'The modelier command was not found.' }

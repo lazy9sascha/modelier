@@ -2,8 +2,8 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
-import { leaderOutput, output } from './fixture.ts'
-import type { State } from './protocol.ts'
+import { choicesOutput, leaderOutput, output } from './fixture.ts'
+import type { Priority, State } from './protocol.ts'
 import { LIMITS } from './status.ts'
 import * as main from './worker.ts'
 
@@ -40,9 +40,11 @@ async function run(
   writeFileSync(join(folder, 'status.json'), JSON.stringify(output))
   writeFileSync(join(folder, 'big.json'), JSON.stringify(output))
   writeFileSync(join(folder, 'leader.json'), JSON.stringify(leaderOutput))
-  // `body` is the status command. The leader command fails without its file.
+  writeFileSync(join(folder, 'choices.json'), JSON.stringify(choicesOutput))
+  // `body` is the status command. The leader and choices commands fail without their files.
   const leader = `[ "$1" = leader ] && { cat "${folder}/leader.json" || exit 2; exit 0; }`
-  writeFileSync(file, `#!/bin/sh\n${leader}\n${body(folder)}\n`)
+  const choices = `[ "$1" = choices ] && { cat "${folder}/choices.json" || exit 2; exit 0; }`
+  writeFileSync(file, `#!/bin/sh\n${leader}\n${choices}\n${body(folder)}\n`)
   chmodSync(file, 0o755)
   const worker = await mountWorker(main, { host: mockHost({ settings: { command: file } }) })
   try {
@@ -64,6 +66,7 @@ if (process.platform !== 'win32') {
         const state = await worker.request('status.get')
         assert.equal(state.data?.cells[0].primary?.model, 'bistro-petit')
         assert.equal(state.leaders?.length, 2)
+        assert.equal(state.priority, 'balance')
         assert.equal(state.error, null)
         assert.equal(state.loading, false)
         const post = { event: 'status.changed', payload: {} }
@@ -404,5 +407,130 @@ if (process.platform !== 'win32') {
       assert.equal(state.error?.cause, 'too_much')
       assert.equal(state.data?.cells.length, 1)
     })
+  })
+
+  void test('reads the priority, defaults without the field, and hides it on failure', async () => {
+    await run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await posted(worker, 2)
+        const { priority: _, ...without } = choicesOutput
+        writeFileSync(join(folder, 'choices.json'), JSON.stringify(without))
+        await worker.request('status.read')
+        await posted(worker, 4)
+        assert.equal((await worker.request('status.get')).priority, 'balance')
+
+        writeFileSync(join(folder, 'choices.json'), JSON.stringify({ ...choicesOutput, priority: 'saving' }))
+        await worker.request('status.read')
+        await posted(worker, 6)
+        assert.equal((await worker.request('status.get')).priority, 'saving')
+
+        rmSync(join(folder, 'choices.json'))
+        await worker.request('status.read')
+        await posted(worker, 8)
+        const state = await worker.request('status.get')
+        assert.equal(state.priority, null)
+        assert.equal(state.data?.cells[0].primary?.model, 'bistro-petit')
+        assert.equal(state.error, null)
+      }
+    )
+  })
+
+  void test('changes priority, re-reads status, keeps old value on failure, and rejects bad values', async () => {
+    await run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await posted(worker, 2)
+        const saved = structuredClone(output)
+        saved.cells[0].primary.model = 'grocer-free'
+        writeFileSync(join(folder, 'saving.json'), JSON.stringify(saved))
+        const script = [
+          '#!/bin/sh',
+          `if [ "$1" = leader ]; then cat "${folder}/leader.json"`,
+          `elif [ "$1 $2" = "choices priority" ]; then`,
+          `  [ -f "${folder}/fail" ] && exit 2`,
+          `  printf '%s' "$3" > "${folder}/p"`,
+          `  printf '{"schema":1,"action":"priority","file":"choices.json","priority":"%s"}' "$3"`,
+          `elif [ "$1" = choices ]; then`,
+          `  p=$(cat "${folder}/p" 2>/dev/null || echo balance)`,
+          `  printf '{"schema":1,"action":"show","file":"choices.json","priority":"%s","pins":[],"avoid":[],"limits":[],"notes":[]}' "$p"`,
+          'else',
+          `  echo status >> "${folder}/runs"`,
+          `  [ "$(cat "${folder}/p" 2>/dev/null)" = saving ] && cat "${folder}/saving.json" || cat "${folder}/status.json"`,
+          'fi'
+        ]
+        writeFileSync(join(folder, 'modelier'), script.join('\n'))
+
+        // Invalid value is rejected without running modelier.
+        await assert.rejects(
+          () => worker.request('priority.set', { priority: 'bogus' as Priority }),
+          { code: 'invalid_params' }
+        )
+        assert.equal(existsSync(join(folder, 'runs')), false)
+
+        // Failure keeps the old priority and does not re-read status.
+        writeFileSync(join(folder, 'fail'), '')
+        const failed = await worker.request('priority.set', { priority: 'saving' })
+        assert.equal(failed.ok, false)
+        assert.equal(failed.state.priority, 'balance')
+        assert.equal(existsSync(join(folder, 'runs')), false)
+
+        // Success updates priority and re-reads status.
+        rmSync(join(folder, 'fail'))
+        const before = worker.posts.length
+        const changed = await worker.request('priority.set', { priority: 'saving' })
+        assert.equal(changed.ok, true)
+        assert.equal(changed.state.priority, 'saving')
+        assert.equal(changed.state.loading, true)
+        await posted(worker, before + 2)
+        const state = await worker.request('status.get')
+        assert.equal(state.priority, 'saving')
+        assert.equal(state.data?.cells[0].primary?.model, 'grocer-free')
+        assert.equal(state.loading, false)
+      }
+    )
+  })
+
+  void test('does not leave old models on screen when priority changes during a status read', async () => {
+    await run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await posted(worker, 2)
+        const saved = structuredClone(output)
+        saved.cells[0].primary.model = 'grocer-free'
+        writeFileSync(join(folder, 'saving.json'), JSON.stringify(saved))
+        const script = [
+          '#!/bin/sh',
+          `if [ "$1" = leader ]; then cat "${folder}/leader.json"`,
+          `elif [ "$1 $2" = "choices priority" ]; then`,
+          `  printf '%s' "$3" > "${folder}/p"`,
+          `  printf '{"schema":1,"action":"priority","file":"choices.json","priority":"%s"}' "$3"`,
+          `elif [ "$1" = choices ]; then`,
+          `  p=$(cat "${folder}/p" 2>/dev/null || echo balance)`,
+          `  printf '{"schema":1,"action":"show","file":"choices.json","priority":"%s","pins":[],"avoid":[],"limits":[],"notes":[]}' "$p"`,
+          'else',
+          `  : > "${folder}/started"`,
+          `  while [ ! -e "${folder}/go" ]; do sleep 0.01; done`,
+          `  [ "$(cat "${folder}/p" 2>/dev/null)" = saving ] && cat "${folder}/saving.json" || cat "${folder}/status.json"`,
+          'fi'
+        ]
+        writeFileSync(join(folder, 'modelier'), script.join('\n'))
+
+        const before = worker.posts.length
+        await worker.request('status.read')
+        await until(() => existsSync(join(folder, 'started')))
+
+        const changed = await worker.request('priority.set', { priority: 'saving' })
+        assert.equal(changed.ok, true)
+        assert.equal(changed.state.loading, true)
+
+        writeFileSync(join(folder, 'go'), '')
+        await posted(worker, before + 2)
+        const state = await worker.request('status.get')
+        assert.equal(state.priority, 'saving')
+        assert.equal(state.data?.cells[0].primary?.model, 'grocer-free')
+        assert.equal(state.loading, false)
+      }
+    )
   })
 }

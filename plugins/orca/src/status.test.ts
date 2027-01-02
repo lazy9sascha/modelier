@@ -1,6 +1,6 @@
 import { assert, test } from 'orca/testing'
-import { leaderOutput, output } from './fixture.ts'
-import { LIMITS, parseLeaders, parseStatus, TooMuch, UnknownSchema } from './status.ts'
+import { choicesOutput, leaderOutput, output } from './fixture.ts'
+import { LIMITS, parseLeaders, parsePriority, parseStatus, TooMuch, UnknownSchema } from './status.ts'
 
 type Loose = any
 
@@ -202,5 +202,24 @@ test('takes a leader object at each limit and refuses one more', () => {
       () => parseLeaders(changedLeaders((v) => change(v, limit + 1))),
       (error) => error instanceof TooMuch
     )
+  }
+})
+
+test('parses priority from choices, defaulting to balance when absent', () => {
+  for (const priority of ['performance', 'balance', 'saving']) {
+    assert.equal(parsePriority(JSON.stringify({ ...choicesOutput, priority })), priority)
+  }
+  const without: Loose = structuredClone(choicesOutput)
+  delete without.priority
+  assert.equal(parsePriority(JSON.stringify(without)), 'balance')
+})
+
+test('refuses an unknown schema or invalid priority in choices', () => {
+  assert.throws(
+    () => parsePriority(JSON.stringify({ ...choicesOutput, schema: 2 })),
+    (error) => error instanceof UnknownSchema
+  )
+  for (const bad of ['fast', null, 1, {}]) {
+    assert.throws(() => parsePriority(JSON.stringify({ ...choicesOutput, priority: bad })))
   }
 })

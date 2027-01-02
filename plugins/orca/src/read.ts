@@ -3,8 +3,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { Leader, ReadError, Status } from './protocol.ts'
-import { parseLeaders, parseStatus, TooMuch, UnknownSchema } from './status.ts'
+import type { Leader, Priority, ReadError, Status } from './protocol.ts'
+import { parseLeaders, parsePriority, parseStatus, TooMuch, UnknownSchema } from './status.ts'
 
 export type ReadResult<T = Status> = { data: T } | { error: ReadError }
 type Failed = { error: ReadError }
@@ -84,16 +84,28 @@ function outcome<T>(
 }
 
 export function readStatus(command: string, options: Options = {}): Promise<ReadResult> {
-  return run(command, 'status', parseStatus, options)
+  return run(command, ['status', '--json'], parseStatus, options)
 }
 
 export function readLeaders(command: string, options: Options = {}): Promise<ReadResult<Leader[]>> {
-  return run(command, 'leader', parseLeaders, options)
+  return run(command, ['leader', '--json'], parseLeaders, options)
+}
+
+export function readPriority(command: string, options: Options = {}): Promise<ReadResult<Priority>> {
+  return run(command, ['choices', '--json'], parsePriority, options)
+}
+
+export function setPriority(
+  command: string,
+  priority: Priority,
+  options: Options = {}
+): Promise<ReadResult<Priority>> {
+  return run(command, ['choices', 'priority', priority, '--json'], parsePriority, options)
 }
 
 function run<T>(
   command: string,
-  name: 'status' | 'leader',
+  args: string[],
   parse: (output: string) => T,
   options: Options
 ): Promise<ReadResult<T>> {
@@ -104,7 +116,7 @@ function run<T>(
   return new Promise((resolve) => {
     let child: ChildProcess
     try {
-      child = spawn(expandHome(command), [name, '--json'], {
+      child = spawn(expandHome(command), args, {
         cwd: homedir(),
         detached: GROUP,
         stdio: ['ignore', 'pipe', 'ignore'],

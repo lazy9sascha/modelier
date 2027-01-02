@@ -15,7 +15,14 @@ import { LIMITS, parseLeaders, parseStatus } from './status.ts'
 
 const data = parseStatus(JSON.stringify(output))
 const leaders = parseLeaders(JSON.stringify(leaderOutput))
-const good: State = { data, leaders, readAt: Date.now(), error: null, loading: false }
+const good: State = {
+  data,
+  leaders,
+  priority: 'balance',
+  readAt: Date.now(),
+  error: null,
+  loading: false
+}
 
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
@@ -645,4 +652,92 @@ test('draws all domains of one tier in one group, with open details', async () =
   await view.toggle(details(view))
   assertClean(view)
   assert.equal(options(view).length, LIMITS.cells)
+})
+
+test('shows priority selection above the leader card, hides when null, and speaks Korean', async () => {
+  const view = await show({ priority: 'balance' })
+  const group = view.find({ label: 'Priority' })
+  assert.ok(group)
+  assert.equal(view.valueOf(group), 'balance')
+  assert.deepEqual(group.props.options, [
+    { value: 'performance', label: 'Performance', description: 'The best model first' },
+    {
+      value: 'balance',
+      label: 'Balance',
+      description: 'The model and the quota left count together'
+    },
+    { value: 'saving', label: 'Saving', description: 'Free models first' }
+  ])
+  const serialized = all(view)
+  assert.ok(serialized.indexOf('"label":"Priority"') < serialized.indexOf('"title":"Leader"'))
+  assertClean(view)
+  await view.unmount()
+
+  const ko = await show({ priority: 'saving' }, 'ko')
+  const koGroup = ko.find({ label: '우선순위' })
+  assert.ok(koGroup)
+  assert.equal(ko.valueOf(koGroup), 'saving')
+  assert.match(all(ko), /성능.*가장 좋은 모델 먼저/)
+  assert.match(all(ko), /균형.*모델과 남은 사용량을 함께 봅니다/)
+  assert.match(all(ko), /절약.*무료 모델 먼저/)
+  assertClean(ko)
+  await ko.unmount()
+
+  const none = await show({ priority: null })
+  assert.equal(none.find({ label: 'Priority' }), null)
+  assert.deepEqual(titles(none), ['Leader', 'Normal'])
+  assertClean(none)
+})
+
+test('disables priority selection while changing and reading, then shows new models', async () => {
+  let state = good
+  let finish: ((result: { state: State; ok: boolean }) => void) | undefined
+  const view = await open({
+    'status.get': () => state,
+    'priority.set': () =>
+      new Promise((resolve) => {
+        finish = resolve
+      })
+  })
+  const selecting = view.select({ label: 'Priority' }, 'saving')
+  while (!finish) await new Promise((resolve) => setTimeout(resolve, 5))
+  assert.equal(view.find({ label: 'Priority' })?.disabled, true)
+
+  state = { ...good, priority: 'saving', loading: true }
+  finish({ state, ok: true })
+  await selecting
+  assert.equal(view.find({ label: 'Priority' })?.props.value, 'saving')
+  assert.equal(view.find({ label: 'Priority' })?.disabled, true)
+  assert.match(all(view), /Reading/)
+
+  state = {
+    ...withCells([cellOf('standard', 'coding', 'grocer-free')]),
+    priority: 'saving',
+    loading: false
+  }
+  await view.post('status.changed', {})
+  assert.equal(view.find({ label: 'Priority' })?.disabled, false)
+  assert.match(card(view, 'Normal').text, /grocer \(free\)/)
+  assertClean(view)
+})
+
+test('keeps the old priority and shows a short message when a change fails', async () => {
+  for (const [locale, label, message] of [
+    ['en', 'Priority', /Could not change the priority\./],
+    ['ko', '우선순위', /우선순위를 바꾸지 못했습니다\./]
+  ] as const) {
+    const view = await open(
+      {
+        'status.get': { ...good, priority: 'balance' },
+        'priority.set': { state: { ...good, priority: 'balance' }, ok: false }
+      },
+      locale
+    )
+    await view.select({ label }, 'saving')
+    assert.equal(view.valueOf({ label }), 'balance')
+    assert.equal(view.find({ label })?.disabled, false)
+    assert.match(all(view), message)
+    assertClean(view)
+    await view.unmount()
+  }
 })
