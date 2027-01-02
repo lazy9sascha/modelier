@@ -51,7 +51,7 @@ A row shows the model for `coding`, or for `*` if there is no `coding`. Open a r
 - The plugin runs `modelier status`, `modelier leader` and `modelier choices` (including `priority`, `pin`, `avoid`, `limit` and `remove` when you edit settings). It has no selection rule or quota rule of its own.
 - Priority and settings that you change in the panel are saved in your `choices.json` file. The plugin keeps only the active tab and open row in Orca's UI state.
 - The leader box shows the next leader, not the agent that leads now. It does not show if your policy has no `leaders`, or if the command fails.
-- Orca can draw only a limited panel. The plugin refuses more than 100 pools, 100 windows in all pools, 48 cells (one cell is one difficulty with one type of task), 100 usage problems, 50 routes or choice items in one list, 20 warnings in a cell, 256 characters in a status text or 500 characters in a note (a quote or a backslash counts as two). The full answer must not be larger than 1 MiB.
+- Orca can draw only a limited panel. The plugin refuses more than 100 pools, 100 windows in all pools, 48 cells (one cell is one difficulty with one type of task), 100 usage problems, 50 routes or choice items in one list, 20 warnings in a cell, 500 characters in a note or 256 characters in a status text (there, a quote or a backslash counts as two). The full answer must not be larger than 1 MiB.
 
 ## Check
 

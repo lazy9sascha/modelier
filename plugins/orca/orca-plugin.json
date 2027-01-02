@@ -16,6 +16,11 @@
       "path": "media/screenshot.png",
       "alt": "Two tabs of the modelier panel: the selected model for each task, and the quota left in Claude, Codex and Grok.",
       "caption": "The selected models, and the quota you have left. Example data."
+    },
+    {
+      "path": "media/settings.png",
+      "alt": "The Settings tab with preferred models and limits, and the Rules tab with the source of the quota and the meaning of each grade.",
+      "caption": "Your settings, and the rules that modelier uses. Example data."
     }
   ],
   "engines": {
