@@ -5,6 +5,7 @@ import time
 from . import reservations
 from .choices import add_choices, apply_choices, leader_avoided_by, load_choices, matches
 from .failover import _utc, select_failover
+from .grade import _DAILY_BUDGET
 from .hook import _config
 from .leader import leader_limits, leaders, select_leader
 from .policy import DOMAINS, load_policy
@@ -23,9 +24,10 @@ class InputError(Exception):
 class _ConfiguredPolicy(dict):
     """Keep local programs separate from policy fields and out of serialized data."""
 
-    def __init__(self, policy, commands):
+    def __init__(self, policy, config):
         super().__init__(policy)
-        self.usage_commands = commands
+        self.usage_commands = config.usage_commands
+        self.mode = config.mode
 
 
 def usage_commands(policy, required):
@@ -40,12 +42,12 @@ def read_policy(config=None, policy=None, choices=None, *, option="--config"):
     option is the one that an error names.
     """
     optional = False
-    commands = ()
+    hook_config = None
     if policy is None:
         try:
-            config = _config(config)
-            policy, choices, optional = config.policy, config.choices, config.default_choices
-            commands = config.usage_commands
+            hook_config = _config(config)
+            policy, choices = hook_config.policy, hook_config.choices
+            optional = hook_config.default_choices
         except UsageError as error:
             raise InputError(str(error)) from None
         except Exception:
@@ -59,7 +61,7 @@ def read_policy(config=None, policy=None, choices=None, *, option="--config"):
             policy = apply_choices(policy, load_choices(choices, optional=optional))
         except Exception:
             raise InputError("Check that the choices file exists and contains valid choices.") from None
-    return _ConfiguredPolicy(policy, commands) if commands else policy
+    return _ConfiguredPolicy(policy, hook_config) if hook_config is not None else policy
 
 
 def cell_choices(policy, tier, domain, failed=None):
@@ -177,6 +179,7 @@ def _pool(settings, name, usage, now):
                for key, window in grade["windows"].items()]
     return {
         "pool": name, "plan": usage.get("plans", {}).get(name),
+        "source": usage["sources"].get(name),
         "grade": grade["grade"], "expiring": grade["expiring"],
         "pace": grade["pace_state"], "unmetered": settings["pools"][name]["unmetered"],
         "reason": "no reading" if withheld else grade["reason"], "windows": windows,
@@ -199,13 +202,25 @@ def _status_cell(policy, tier, domain, usage, now):
     return result
 
 
+def _rules(policy):
+    settings = policy["settings"]
+    return {
+        "amber": settings["thresholds"]["amber"], "red": settings["thresholds"]["red"],
+        "daily_pct": round(_DAILY_BUDGET, 1),
+        "expiring_hours": settings["expiring"]["active_hours"],
+        "expiring_max_pct": settings["expiring"]["max_pct"],
+        "quiet_hours": settings["quiet_hours"], "timezone": settings["timezone"],
+        "mode": getattr(policy, "mode", None),
+    }
+
+
 def status(policy):
     cells = [(tier, domain) for tier, domains in policy["cells"].items() for domain in domains]
     names = {name for tier, domain in cells for name in _cell_pools(policy, tier, domain)}
     usage = _usage(policy, _required(policy, _metered(policy, names)))
     now = time.time()
     result = {
-        "schema": 1, "time": _utc(now),
+        "schema": 1, "time": _utc(now), "rules": _rules(policy),
         "pools": [_pool(policy["settings"], name, usage, now) for name in sorted(names)],
         "cells": [_status_cell(policy, tier, domain, usage, now) for tier, domain in cells],
         "usage_problems": usage["problems"],

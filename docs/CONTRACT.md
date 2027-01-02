@@ -1192,7 +1192,7 @@ Escape nonprintable characters as in the command line output. Limit the message 
 
 ## Status
 
-`modelier status [--config FILE | --policy FILE [--choices FILE]] [--json]` reads the [hook configuration](#hook). The mode has no effect here. With `--policy`, skip the configuration and read the named policy directly.
+`modelier status [--config FILE | --policy FILE [--choices FILE]] [--json]` reads the [hook configuration](#hook). The mode is for display only. With `--policy`, skip the configuration and read the named policy directly.
 
 Read the union of the metered main pools, their direct metered veto pools and the metered extra pools once. Include a metered veto even if its main pool is unmetered. Skip the read if the union is empty. Take one time after the read. Run configured programs first when the union is nonempty. Use [provider readers](#provider-balances) where configured. Give `read_usage` only the remaining pools and their required windows. Apply the usual retry, age and withheld rules, with a maximum age of 1800 seconds. Use `select_route` for each cell. Status and MCP never permit paid extra usage or start an agent. Only MCP `route` with `reserve: true` can write reservation state.
 
@@ -1202,8 +1202,10 @@ Text output has one line per pool with its grade and reason, then one line per c
 {
   "schema": 1,
   "time": "2030-01-01T00:00:00Z",
+  "rules": {"amber": 60, "red": 85, "daily_pct": 14.3, "expiring_hours": 16,
+            "expiring_max_pct": 98, "quiet_hours": [0, 8], "timezone": "UTC", "mode": "block"},
   "pools": [
-    {"pool": "bistro", "plan": "club", "grade": "GREEN", "expiring": false, "pace": null,
+    {"pool": "bistro", "plan": "club", "source": "orca", "grade": "GREEN", "expiring": false, "pace": null,
      "unmetered": false, "reason": "5h 8%",
      "windows": [{"window": "5h", "used_pct": 8.0, "resets_at": null}]}
   ],
@@ -1219,6 +1221,8 @@ Text output has one line per pool with its grade and reason, then one line per c
 ```
 
 - `pools` lists all referenced pools, including unmetered pools, in ascending order by ID. Use the same grade as the router. `pace` is the pool's `pace_state` or `null`. A window has `used_pct` and `resets_at`, each of which can be `null`. Times are UTC to whole seconds.
+- `rules` shows the general grade thresholds, daily percentage rounded to one decimal place, active hours and maximum percentage for expiring quota, quiet hours (a pair of hours or `null`) and timezone. Omit pool overrides. The configuration gives `mode` as `warn` or `block`. With `--policy`, `mode` is `null`.
+- Each pool has a `source` for its readings. Use `orca`, `program`, `openrouter` or `deepseek`. Use `null` for an unmetered pool or a pool without a reading. Never include a program name, arguments, a path or account details.
 - Each pool in `status --json` has a `plan` string or `null` if unavailable or conflicting. Plans are for display only. They have no effect on grades, scores, routing or exit status. Omit them from text output, CLI `route` and MCP `route`.
 - `cells` lists each policy cell once in policy order. Each entry has the fields of the [route result](#route-function) except `schema`. The whole response has one `schema` and one `usage_problems` list.
 - A fallback cell keeps the label `*`. Evaluate it for `general` if that domain uses the fallback. Otherwise use the first domain in the policy module's domain list that uses the fallback. If every domain has its own cell, evaluate the fallback alone for `general`. To apply the rules for a specific domain, request a route for that domain.

@@ -685,6 +685,11 @@ class CommandTests(CliCase):
         for command, options in self.COMMANDS.items():
             for form in ([], ["--json"]):
                 answer = self.main(command, *options, *form)
+                if command == "status" and form:
+                    data = json.loads(answer[1])
+                    self.assertEqual(data["rules"]["mode"], "block")
+                    data["rules"]["mode"] = None
+                    answer = (answer[0], json.dumps(data) + "\n", answer[2])
                 self.assertEqual(answer, self.main(command, "--policy", str(EXAMPLE), *options, *form))
                 self.assertNotIn("choices", answer[1])
         expected = dict(select_route(policy, "standard", "coding", BOTH, NOW, max_age=1800), usage_problems=[])
@@ -743,7 +748,9 @@ class CommandTests(CliCase):
                 text = self.main(command, *options)[1].splitlines()
                 self.assertEqual(text[-2:], [f"choices: applied {', '.join(field['applied'])}; unused a2",
                                              "note: n1: Ask first"])
-                # A direct policy never gets the choices of this computer.
+                # A direct policy never gets the choices or hook mode of this computer.
+                if command == "status":
+                    before[command]["rules"]["mode"] = None
                 self.assertEqual(json.loads(self.main(command, "--policy", str(EXAMPLE), *options, "--json")[1]),
                                  before[command])
         self.assertNotIn("choices", self.route("--json")[1])
