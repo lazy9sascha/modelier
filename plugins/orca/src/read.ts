@@ -3,12 +3,13 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { Leader, Priority, ReadError, Status, Choices } from './protocol.ts'
+import type { Leader, Priority, ReadError, Scores, Status, Choices } from './protocol.ts'
 import {
   parseChoiceResult,
   parseChoices,
   parseLeaders,
   parsePriorityResult,
+  parseScores,
   parseStatus,
   TooMuch,
   UnknownSchema,
@@ -18,6 +19,7 @@ import {
 export type ReadResult<T = Status> = { data: T } | { error: ReadError }
 type Failed = { error: ReadError }
 type Options = { timeoutMs?: number; signal?: AbortSignal }
+type RunOptions = Options & { detectNeedsModels?: boolean }
 
 export const TIMEOUT_MS = 60_000
 export const PREFLIGHT_TIMEOUT_MS = 6_000
@@ -72,10 +74,14 @@ async function groupStopped(pid: number): Promise<void> {
   }
 }
 
+/** Max stderr bytes inspected locally when checking for older `--models` error. */
+const MAX_STDERR_BYTES = 1024
+
 function outcome<T>(
   code: number | null,
   stdout: Buffer,
-  parse: (output: string) => T
+  parse: (output: string) => T,
+  stderrText?: string
 ): ReadResult<T> {
   // Exit 3 means that no cell has a route, or no leader is next. The object is still good data.
   if (code === 0 || (code === 3 && stdout.length > 0)) {
@@ -91,6 +97,12 @@ function outcome<T>(
       return fail('bad_data', 'modelier did not return valid data.')
     }
   }
+  if (code === 2 && stdout.length === 0 && stderrText && /--models\b/.test(stderrText)) {
+    return fail('failed', 'modelier is too old and requires --models.', {
+      value: 2,
+      cause: 'needs_models'
+    })
+  }
   if (code === null) return fail('failed', 'modelier stopped.')
   return fail('failed', `modelier stopped with exit code ${code}.`, { value: code })
 }
@@ -105,6 +117,10 @@ export function readLeaders(command: string, options: Options = {}): Promise<Rea
 
 export function readChoices(command: string, options: Options = {}): Promise<ReadResult<Choices>> {
   return run(command, ['choices', '--json'], parseChoices, options)
+}
+
+export function readScores(command: string, options: Options = {}): Promise<ReadResult<Scores>> {
+  return run(command, ['score', '--json'], parseScores, { ...options, detectNeedsModels: true })
 }
 
 export function setPriority(
@@ -192,9 +208,9 @@ function run<T>(
   command: string,
   args: string[],
   parse: (output: string) => T,
-  options: Options
+  options: RunOptions
 ): Promise<ReadResult<T>> {
-  const { timeoutMs = TIMEOUT_MS, signal } = options
+  const { timeoutMs = TIMEOUT_MS, signal, detectNeedsModels = false } = options
   const aborted = fail('failed', 'The read was stopped.')
   if (signal?.aborted) return Promise.resolve(aborted)
 
@@ -204,7 +220,7 @@ function run<T>(
       child = spawn(expandHome(command), args, {
         cwd: homedir(),
         detached: GROUP,
-        stdio: ['ignore', 'pipe', 'ignore'],
+        stdio: ['ignore', 'pipe', detectNeedsModels ? 'pipe' : 'ignore'],
         windowsHide: true
       })
     } catch (error) {
@@ -212,7 +228,9 @@ function run<T>(
     }
 
     const chunks: Buffer[] = []
+    const errChunks: Buffer[] = []
     let bytes = 0
+    let errBytes = 0
     let stopped: Failed | undefined
 
     const stop = (result: Failed) => {
@@ -220,6 +238,7 @@ function run<T>(
       stopped = result
       kill(child)
       child.stdout?.destroy()
+      child.stderr?.destroy()
     }
     const onAbort = () => stop(aborted)
     const seconds = Math.round(timeoutMs / 1000)
@@ -239,6 +258,12 @@ function run<T>(
       if (bytes > MAX_BYTES) stop(TOO_MUCH)
       else chunks.push(chunk)
     })
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (errBytes >= MAX_STDERR_BYTES) return
+      const take = chunk.subarray(0, MAX_STDERR_BYTES - errBytes)
+      errBytes += take.length
+      errChunks.push(take)
+    })
     // A process that the command leaves behind stops with it, so it cannot overlap the next read.
     child.on('exit', () => kill(child))
     child.on('error', (error) => {
@@ -247,8 +272,9 @@ function run<T>(
     child.on('close', (code) => {
       const { pid } = child
       if (pid === undefined) return
+      const stderrText = detectNeedsModels ? Buffer.concat(errChunks).toString('utf8') : undefined
       void groupStopped(pid).then(() =>
-        finish(stopped ?? outcome(code, Buffer.concat(chunks), parse))
+        finish(stopped ?? outcome(code, Buffer.concat(chunks), parse, stderrText))
       )
     })
   })

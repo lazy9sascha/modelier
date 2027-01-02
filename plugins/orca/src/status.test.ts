@@ -1,11 +1,12 @@
 import { assert, test } from 'orca/testing'
-import { choicesOutput, leaderOutput, output } from './fixture.ts'
+import { choicesOutput, leaderOutput, output, scoresOutput } from './fixture.ts'
 import {
   LIMITS,
   parseChoiceResult,
   parseChoices,
   parseLeaders,
   parsePriorityResult,
+  parseScores,
   parseStatus,
   TooMuch,
   UnknownSchema
@@ -465,4 +466,146 @@ test('refuses wrong schema, wrong action/priority/list or invalid fields in choi
   assert.throws(() =>
     parseChoiceResult(JSON.stringify({ schema: 1, action: 'replaced', list: 'avoid' }), 'avoid')
   )
+})
+
+test('parses and reduces score output: highest Arena code effort, matching work, deduplicates models, rejects ambiguous', () => {
+  const parsed = parseScores(JSON.stringify(scoresOutput))
+  assert.equal(parsed.sources.length, 3)
+  assert.deepEqual(
+    parsed.sources.map((s) => s.key),
+    ['arena', 'epoch', 'openrouter']
+  )
+  assert.equal(parsed.sources[0].fetchedAt, Date.parse('2030-01-01T00:00:00Z'))
+  assert.deepEqual(parsed.models, [
+    {
+      agent: 'bistro-cli',
+      model: 'bistro-grand',
+      arenaEffort: 'high',
+      arenaCode: { value: 1350.4, rank: 1 },
+      arenaWork: { value: 1290.2, rank: 2 },
+      epochIndex: { value: 81.24, rank: 3 },
+      aaCodingAgent: { value: 61, rank: 1 }
+    },
+    {
+      agent: 'bistro-cli',
+      model: 'bistro-petit',
+      arenaEffort: null,
+      arenaCode: null,
+      arenaWork: null,
+      epochIndex: { value: 74, rank: 10 },
+      aaCodingAgent: null
+    },
+    {
+      agent: 'cafe-cli',
+      model: 'cafe-grand',
+      arenaEffort: null,
+      arenaCode: null,
+      arenaWork: null,
+      epochIndex: null,
+      aaCodingAgent: null
+    }
+  ])
+
+  // Duplicate model across two agents is kept once, and ambiguous sources return null scores.
+  const duplicateAndAmbiguous = {
+    ...scoresOutput,
+    models: [
+      {
+        agent: 'agent-a',
+        model: 'bistro-grand',
+        status: 'rated',
+        matches: {
+          arena: { status: 'ambiguous', candidates: ['Bistro Grand-0101'] },
+          epoch: { status: 'rated', candidates: [] },
+          openrouter: { status: 'ambiguous', candidates: ['bistro-grand-0101'] }
+        },
+        scores: scoresOutput.models[0].scores
+      },
+      {
+        agent: 'agent-b',
+        model: 'bistro-grand',
+        status: 'rated',
+        matches: scoresOutput.models[0].matches,
+        scores: scoresOutput.models[0].scores
+      }
+    ]
+  }
+  const reduced = parseScores(JSON.stringify(duplicateAndAmbiguous))
+  assert.equal(reduced.models.length, 1)
+  assert.equal(reduced.models[0].agent, 'agent-a')
+  assert.equal(reduced.models[0].arenaCode, null)
+  assert.equal(reduced.models[0].arenaWork, null)
+  assert.deepEqual(reduced.models[0].epochIndex, { value: 81.24, rank: 3 })
+  assert.equal(reduced.models[0].aaCodingAgent, null)
+
+  // Work from a different effort than the highest code effort is not mixed in.
+  const splitEfforts = {
+    ...scoresOutput,
+    models: [
+      {
+        agent: 'bistro-cli',
+        model: 'bistro-split',
+        status: 'rated',
+        matches: {
+          arena: { status: 'rated', candidates: [] },
+          epoch: { status: 'unrated', candidates: [] },
+          openrouter: { status: 'unrated', candidates: [] }
+        },
+        scores: [
+          {
+            source: 'arena',
+            name: 'Split',
+            effort: 'high',
+            metric: 'capability',
+            category: 'code',
+            value: 1300,
+            low: 1290,
+            high: 1310,
+            rank: 4,
+            published: '2030-01-01',
+            cost_usd: null
+          },
+          {
+            source: 'arena',
+            name: 'Split',
+            effort: 'low',
+            metric: 'capability',
+            category: 'work',
+            value: 1250,
+            low: 1240,
+            high: 1260,
+            rank: 5,
+            published: '2030-01-01',
+            cost_usd: null
+          }
+        ]
+      }
+    ]
+  }
+  assert.deepEqual(parseScores(JSON.stringify(splitEfforts)).models[0], {
+    agent: 'bistro-cli',
+    model: 'bistro-split',
+    arenaEffort: 'high',
+    arenaCode: { value: 1300, rank: 4 },
+    arenaWork: null,
+    epochIndex: null,
+    aaCodingAgent: null
+  })
+})
+
+test('refuses non-https score source URLs, bad schema, or wrong score fields', () => {
+  const httpSource = structuredClone(scoresOutput)
+  httpSource.sources.arena.url = 'http://huggingface.co/datasets/lmarena-ai/leaderboard-dataset'
+  assert.throws(() => parseScores(JSON.stringify(httpSource)))
+
+  const jsSource = structuredClone(scoresOutput)
+  jsSource.sources.arena.url = 'javascript:alert(1)'
+  assert.throws(() => parseScores(JSON.stringify(jsSource)))
+
+  assert.throws(
+    () => parseScores(JSON.stringify({ ...scoresOutput, schema: 2 })),
+    (error) => error instanceof UnknownSchema
+  )
+  assert.throws(() => parseScores(JSON.stringify({ ...scoresOutput, kind: 'status' })))
+  assert.throws(() => parseScores(JSON.stringify({ ...scoresOutput, sources: {} })))
 })

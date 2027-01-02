@@ -186,7 +186,19 @@ const en = {
     '3. Your settings. Full or unknown pools are usually skipped.'
   ] as [string, string, string],
   scoresTitle: 'Where the scores come from',
-  scoresExplain: 'Arena scores can set the model order. The others are for reference only.',
+  scoresExplain: 'These scores are a reference, and your policy sets the order of the models.',
+  readingScores: 'Reading scores…',
+  scoresFailed: 'Could not read scores.',
+  tryAgain: 'Try again',
+  scoresUpdateModelier: 'Update modelier to see benchmark scores.',
+  noPublicScore: (models: string): string => `No public score: ${models}`,
+  scoreColumns: {
+    model: 'Model',
+    arenaCode: 'Arena Code',
+    arenaWork: 'Arena Work',
+    epoch: 'Epoch',
+    aa: 'AA Code'
+  },
 
   /** Why a route is rejected. `pool` gives the name of a pool. */
   why: (reason: string, pool: (id: string) => string = asIs): string => {
@@ -390,7 +402,19 @@ const ko: Words = {
     '3. 내 설정을 따라요. 한도가 찼거나 사용량을 모르면 보통 고르지 않아요.'
   ],
   scoresTitle: '점수 출처',
-  scoresExplain: '모델 순서를 정할 때 Arena 점수를 기준으로 쓸 수 있어요. 나머지는 참고용이에요.',
+  scoresExplain: '이 점수는 참고용이고, 모델 순서는 정책이 정해요.',
+  readingScores: '점수를 읽는 중이에요…',
+  scoresFailed: '점수를 읽지 못했어요.',
+  tryAgain: '다시 시도',
+  scoresUpdateModelier: '점수를 보려면 modelier를 업데이트하세요.',
+  noPublicScore: (models: string): string => `공개 점수 없음: ${models}`,
+  scoreColumns: {
+    model: '모델',
+    arenaCode: 'Arena 코딩',
+    arenaWork: 'Arena 작업',
+    epoch: 'Epoch',
+    aa: 'AA 코딩'
+  },
 
   why: (reason, pool = asIs) => {
     if (reason === 'pool_RED') return '한도에 걸렸어요.'

@@ -8,12 +8,16 @@ import {
   type Choices,
   type Leader,
   type LimitChoice,
+  type ModelScore,
   type NoteChoice,
   type PinChoice,
   type Pool,
   type Priority,
   type Problem,
-  type Rules
+  type Rules,
+  type ScoreSource,
+  type ScoreValue,
+  type Scores
 } from './protocol.ts'
 import type { Rejected, Route, Status, Window } from './protocol.ts'
 
@@ -35,12 +39,16 @@ export const LIMITS = {
   /** Characters as JSON writes them, so a quote or a backslash counts as two. */
   text: 256,
   /** Notes and choice comments in `choices.json`, counted in value characters. */
-  note: 500
+  note: 500,
+  scoreSources: 20,
+  scoreModels: 500,
+  scoreRows: 200
 }
 
 type Json = Record<string, unknown>
 
 const GRADES = new Set(['GREEN', 'AMBER', 'RED', 'DEGRADED', 'UNKNOWN'])
+const SCORE_STATUSES = new Set(['rated', 'ambiguous', 'unrated'])
 const CHOICE_LISTS = new Set(['pins', 'avoid', 'limits', 'notes'])
 const TIME =
   /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$/
@@ -381,4 +389,158 @@ export function parseChoiceResult(
     optional(data.warnings, (v) => list(v, LIMITS.warnings).map((w) => choiceText(w, LIMITS.note))) ??
     []
   return { action, warnings }
+}
+
+function httpsUrl(value: unknown): string {
+  const raw = text(value)
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    throw new Error('url')
+  }
+  if (parsed.protocol !== 'https:') throw new Error('url')
+  return raw
+}
+
+function scoreStatus(value: unknown): string {
+  const valueText = text(value)
+  if (!SCORE_STATUSES.has(valueText)) throw new Error('score_status')
+  return valueText
+}
+
+type RawScoreRow = {
+  source: string
+  metric: string
+  category: string
+  effort: string | null
+  value: number
+  rank: number
+}
+
+function scoreRow(value: unknown): RawScoreRow {
+  const item = object(value)
+  const rank = number(item.rank)
+  if (!Number.isInteger(rank) || rank < 1) throw new Error('rank')
+  return {
+    source: text(item.source),
+    metric: text(item.metric),
+    category: text(item.category),
+    effort: orNull(item.effort, text),
+    value: number(item.value),
+    rank
+  }
+}
+
+function betterByValue(a: ScoreValue, b: ScoreValue): boolean {
+  return a.value !== b.value ? a.value > b.value : a.rank < b.rank
+}
+
+function betterByRank(a: ScoreValue, b: ScoreValue): boolean {
+  return a.rank !== b.rank ? a.rank < b.rank : a.value > b.value
+}
+
+function reduceArena(rows: RawScoreRow[]): {
+  effort: string | null
+  code: ScoreValue | null
+  work: ScoreValue | null
+} {
+  const byEffort = new Map<string, { effort: string | null; code?: ScoreValue; work?: ScoreValue }>()
+  for (const row of rows) {
+    if (row.source !== 'arena' || row.metric !== 'capability') continue
+    const key = row.effort ?? ''
+    const group = byEffort.get(key) ?? { effort: row.effort }
+    const candidate: ScoreValue = { value: row.value, rank: row.rank }
+    if (row.category === 'code') {
+      if (!group.code || betterByValue(candidate, group.code)) group.code = candidate
+    } else if (row.category === 'work') {
+      if (!group.work || betterByValue(candidate, group.work)) group.work = candidate
+    }
+    byEffort.set(key, group)
+  }
+  let chosen: { effort: string | null; code: ScoreValue; work?: ScoreValue } | undefined
+  for (const group of byEffort.values()) {
+    if (!group.code) continue
+    if (!chosen || betterByValue(group.code, chosen.code)) {
+      chosen = { effort: group.effort, code: group.code, work: group.work }
+    }
+  }
+  if (!chosen) return { effort: null, code: null, work: null }
+  return { effort: chosen.effort, code: chosen.code, work: chosen.work ?? null }
+}
+
+function reduceBest(rows: RawScoreRow[], source: string, metric: string): ScoreValue | null {
+  let chosen: ScoreValue | null = null
+  for (const row of rows) {
+    if (row.source !== source || row.metric !== metric) continue
+    const candidate: ScoreValue = { value: row.value, rank: row.rank }
+    if (!chosen || betterByRank(candidate, chosen)) chosen = candidate
+  }
+  return chosen
+}
+
+function parseScoreSource(key: string, value: unknown): ScoreSource {
+  const item = object(value)
+  return {
+    key: text(key),
+    credit: text(item.credit),
+    url: httpsUrl(item.url),
+    license: text(item.license),
+    fetchedAt: time(item.fetched_at)
+  }
+}
+
+function parseModelScore(value: unknown): ModelScore {
+  const item = object(value)
+  const agent = text(item.agent)
+  const model = text(item.model)
+  scoreStatus(item.status)
+  const matches = object(item.matches)
+  const matchRated = new Map<string, boolean>()
+  for (const [key, rawMatch] of Object.entries(matches)) {
+    const match = object(rawMatch)
+    const status = scoreStatus(match.status)
+    list(match.candidates, LIMITS.scoreRows).forEach((candidate) => text(candidate))
+    matchRated.set(key, status === 'rated')
+  }
+  const rows = list(item.scores, LIMITS.scoreRows).map(scoreRow)
+  const arena = matchRated.get('arena')
+    ? reduceArena(rows)
+    : { effort: null, code: null, work: null }
+  const epochIndex = matchRated.get('epoch')
+    ? reduceBest(rows, 'epoch', 'capabilities_index')
+    : null
+  const aaCodingAgent = matchRated.get('openrouter')
+    ? reduceBest(rows, 'openrouter', 'coding_agent_index')
+    : null
+  return {
+    agent,
+    model,
+    arenaEffort: arena.effort,
+    arenaCode: arena.code,
+    arenaWork: arena.work,
+    epochIndex,
+    aaCodingAgent
+  }
+}
+
+/** Parses `modelier score --json` and reduces it to the fields shown by the Rules tab. */
+export function parseScores(json: string): Scores {
+  const data = output(json)
+  if (data.kind !== 'scores') throw new Error('kind')
+  time(data.scored_at)
+  flag(data.versions_checked)
+  const sourceEntries = Object.entries(object(data.sources))
+  if (sourceEntries.length === 0) throw new Error('sources')
+  if (sourceEntries.length > LIMITS.scoreSources) throw new TooMuch()
+  const sources = sourceEntries.map(([key, meta]) => parseScoreSource(key, meta))
+  const seen = new Set<string>()
+  const models: ModelScore[] = []
+  for (const rawEntry of list(data.models, LIMITS.scoreModels)) {
+    const parsed = parseModelScore(rawEntry)
+    if (seen.has(parsed.model)) continue
+    seen.add(parsed.model)
+    models.push(parsed)
+  }
+  return { sources, models }
 }

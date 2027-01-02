@@ -38,6 +38,8 @@ import {
   type Priority,
   type ReadError,
   type Route,
+  type Scores,
+  type ScoresState,
   type State,
   type Status,
   type Window
@@ -56,6 +58,7 @@ import {
 } from './words.ts'
 
 const state = atom<State | null>(null)
+const scoresState = atom<ScoresState | null>(null)
 /** The message of a request to the worker that failed. */
 const lost = atom(false)
 /** Persisted across reloads so a data update never switches away from the active tab. */
@@ -142,9 +145,31 @@ async function mutateChoice(
   }
 }
 
+async function askScores(
+  name: 'scores.get' | 'scores.read',
+  input?: { force?: boolean }
+): Promise<void> {
+  try {
+    const next =
+      name === 'scores.read'
+        ? await plugin.request('scores.read', input)
+        : await plugin.request('scores.get')
+    set(scoresState, next)
+  } catch {
+    set(scoresState, {
+      data: read(scoresState)?.data ?? null,
+      readAt: read(scoresState)?.readAt ?? null,
+      error: { kind: 'failed', message: 'The plugin worker did not answer.' },
+      loading: false
+    })
+  }
+}
+
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(plugin.on('status.changed', () => void ask('status.get')))
+  ctx.subscriptions.push(plugin.on('scores.changed', () => void askScores('scores.get')))
   void ask('status.get')
+  if (read(tab) === 'rules') void askScores('scores.read')
 }
 
 const cellKey = (cell: Cell): string => `${cell.tier}/${cell.domain}`
@@ -194,13 +219,13 @@ function subscriptions(pools: Pool[]): Subscription {
 
 type Names = (model: Model) => string
 
-function names(t: Words, data: Status, leaders: Leader[]): Names {
+function names(t: Words, data: Status, leaders: Leader[], scores: Scores | null): Names {
   const routes = data.cells.flatMap((cell) => [
     ...(cell.primary ? [cell.primary] : []),
     ...cell.alternatives,
     ...cell.rejected
   ])
-  return modelNames([...routes, ...leaders], t.free)
+  return modelNames([...routes, ...leaders, ...(scores?.models ?? [])], t.free)
 }
 
 const TONES: Record<string, Tone> = {
@@ -548,13 +573,16 @@ function Failure({ t, error }: { t: Words; error: ReadError }) {
 export default function Panel() {
   const t = words(env.locale)
   const current = read(state)
+  const scores = read(scoresState)
   const data = current?.data ?? null
   const leaders = current?.leaders ?? null
   // A worker that did not answer ends the wait, so that the button works again.
   const failed = read(lost)
   const loading = !failed && (current?.loading ?? true)
   const busy = read(changing) || loading
-  const name = data ? names(t, data, leaders ?? []) : (model: Model) => model.model
+  const name = data
+    ? names(t, data, leaders ?? [], scores?.data ?? null)
+    : (model: Model) => model.model
   const subscription = subscriptions(data?.pools ?? [])
   const age = failed || current?.error ? t.oldData : t.read
   const tierList = data ? tiers(data.cells) : []
@@ -603,6 +631,7 @@ export default function Panel() {
             set(tab, value)
             set(confirmRemoveItem, null)
             set(choiceError, null)
+            if (value === 'rules') void askScores('scores.read')
           }}
         >
           <Tab value="models" label={t.models}>
@@ -725,7 +754,15 @@ export default function Panel() {
           </Tab>
           <Tab value="rules" label={t.rules}>
             {activeTab === 'rules' ? (
-              <RulesTab t={t} data={data} subscription={subscription} />
+              <RulesTab
+                t={t}
+                data={data}
+                subscription={subscription}
+                scores={scores}
+                name={name}
+                locale={env.locale}
+                onRetryScores={() => void askScores('scores.read', { force: true })}
+              />
             ) : null}
           </Tab>
         </Tabs>

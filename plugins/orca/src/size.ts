@@ -1,6 +1,6 @@
 // The rule of Orca for the size of the worker's answer to a panel. Above the limit Orca refuses the
 // full answer, so the panel would have no data.
-import type { State } from './protocol.ts'
+import type { ScoresState, State } from './protocol.ts'
 
 export const ANSWER_BYTES = 1024 * 1024
 
@@ -32,4 +32,9 @@ export function fits(...parts: unknown[]): boolean {
 /** True if the complete `status.get` answer stays within Orca's limit. */
 export function fitsState(state: State): boolean {
   return answerBytes(state) <= ANSWER_BYTES
+}
+
+/** True if the complete `scores.get` answer stays within Orca's limit. */
+export function fitsScores(scores: ScoresState): boolean {
+  return answerBytes(scores) <= ANSWER_BYTES
 }

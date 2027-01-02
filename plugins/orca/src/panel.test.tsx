@@ -8,7 +8,7 @@ import {
   type TestPanel,
   type TreeSnapshot
 } from 'orca/testing'
-import { leaderOutput, output } from './fixture.ts'
+import { leaderOutput, output, scoresOutput } from './fixture.ts'
 import * as module from './panel.tsx'
 import {
   DOMAINS,
@@ -17,13 +17,15 @@ import {
   type Pool,
   type ReadError,
   type Route,
+  type ScoresState,
   type State
 } from './protocol.ts'
-import { LIMITS, parseLeaders, parseStatus } from './status.ts'
+import { LIMITS, parseLeaders, parseScores, parseStatus } from './status.ts'
 
 const data = parseStatus(JSON.stringify(output))
 const leaders = parseLeaders(JSON.stringify(leaderOutput))
 const emptyChoices: ChoiceLists = { pins: [], avoid: [], limits: [], notes: [] }
+const emptyScores: ScoresState = { data: null, readAt: null, error: null, loading: false }
 const good: State = {
   data,
   leaders,
@@ -40,7 +42,8 @@ let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
 
 async function open(requests: Record<string, unknown>, locale?: string): Promise<TestPanel> {
-  panel = await mount(module, { host: mockHost({ requests }), locale })
+  const full = { 'scores.get': emptyScores, 'scores.read': emptyScores, ...requests }
+  panel = await mount(module, { host: mockHost({ requests: full }), locale })
   return panel
 }
 const show = (state: Partial<State> = {}, locale?: string): Promise<TestPanel> =>
@@ -607,7 +610,7 @@ test('speaks Korean for ko and ko-* across all four tabs in -요 style and reada
     )
     assert.match(
       rulesText,
-      /모델 순서를 정할 때 Arena 점수를 기준으로 쓸 수 있어요\. 나머지는 참고용이에요\./
+      /이 점수는 참고용이고, 모델 순서는 정책이 정해요\./
     )
     assert.match(rulesText, /Claude Code에서 한도가 찬 모델로 시작하면 알려만 줘요\./)
     assertClean(view)
@@ -1140,7 +1143,7 @@ test('shows sources, three grade badge rows including red=100, and hides missing
   assert.match(fullText, /Hours not counted: 00:00–08:00 \(Asia\/Seoul\)/)
   assert.match(fullText, /In Claude Code, starting with a full-quota model is blocked\./)
   assert.match(fullText, /Full or unknown pools are usually skipped\./)
-  assert.match(fullText, /Arena scores can set the model order\. The others are for reference only\./)
+  assert.match(fullText, /These scores are a reference, and your policy sets the order of the models\./)
   assert.deepEqual(
     view.findAll({ type: 'Link' }).map((link) => link.props.href),
     ['https://arena.ai', 'https://epoch.ai/benchmarks', 'https://artificialanalysis.ai']
@@ -1310,4 +1313,211 @@ test('draws all domains of one tier in one group, with open details', async () =
   await view.press(detailButtons(view)[0])
   assertClean(view)
   assert.equal(options(view).length, LIMITS.cells)
+})
+
+test('reads scores only when Rules tab opens, shows loading, retry on failure, and older modelier message', async () => {
+  let reads = 0
+  let scoreState: ScoresState = { data: null, readAt: null, error: null, loading: false }
+  const view = await open({
+    'status.get': good,
+    'scores.get': () => scoreState,
+    'scores.read': (input: unknown) => {
+      reads += 1
+      const force = (input as { force?: boolean } | undefined)?.force
+      if (force) {
+        scoreState = {
+          data: parseScores(JSON.stringify(scoresOutput)),
+          readAt: Date.now(),
+          error: null,
+          loading: false
+        }
+        return scoreState
+      }
+      scoreState = { data: null, readAt: null, error: null, loading: true }
+      return scoreState
+    }
+  })
+
+  // Opening Models tab never requests scores.
+  assert.equal(reads, 0)
+
+  // Opening Rules tab triggers scores.read and shows loading text.
+  await selectTab(view, 'rules')
+  assert.equal(reads, 1)
+  assert.match(all(view), /Reading scores/)
+  assert.deepEqual(
+    view.findAll({ type: 'Link' }).map((link) => link.props.href),
+    ['https://arena.ai', 'https://epoch.ai/benchmarks', 'https://artificialanalysis.ai']
+  )
+
+  // Normal failure shows short text, Try again button, and fallback links.
+  scoreState = {
+    data: null,
+    readAt: null,
+    error: { kind: 'failed', message: 'modelier stopped with exit code 2.', value: 2 },
+    loading: false
+  }
+  await view.post('scores.changed', {})
+  assert.match(all(view), /Could not read scores\./)
+  assert.ok(view.find({ role: 'button', text: 'Try again' }))
+
+  // Retry succeeds and shows the table.
+  await view.press({ role: 'button', text: 'Try again' })
+  assert.equal(reads, 2)
+  assert.ok(view.find({ type: 'Table' }))
+
+  // Older modelier needing --models keeps present text & links and tells user to update modelier.
+  scoreState = {
+    data: null,
+    readAt: null,
+    error: { kind: 'failed', message: 'old', value: 2, cause: 'needs_models' },
+    loading: false
+  }
+  await view.post('scores.changed', {})
+  assert.match(all(view), /Update modelier to see benchmark scores\./)
+  assert.match(all(view), /These scores are a reference, and your policy sets the order of the models\./)
+  assert.deepEqual(
+    view.findAll({ type: 'Link' }).map((link) => link.props.href),
+    ['https://arena.ai', 'https://epoch.ai/benchmarks', 'https://artificialanalysis.ai']
+  )
+  assert.equal(view.find({ role: 'button', text: 'Try again' }), null)
+  assertClean(view)
+})
+
+test('draws sorted score table, dashes, no-public-score line, https source credits with local time, and Korean', async () => {
+  const custom = {
+    ...scoresOutput,
+    models: [
+      {
+        agent: 'bistro-cli',
+        model: 'claude-opus-9-1',
+        status: 'rated',
+        matches: {
+          arena: { status: 'unrated', candidates: [] },
+          epoch: { status: 'rated', candidates: [] },
+          openrouter: { status: 'rated', candidates: [] }
+        },
+        scores: [
+          {
+            source: 'epoch',
+            name: 'Claude Opus 9.1',
+            effort: null,
+            metric: 'capabilities_index',
+            category: 'overall',
+            value: 79.46,
+            low: 75,
+            high: 83,
+            rank: 4,
+            published: null,
+            cost_usd: null
+          },
+          {
+            source: 'openrouter',
+            name: 'claude-opus-9-1',
+            effort: null,
+            metric: 'coding_agent_index',
+            category: 'code',
+            value: 58.5,
+            low: null,
+            high: null,
+            rank: 2,
+            published: null,
+            cost_usd: null
+          }
+        ]
+      },
+      {
+        agent: 'bistro-cli',
+        model: 'bistro-mid',
+        status: 'rated',
+        matches: {
+          arena: { status: 'rated', candidates: [] },
+          epoch: { status: 'unrated', candidates: [] },
+          openrouter: { status: 'unrated', candidates: [] }
+        },
+        scores: [
+          {
+            source: 'arena',
+            name: 'Bistro Mid',
+            effort: 'medium',
+            metric: 'capability',
+            category: 'code',
+            value: 1200.2,
+            low: 1190,
+            high: 1210,
+            rank: 8,
+            published: '2030-01-01',
+            cost_usd: null
+          }
+        ]
+      },
+      ...scoresOutput.models
+    ]
+  }
+  const parsed = parseScores(JSON.stringify(custom))
+  const ready: ScoresState = { data: parsed, readAt: Date.now(), error: null, loading: false }
+
+  const view = await open(
+    { 'status.get': good, 'scores.get': ready, 'scores.read': ready },
+    'en'
+  )
+  await selectTab(view, 'rules')
+  const table = view.find({ type: 'Table' })!
+  assert.ok(table)
+  // bistro-grand (1350.4) > bistro-mid (1200.2) > claude-opus-9-1 (no Arena) > bistro-petit (no Arena); cafe-grand has no score.
+  assert.deepEqual(view.rowsOf(table), ['bistro-grand', 'bistro-mid', 'claude-opus-9-1', 'bistro-petit'])
+
+  const tableRows = table.props.rows as { key: string; cells: Record<string, string> }[]
+  assert.deepEqual(tableRows[0].cells, {
+    model: 'bistro-grand · high',
+    arenaCode: '1350 (#1)',
+    arenaWork: '1290 (#2)',
+    epoch: '81.2 (#3)',
+    aa: '61 (#1)'
+  })
+  assert.deepEqual(tableRows[1].cells, {
+    model: 'bistro-mid · medium',
+    arenaCode: '1200 (#8)',
+    arenaWork: '-',
+    epoch: '-',
+    aa: '-'
+  })
+  assert.deepEqual(tableRows[2].cells, {
+    model: 'Claude Opus 9.1',
+    arenaCode: '-',
+    arenaWork: '-',
+    epoch: '79.5 (#4)',
+    aa: '58.5 (#2)'
+  })
+
+  const text = all(view)
+  assert.match(text, /No public score: cafe-grand/)
+  assert.match(text, /CC BY 4\.0/)
+  assert.match(text, /Artificial Analysis terms, credit required/)
+  assert.deepEqual(
+    view.findAll({ type: 'Link' }).map((link) => [link.text, link.props.href]),
+    [
+      ['Arena (LMArena)', 'https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset'],
+      ['Epoch AI, Capabilities & benchmarking', 'https://epoch.ai/data/benchmark_data.zip'],
+      [
+        'Artificial Analysis (https://artificialanalysis.ai) through OpenRouter',
+        'https://openrouter.ai/api/v1/models'
+      ]
+    ]
+  )
+  // Reference sentence appears after sources.
+  assert.ok(text.indexOf('Artificial Analysis terms') < text.indexOf('These scores are a reference'))
+  assertClean(view)
+  await view.unmount()
+
+  // Korean view & persisted Rules tab.
+  const koView = await mount(module, {
+    host: mockHost({ requests: { 'status.get': good, 'scores.get': ready, 'scores.read': ready } }),
+    locale: 'ko',
+    persisted: { plugin: { tab: 'rules' } }
+  })
+  assert.match(all(koView), /공개 점수 없음: cafe-grand/)
+  assert.match(all(koView), /이 점수는 참고용이고, 모델 순서는 정책이 정해요\./)
+  assertClean(koView)
+  await koView.unmount()
 })

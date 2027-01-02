@@ -3,12 +3,13 @@
 // `CheckScenario` has no `locale` field, so `check` draws all four tabs in English only;
 // `panel.test.tsx` tests all four tabs in both Korean and English.
 import { defineCheck } from 'orca/testing'
-import { leaderOutput, output } from './fixture.ts'
-import type { Cell, ChoiceLists, Route, State, Status } from './protocol.ts'
-import { parseLeaders, parseStatus } from './status.ts'
+import { leaderOutput, output, scoresOutput } from './fixture.ts'
+import type { Cell, ChoiceLists, Route, ScoresState, State, Status } from './protocol.ts'
+import { parseLeaders, parseScores, parseStatus } from './status.ts'
 
 const example = parseStatus(JSON.stringify(output))
 const leaders = parseLeaders(JSON.stringify(leaderOutput))
+const scores = parseScores(JSON.stringify(scoresOutput))
 const READ_AT = Date.now()
 const inHours = (hours: number) => READ_AT + hours * 3_600_000
 
@@ -74,7 +75,8 @@ const choices: ChoiceLists = {
 
 function scenario(
   state: Partial<State>,
-  persisted?: { plugin?: Record<string, unknown> }
+  persisted?: { plugin?: Record<string, unknown> },
+  scoresState: ScoresState = { data: null, readAt: null, error: null, loading: false }
 ) {
   return {
     settings: { command: 'modelier-absent-in-check' },
@@ -89,7 +91,9 @@ function scenario(
         error: null,
         loading: false,
         ...state
-      }
+      },
+      'scores.get': scoresState,
+      'scores.read': scoresState
     }
   }
 }
@@ -127,7 +131,8 @@ export default defineCheck({
   ),
   rules: scenario(
     { data, leaders, priority: 'balance', choices, readAt: READ_AT },
-    { plugin: { tab: 'rules' } }
+    { plugin: { tab: 'rules' } },
+    { data: scores, readAt: READ_AT, error: null, loading: false }
   ),
   withoutLeaders: scenario({ data, readAt: READ_AT }),
   missing: scenario({

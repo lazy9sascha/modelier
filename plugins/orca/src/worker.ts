@@ -10,6 +10,7 @@ import {
   TIERS,
   type Choices,
   type Leader,
+  type ScoresState,
   type State,
   type Status
 } from './protocol.ts'
@@ -21,17 +22,19 @@ import {
   PREFLIGHT_TIMEOUT_MS,
   readChoices,
   readLeaders,
+  readScores,
   readStatus,
   removeChoice,
   setPriority,
   TOO_MUCH,
   type ReadResult
 } from './read.ts'
-import { fitsState } from './size.ts'
+import { fitsScores, fitsState } from './size.ts'
 
 const DEFAULT_MINUTES = 10
 const MIN_MINUTES = 5
 const MAX_MINUTES = 1440
+const SCORE_TTL_MS = 60 * 60 * 1000
 
 let stop = (): void => {}
 
@@ -91,11 +94,19 @@ export default function activate(orca: OrcaWorkerApi): void {
     error: null,
     loading: false
   }
+  let scoresState: ScoresState = {
+    data: null,
+    readAt: null,
+    error: null,
+    loading: false
+  }
   const abort = new AbortController()
   /** One for each leader command that runs. */
   const leaderRuns = new Set<AbortController>()
   /** Stops the leader command of the data that shows. */
   let shownRun: AbortController | undefined
+  let scoresController: AbortController | undefined
+  let scoresRunning = false
   let timer: ReturnType<typeof setTimeout> | undefined
   let running = false
   let again = false
@@ -238,6 +249,57 @@ export default function activate(orca: OrcaWorkerApi): void {
     else void read()
   }
 
+  /** Reads `modelier score --json` independently of status/leaders/choices, caching for 1 hour. */
+  async function readScoresFlow(force: boolean): Promise<void> {
+    const fresh =
+      scoresState.data !== null &&
+      scoresState.readAt !== null &&
+      Date.now() - scoresState.readAt < SCORE_TTL_MS
+    if ((!force && fresh) || scoresRunning || abort.signal.aborted) return
+    scoresRunning = true
+    scoresState = { ...scoresState, loading: true, error: null }
+    const controller = new AbortController()
+    scoresController = controller
+    const onAbort = () => controller.abort()
+    abort.signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      const path = await command()
+      if (abort.signal.aborted || controller.signal.aborted) return
+      const result = await readScores(path, { signal: controller.signal })
+      if (abort.signal.aborted || controller.signal.aborted) return
+      if ('data' in result) {
+        const next: ScoresState = {
+          data: result.data,
+          readAt: Date.now(),
+          error: null,
+          loading: false
+        }
+        if (fitsScores(next)) {
+          scoresState = next
+        } else {
+          orca.log('The scores do not show, because the panel cannot take that much data.')
+          scoresState = {
+            data: null,
+            readAt: null,
+            error: TOO_MUCH.error,
+            loading: false
+          }
+        }
+      } else {
+        scoresState = {
+          ...scoresState,
+          error: result.error,
+          loading: false
+        }
+      }
+    } finally {
+      abort.signal.removeEventListener('abort', onAbort)
+      if (scoresController === controller) scoresController = undefined
+      scoresRunning = false
+      if (!abort.signal.aborted) orca.panels.post('scores.changed', {})
+    }
+  }
+
   function ensureFreshChoices(): void {
     if (state.choicesError) {
       throw invalidParams('Settings could not be read; refresh before changing.')
@@ -291,6 +353,19 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('status.read', () => {
     void read()
     return { ...state }
+  })
+  orca.panels.handle('scores.get', () => ({ ...scoresState }))
+  orca.panels.handle('scores.read', (input) => {
+    let force = false
+    if (input !== undefined && input !== null) {
+      const obj = asObject(input)
+      if (obj.force !== undefined && typeof obj.force !== 'boolean') {
+        throw invalidParams('Invalid force flag.')
+      }
+      force = obj.force === true
+    }
+    void readScoresFlow(force)
+    return { ...scoresState }
   })
   orca.panels.handle('priority.set', (input) => {
     const value = asObject(input).priority
@@ -398,6 +473,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     void read()
   })
   orca.settings.onDidChange(({ key }) => {
+    if (key === 'command') {
+      scoresController?.abort()
+      scoresState = { data: null, readAt: null, error: null, loading: false }
+      orca.panels.post('scores.changed', {})
+    }
     // A read that runs now can have the old command, so it reads one more time.
     if (key === 'command' && running) again = true
     else if (key === 'command') void read()
@@ -406,6 +486,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   stop = () => {
     abort.abort()
+    scoresController?.abort()
     for (const run of leaderRuns) run.abort()
     clearTimeout(timer)
   }

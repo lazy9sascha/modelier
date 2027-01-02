@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, assert, test } from 'orca/testing'
-import { choicesOutput, leaderOutput, output } from './fixture.ts'
+import { choicesOutput, leaderOutput, output, scoresOutput } from './fixture.ts'
 import {
   AFTER_CHANGE_TIMEOUT_MS,
   avoidChoice,
@@ -12,6 +12,7 @@ import {
   PREFLIGHT_TIMEOUT_MS,
   readChoices,
   readLeaders,
+  readScores,
   readStatus,
   removeChoice,
   setPriority,
@@ -450,4 +451,29 @@ shellTest('runs real modelier CLI safely when route or note is --help', async ()
   const removed = await removeChoice(wrapper, listed.data.pins[0].id)
   assert.ok('data' in removed)
   assert.equal(removed.data.action, 'removed')
+})
+
+shellTest('reads scores with exit 0 or 3 and detects older modelier requiring --models without copying stderr', async () => {
+  for (const exit of [0, 3]) {
+    const result = await readScores(fake(print(scoresOutput, exit), 'score'))
+    assert.ok('data' in result)
+    assert.equal(result.data.models.length, 3)
+  }
+  const older = await readScores(
+    fake('echo "modelier: error: the following arguments are required: --models /secret/path" >&2\nexit 2', 'score')
+  )
+  assert.deepEqual(errorOf(older), {
+    kind: 'failed',
+    message: 'modelier is too old and requires --models.',
+    value: 2,
+    cause: 'needs_models'
+  })
+  const secretFail = await readScores(
+    fake('echo "/home/chef/policy.json chef@example.com" >&2\nexit 2', 'score')
+  )
+  assert.deepEqual(errorOf(secretFail), {
+    kind: 'failed',
+    message: 'modelier stopped with exit code 2.',
+    value: 2
+  })
 })

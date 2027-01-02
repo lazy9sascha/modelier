@@ -191,8 +191,43 @@ export type ReadError = {
   message: string
   /** The number in `message`: an exit code, or the seconds of a timeout. */
   value?: number
-  /** Why `bad_data` is bad, if the cause is known. */
-  cause?: 'too_much' | 'unknown_schema'
+  /** Why `bad_data` is bad, or why a failure happened, if the cause is known. */
+  cause?: 'too_much' | 'unknown_schema' | 'needs_models'
+}
+
+export type ScoreValue = {
+  value: number
+  rank: number
+}
+
+export type ModelScore = {
+  agent: string
+  model: string
+  arenaEffort: string | null
+  arenaCode: ScoreValue | null
+  arenaWork: ScoreValue | null
+  epochIndex: ScoreValue | null
+  aaCodingAgent: ScoreValue | null
+}
+
+export type ScoreSource = {
+  key: string
+  credit: string
+  url: string
+  license: string
+  fetchedAt: number
+}
+
+export type Scores = {
+  sources: ScoreSource[]
+  models: ModelScore[]
+}
+
+export type ScoresState = {
+  data: Scores | null
+  readAt: number | null
+  error: ReadError | null
+  loading: boolean
 }
 
 export type State = {
@@ -242,9 +277,15 @@ declare module 'orca' {
     }
     /** Removes one choice item matching the full object, then re-reads choices and status. */
     'choices.remove': { input: { item: ChoiceItem }; output: { state: State; ok: boolean } }
+    /** The score state in memory now. It does not start a read. */
+    'scores.get': { output: ScoresState }
+    /** Returns cached scores if under 1 hour old, or starts a read when needed. */
+    'scores.read': { input?: { force?: boolean }; output: ScoresState }
   }
   interface PluginPanelEvents {
     /** A read ended. The panel then asks for the state, which can be larger than a post. */
     'status.changed': Record<string, never>
+    /** A score read ended. The panel then asks for the score state. */
+    'scores.changed': Record<string, never>
   }
 }

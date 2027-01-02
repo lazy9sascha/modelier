@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, mockHost, mountWorker, test, type TestWorker } from 'orca/testing'
-import { choicesOutput, leaderOutput, output } from './fixture.ts'
+import { choicesOutput, leaderOutput, output, scoresOutput } from './fixture.ts'
 import { DOMAINS, MAX_MODEL_OPTIONS, TIERS, type Priority, type State } from './protocol.ts'
 import { LIMITS } from './status.ts'
 import * as main from './worker.ts'
@@ -868,6 +868,107 @@ if (process.platform !== 'win32') {
         rmSync(join(folder, 'slow_choices'))
         await posted(worker, beforeSlow + 2)
         assert.equal((await worker.request('status.get')).choices?.pins[0].id, 'p1')
+      }
+    )
+  })
+
+  void test('does not read scores on start, caches score reads for 1 hour, and supports exit 3 and force retry', async () => {
+    await run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await posted(worker, 2)
+        writeFileSync(join(folder, 'scores.json'), JSON.stringify(scoresOutput))
+        const script = [
+          '#!/bin/sh',
+          `if [ "$1" = leader ]; then cat "${folder}/leader.json"`,
+          `elif [ "$1" = choices ]; then cat "${folder}/choices.json"`,
+          `elif [ "$1" = score ]; then`,
+          `  echo score >> "${folder}/score.runs"`,
+          `  [ -f "${folder}/score_fail" ] && exit 2`,
+          `  [ -f "${folder}/score_old" ] && { echo "modelier: error: the following arguments are required: --models" >&2; exit 2; }`,
+          `  cat "${folder}/scores.json"`,
+          `  [ -f "${folder}/score_exit3" ] && exit 3`,
+          `  exit 0`,
+          'else',
+          `  cat "${folder}/status.json"`,
+          'fi'
+        ]
+        writeFileSync(join(folder, 'modelier'), script.join('\n'))
+
+        // Start read and explicit status.read never trigger score.
+        await worker.request('status.read')
+        await posted(worker, 4)
+        assert.equal(existsSync(join(folder, 'score.runs')), false)
+        assert.equal((await worker.request('scores.get')).data, null)
+
+        // First scores.read starts the score command and posts scores.changed.
+        const initial = await worker.request('scores.read')
+        assert.equal(initial.loading, true)
+        await until(() => worker.posts.some((p) => p.event === 'scores.changed'))
+        const loaded = await worker.request('scores.get')
+        assert.equal(loaded.loading, false)
+        assert.equal(loaded.error, null)
+        assert.equal(loaded.data?.models.length, 3)
+        assert.equal(readFileSync(join(folder, 'score.runs'), 'utf8'), 'score\n')
+
+        // Second scores.read within 1 hour uses the in-memory cache without spawning modelier.
+        const cached = await worker.request('scores.read')
+        assert.equal(cached.loading, false)
+        assert.equal(cached.data?.models.length, 3)
+        assert.equal(readFileSync(join(folder, 'score.runs'), 'utf8'), 'score\n')
+
+        // force: true re-reads, and exit 3 with valid JSON is a normal result.
+        writeFileSync(join(folder, 'score_exit3'), '')
+        const forced = await worker.request('scores.read', { force: true })
+        assert.equal(forced.loading, true)
+        await until(() => readFileSync(join(folder, 'score.runs'), 'utf8') === 'score\nscore\n')
+        await until(() => (worker.posts.filter((p) => p.event === 'scores.changed').length) >= 2)
+        const afterExit3 = await worker.request('scores.get')
+        assert.equal(afterExit3.error, null)
+        assert.equal(afterExit3.data?.models.length, 3)
+        rmSync(join(folder, 'score_exit3'))
+
+        // Older modelier needing --models sets cause: 'needs_models'.
+        writeFileSync(join(folder, 'score_old'), '')
+        await worker.request('scores.read', { force: true })
+        await until(() => (worker.posts.filter((p) => p.event === 'scores.changed').length) >= 3)
+        const older = await worker.request('scores.get')
+        assert.equal(older.error?.cause, 'needs_models')
+      }
+    )
+  })
+
+  void test('does not let a slow score read block status, leaders or choices', async () => {
+    await run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await posted(worker, 2)
+        const script = [
+          '#!/bin/sh',
+          `if [ "$1" = leader ]; then cat "${folder}/leader.json"`,
+          `elif [ "$1" = choices ]; then cat "${folder}/choices.json"`,
+          `elif [ "$1" = score ]; then`,
+          `  echo $$ > "${folder}/score.pid"`,
+          `  while [ ! -e "${folder}/score_go" ]; do sleep 0.02; done`,
+          `  cat "${folder}/scores.json"`,
+          'else',
+          `  cat "${folder}/status.json"`,
+          'fi'
+        ]
+        writeFileSync(join(folder, 'scores.json'), JSON.stringify(scoresOutput))
+        writeFileSync(join(folder, 'modelier'), script.join('\n'))
+
+        await worker.request('scores.read')
+        await until(() => existsSync(join(folder, 'score.pid')))
+        const before = worker.posts.length
+        await worker.request('status.read')
+        await posted(worker, before + 2)
+        assert.equal((await worker.request('status.get')).loading, false)
+        assert.equal((await worker.request('scores.get')).loading, true)
+
+        const pid = Number(readFileSync(join(folder, 'score.pid'), 'utf8'))
+        await worker.deactivate()
+        await gone(pid)
       }
     )
   })
