@@ -877,10 +877,12 @@ With `--json`, write one object to standard output.
 ## Score
 
 ```sh
-modelier score --models FILE [--scan FILE] [--out FILE] [--refresh] [--json]
+modelier score [--models FILE] [--scan FILE] [--out FILE] [--refresh] [--json]
 ```
 
 Each entry in [the models file](../examples/models.json) approves one agent and model pair.
+Without `--models`, `score` finds the active policy the same way as [`status`](#status) and uses
+each distinct `agent` and `model` pair from `routes` in policy order.
 Use a JSON object with integer `schema` 1 and a `models` list. Each entry has an `agent` and
 a `model` with the same ID rules as a scan. The optional `names` object accepts `arena`, `epoch`
 and `openrouter`.

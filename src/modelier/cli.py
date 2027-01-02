@@ -17,7 +17,7 @@ from .leader import select_leader
 from .plan import lines as plan_lines, plan, write_policy
 from .policy import DOMAINS, TIERS, PolicyError, _time, load_policy
 from .scan import ScanError, scan, write_scan
-from .score import ScoreError, lines as score_lines, score, write_scores
+from .score import ScoreError, lines as score_lines, policy_models, score, write_scores
 from .status import _failover_pools, _leader_windows, _metered_pools, _required
 from .usage_command import UsageError, decode_usage, read_command, read_sources
 from .usage_orca import read_usage
@@ -155,7 +155,8 @@ def _parser():
     catalog.add_argument("--json", action="store_true", help="write one JSON object")
     scores = commands.add_parser("score", allow_abbrev=False, exit_on_error=False,
                                  help="look up benchmark scores for approved models")
-    scores.add_argument("--models", required=True, metavar="FILE", help="approved agent and model pairs")
+    scores.add_argument("--models", metavar="FILE",
+                        help="approved agent and model pairs (default: routes of the active policy)")
     scores.add_argument("--scan", metavar="FILE", help="check versions and warn about missing models")
     scores.add_argument("--out", metavar="FILE", help="save the scores as JSON")
     scores.add_argument("--refresh", action="store_true", help="request new score data")
@@ -329,7 +330,8 @@ def _score(args):
     def warn(message):
         _print(f"modelier: warning: {message}", sys.stderr)
 
-    result = score(args.models, args.scan, args.refresh, warn)
+    models = policy_models(status.read_policy()) if args.models is None else args.models
+    result = score(models, args.scan, args.refresh, warn)
     if args.out is not None:
         write_scores(args.out, result)
     if args.json:

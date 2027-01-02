@@ -126,8 +126,20 @@ def _entry(entry, tables, label, names=()):
                 scores=scores, matches=matches)
 
 
+def policy_models(policy):
+    """Return each distinct (agent, model) entry from the routes of policy, in policy order."""
+    entries = []
+    seen = set()
+    for route in policy["routes"].values():
+        pair = route["agent"], route["model"]
+        if pair not in seen:
+            seen.add(pair)
+            entries.append({"agent": route["agent"], "model": route["model"]})
+    return entries
+
+
 def score(models, scan, refresh, warn):
-    entries = load_models(models)
+    entries = list(models) if isinstance(models, (list, tuple)) else load_models(models)
     catalog = {}
     if scan is not None:
         catalog = _catalog(scan)

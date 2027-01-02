@@ -139,6 +139,21 @@ class Names(unittest.TestCase):
         self.assertEqual(result["scores"], tables["epoch"])
         self.assertEqual(result["matches"]["arena"]["candidates"], ["Crown 2.1-0101"])
 
+    def test_policy_models_order_and_dedup(self):
+        policy = {
+            "routes": {
+                "first": {"agent": "orchard-cli", "model": "crown-2-1", "vendor": "orchard", "pool": "orchard"},
+                "second": {"agent": "press-cli", "model": "sprout", "vendor": "press", "pool": "press"},
+                "dup": {"agent": "orchard-cli", "model": "crown-2-1", "vendor": "orchard", "pool": "orchard_b"},
+                "third": {"agent": "orchard-cli", "model": "sprout", "vendor": "orchard", "pool": "orchard"},
+            }
+        }
+        self.assertEqual(score.policy_models(policy), [
+            {"agent": "orchard-cli", "model": "crown-2-1"},
+            {"agent": "press-cli", "model": "sprout"},
+            {"agent": "orchard-cli", "model": "sprout"},
+        ])
+
 
 def index_row(metric="coding_agent_index", category="code", value=60, rank=2, name="crown-2.1"):
     return dict(source="openrouter", name=name, effort=None, metric=metric, category=category,

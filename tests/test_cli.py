@@ -1089,7 +1089,8 @@ class ScoreTests(CliCase):
         super().setUp()
         self.models = str(ROOT / "examples/models.json")
         self.args = ("score", "--models", self.models)
-        env = mock.patch.dict(os.environ, XDG_CACHE_HOME=str(self.folder))
+        env = mock.patch.dict(os.environ, XDG_CACHE_HOME=str(self.folder),
+                              XDG_CONFIG_HOME=str(self.folder / "cfg"))
         env.start()
         self.addCleanup(env.stop)
         from test_epoch import archive
@@ -1220,9 +1221,30 @@ class ScoreTests(CliCase):
                     self.assertEqual(entry["matches"]["openrouter"]["candidates"],
                                      ["plum", build["id"].split("/")[1]])
 
+    def test_without_models_uses_active_policy(self):
+        policy = self.policy(lambda data: data["routes"].update({
+            "crown": {"agent": "orchard-cli", "model": "crown-2-1", "vendor": "orchard", "pool": "bistro"},
+        }))
+        (self.folder / "cfg/modelier").mkdir(parents=True)
+        self.file({"schema": 1, "policy": policy}, "cfg/modelier/config.json")
+        code, out, err = self.main("score", "--json")
+        self.assertEqual((code, err), (0, ""))
+        result = json.loads(out)
+        self.assertEqual([(m["agent"], m["model"]) for m in result["models"]], [
+            ("bistro-cli", "bistro-grand"),
+            ("bistro-cli", "bistro-petit"),
+            ("cellar-cli", "cellar-reserve"),
+            ("market-cli", "market-basket"),
+            ("garden-cli", "garden-sprout"),
+            ("orchard-cli", "crown-2-1"),
+        ])
+        self.assertEqual(result["models"][-1]["status"], "rated")
+        self.assertEqual(result["models"][0]["status"], "unrated")
+
     def test_errors_and_no_scores(self):
         self.download.side_effect = TimeoutError()
-        self.assert_error(self.main("score"), "--models")
+        self.assert_error(self.main("score"), "--config")
+        self.assert_error(self.main("score", "--policy", str(EXAMPLE)), "unknown")
         self.assert_error(self.main(*self.args, "--scan", self.models), "--scan")
         self.assert_error(self.main(*self.args, "--ref"), "unknown")
         self.page.assert_not_called()
