@@ -33,20 +33,8 @@ function formatLocalTime(ms: number, locale: string): string {
   }).format(new Date(ms))
 }
 
-function formatIntegerScore(score: ScoreValue | null): string {
-  return score ? `${Math.round(score.value)} (#${score.rank})` : '-'
-}
-
-function formatDecimalScore(score: ScoreValue | null): string {
-  return score ? `${score.value.toFixed(1)} (#${score.rank})` : '-'
-}
-
-function formatIndexScore(score: ScoreValue | null): string {
-  if (!score) return '-'
-  const value = Number.isInteger(score.value)
-    ? String(score.value)
-    : String(Number(score.value.toFixed(2)))
-  return `${value} (#${score.rank})`
+function formatScore(score: ScoreValue | null): string {
+  return score ? `${Math.round(score.value)} (${score.rank})` : '-'
 }
 
 function hasAnyScore(model: ModelScore): boolean {
@@ -130,11 +118,11 @@ function ScoresSection({
   const withoutScores = data ? data.models.filter((model) => !hasAnyScore(model)) : []
 
   const columns: TableColumn[] = [
-    { key: 'model', label: t.scoreColumns.model, width: 'auto' },
-    { key: 'arenaCode', label: t.scoreColumns.arenaCode, align: 'end', width: 'auto' },
-    { key: 'arenaWork', label: t.scoreColumns.arenaWork, align: 'end', width: 'auto' },
-    { key: 'epoch', label: t.scoreColumns.epoch, align: 'end', width: 'auto' },
-    { key: 'aa', label: t.scoreColumns.aa, align: 'end', width: 'auto' }
+    { key: 'model', label: t.scoreColumns.model, width: 'auto', minWidth: 'sm' },
+    { key: 'arenaCode', label: t.scoreColumns.arenaCode, align: 'end', width: 'xs' },
+    { key: 'arenaWork', label: t.scoreColumns.arenaWork, align: 'end', width: 'xs' },
+    { key: 'epoch', label: t.scoreColumns.epoch, align: 'end', width: 'xs' },
+    { key: 'aa', label: t.scoreColumns.aa, align: 'end', width: 'xs' }
   ]
 
   const rows: TableRow[] = withScores.map((entry) => {
@@ -143,10 +131,10 @@ function ScoresSection({
       key: entry.model,
       cells: {
         model: entry.arenaEffort ? `${label} · ${entry.arenaEffort}` : label,
-        arenaCode: formatIntegerScore(entry.arenaCode),
-        arenaWork: formatIntegerScore(entry.arenaWork),
-        epoch: formatDecimalScore(entry.epochIndex),
-        aa: formatIndexScore(entry.aaCodingAgent)
+        arenaCode: formatScore(entry.arenaCode),
+        arenaWork: formatScore(entry.arenaWork),
+        epoch: formatScore(entry.epochIndex),
+        aa: formatScore(entry.aaCodingAgent)
       }
     }
   })
@@ -182,13 +170,18 @@ function ScoresSection({
         )}
 
         {rows.length > 0 && (
-          <Table
-            label={t.scoresTitle}
-            columns={columns}
-            rows={rows}
-            selectionMode="none"
-            maxHeight="lg"
-          />
+          <>
+            <Text muted size="xs">
+              {t.scoreLegend}
+            </Text>
+            <Table
+              label={t.scoresTitle}
+              columns={columns}
+              rows={rows}
+              selectionMode="none"
+              maxHeight="lg"
+            />
+          </>
         )}
 
         {withoutScores.length > 0 && (
@@ -251,6 +244,14 @@ export function RulesTab({
 
   return (
     <Stack gap="sm">
+      <ScoresSection
+        t={t}
+        scores={scores}
+        name={name}
+        locale={locale}
+        onRetry={onRetryScores}
+      />
+
       {sourced.length > 0 && (
         <Box border radius="md" background="card" padding="sm">
           <Stack gap="xs">
@@ -298,14 +299,6 @@ export function RulesTab({
           ))}
         </Stack>
       </Box>
-
-      <ScoresSection
-        t={t}
-        scores={scores}
-        name={name}
-        locale={locale}
-        onRetry={onRetryScores}
-      />
     </Stack>
   )
 }
