@@ -29,14 +29,16 @@ The right model for the task, from the quota you have left.
 ## Installation
 
 ```sh
-pip install git+https://github.com/lazy9sascha/modelier
+git clone https://github.com/lazy9sascha/modelier
+cd modelier
+pip install .
 ```
 
-Or run `pip install .` in a local copy of this repository.
+Run the other commands on this page in this folder too, because the examples are there. Without the examples, `pip install git+https://github.com/lazy9sascha/modelier` is sufficient.
 
 ## Which services work
 
-Modelier reads quota through Orca, from a file or from your own program.
+[Orca](https://orca.dev) is an app that runs coding agents with your own subscriptions, and it shows the quota of each one. Modelier reads quota through Orca, from a file or from your own program. Without Orca, a subscription such as Claude or Codex needs a file or a program that gives its quota.
 
 | Service | Quota |
 |---|---|
@@ -50,22 +52,11 @@ Modelier reads quota through Orca, from a file or from your own program.
 
 ## First run
 
-The example policy uses fictional models. Save this file as `usage.json`:
-
-```json
-[
-  {"pool": "bistro", "window": "weekly", "used_pct": 20, "window_minutes": 10080,
-   "reset_ts": 1893726000, "observed_ts": 1893466200},
-  {"pool": "cellar", "window": "weekly", "used_pct": 70, "window_minutes": 10080,
-   "reset_ts": 1893639600, "observed_ts": 1893466200}
-]
-```
-
-Run this from the repository root:
+The examples use fictional models. `examples/policy.json` lists the models, and `examples/usage.json` shows how much of each subscription is used.
 
 ```sh
 modelier route --policy examples/policy.json --tier standard --domain coding \
-  --usage usage.json --now 2030-01-01T12:00:00+09:00
+  --usage examples/usage.json --now 2030-01-01T12:00:00+09:00
 ```
 
 ```
@@ -74,9 +65,30 @@ alternative: cook: bistro-cli bistro-petit, effort high, vendor bistro, pool bis
 alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar, pool cellar AMBER, score 131.5 (weekly 70%)
 ```
 
-`--now` sets the clock, so this example gives the same output every time.
+`primary` is the model to use, and `alternative` is the next one. A lower score is better. `--now` sets the clock, so this example gives the same output every time. Do not use it with real quota.
 
-To write your own policy, start from [one subscription](examples/one-subscription.json), [two subscriptions](examples/two-subscriptions.json) or [many subscriptions](examples/many-subscriptions.json). [The policy page](docs/POLICY.md) explains each field. If you get an error or no route, read [the troubleshooting page](docs/TROUBLESHOOTING.md).
+| Word | Meaning |
+|---|---|
+| route | One agent and one model that you permit, for example `cook` |
+| pool | One quota. Two models of the same subscription can share it |
+| window | The period of a limit, for example 5 hours or a week |
+| tier | The difficulty of the task: `trivial`, `fast`, `standard` or `frontier` |
+| domain | The kind of work, for example `coding` or `review` |
+| `GREEN`, `AMBER`, `RED` | Enough quota, go easy, full |
+| `UNKNOWN` | No reliable reading, so the pool is not used |
+| unmetered | A pool without a limit |
+
+## Your own settings
+
+Save your policy one time. Then you do not have to give `--policy` in each command:
+
+```sh
+mkdir -p ~/.config/modelier
+cp examples/policy.json ~/.config/modelier/policy.json
+echo '{"schema": 1, "policy": "policy.json"}' > ~/.config/modelier/config.json
+```
+
+The path in `config.json` starts at the folder of that file. Replace the fictional models in `policy.json` with your own. To write your own policy, start from [one subscription](examples/one-subscription.json), [two subscriptions](examples/two-subscriptions.json) or [many subscriptions](examples/many-subscriptions.json). [The policy page](docs/POLICY.md) explains each field. If you get an error or no route, read [the troubleshooting page](docs/TROUBLESHOOTING.md).
 
 ## Scan installed agents
 
@@ -157,7 +169,7 @@ comes from one of them, the plan shows this and uses `high` from your scan, or n
 The leader is the agent that divides the work. Give your leaders in the policy field [`leaders`](docs/POLICY.md). Then ask if the present leader must hand off:
 
 ```sh
-modelier leader --policy examples/policy.json --current chef --usage usage.json \
+modelier leader --policy examples/policy.json --current chef --usage examples/usage.json \
   --now 2030-01-01T12:00:00+09:00
 ```
 
@@ -165,7 +177,7 @@ When a worker stops at its limit, ask for a new route without that quota:
 
 ```sh
 modelier failover --policy examples/policy.json --tier standard --domain coding \
-  --failed cook --limit-reached --usage usage.json --now 2030-01-01T12:00:00+09:00
+  --failed cook --limit-reached --usage examples/usage.json --now 2030-01-01T12:00:00+09:00
 ```
 
 The two commands only recommend. They never start or stop an agent.
@@ -184,20 +196,15 @@ modelier choices
 
 The priority is `performance` (the best model first), `balance` (the default) or `saving` (free models first).
 
-These commands need the configuration from the next section. [The choices page](docs/CHOICES.md) has the details.
+These commands need [your own settings](#your-own-settings). [The choices page](docs/CHOICES.md) has the details.
 
 ## See your quota and models in Orca
 
 The Orca plugin adds a side panel with your quota and the model that `modelier` selects for each task. The status bar shows the model for ordinary code. The plugin also gives the tools `route`, `status`, `leader` and `failover` to the agents that Orca starts, so a leader can ask for a model before it starts a worker. It never blocks a start.
 
 1. Install the `modelier` command, so that Orca and your agents can find it in `PATH`.
-2. Save the path of your policy in `~/.config/modelier/config.json`:
-
-   ```json
-   {"schema": 1, "policy": "policy.json"}
-   ```
-
-3. Run `git clone https://github.com/lazy9sascha/modelier`, then `orca plugin install ./modelier/plugins/orca`. Orca shows the access that the plugin needs and the command that approves it.
+2. Save [your own settings](#your-own-settings).
+3. In the folder of this repository, run `orca plugin install ./plugins/orca`. Orca shows the access that the plugin needs and the command that approves it.
 
 [The plugin guide](plugins/orca/README.md) has the details.
 

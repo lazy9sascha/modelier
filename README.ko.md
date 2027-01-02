@@ -29,14 +29,16 @@
 ## 설치
 
 ```sh
-pip install git+https://github.com/lazy9sascha/modelier
+git clone https://github.com/lazy9sascha/modelier
+cd modelier
+pip install .
 ```
 
-저장소를 내려받았다면 그 폴더에서 `pip install .`을 실행해도 돼요.
+예시 파일이 이 폴더에 있으니, 아래 명령도 이 폴더에서 실행하세요. 예시가 필요 없으면 `pip install git+https://github.com/lazy9sascha/modelier`만 실행해도 돼요.
 
 ## 어떤 서비스를 지원하나요
 
-사용량은 Orca, 파일, 직접 만든 프로그램에서 읽어요.
+[Orca](https://orca.dev)는 내 구독으로 코딩 에이전트를 돌리고 구독마다 사용량을 보여주는 앱이에요. 사용량은 Orca, 파일, 직접 만든 프로그램에서 읽어요. Orca 없이 Claude나 Codex 같은 구독을 쓰려면 사용량을 알려주는 파일이나 프로그램이 필요해요.
 
 | 서비스 | 사용량을 읽는 방법 |
 |---|---|
@@ -50,22 +52,11 @@ pip install git+https://github.com/lazy9sascha/modelier
 
 ## 첫 실행
 
-예시 정책은 가상의 모델을 사용해요. 다음 내용을 `usage.json`으로 저장하세요.
-
-```json
-[
-  {"pool": "bistro", "window": "weekly", "used_pct": 20, "window_minutes": 10080,
-   "reset_ts": 1893726000, "observed_ts": 1893466200},
-  {"pool": "cellar", "window": "weekly", "used_pct": 70, "window_minutes": 10080,
-   "reset_ts": 1893639600, "observed_ts": 1893466200}
-]
-```
-
-저장소 루트에서 다음 명령을 실행하세요.
+예시에는 가상의 모델이 들어 있어요. `examples/policy.json`에는 쓸 모델이, `examples/usage.json`에는 구독마다 쓴 양이 적혀 있어요.
 
 ```sh
 modelier route --policy examples/policy.json --tier standard --domain coding \
-  --usage usage.json --now 2030-01-01T12:00:00+09:00
+  --usage examples/usage.json --now 2030-01-01T12:00:00+09:00
 ```
 
 ```
@@ -74,9 +65,30 @@ alternative: cook: bistro-cli bistro-petit, effort high, vendor bistro, pool bis
 alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar, pool cellar AMBER, score 131.5 (weekly 70%)
 ```
 
-`--now`는 시계를 고정하므로, 이 예시는 항상 같은 출력을 내요.
+`primary`가 지금 쓸 모델이고 `alternative`는 다음 후보예요. 점수는 낮을수록 좋아요. `--now`는 시계를 고정해서 항상 같은 결과가 나오게 해요. 실제 사용량을 볼 때는 쓰지 마세요.
 
-직접 정책을 작성하려면 [구독 하나](examples/one-subscription.json), [구독 두 개](examples/two-subscriptions.json), [구독 여러 개](examples/many-subscriptions.json)에서 시작하세요. 각 필드의 설명은 [정책 페이지](docs/POLICY.md)에 있어요. 오류가 나오거나 배정이 없으면 [문제 해결 페이지](docs/TROUBLESHOOTING.md)를 읽어 보세요.
+| 말 | 뜻 |
+|---|---|
+| 배정(route) | 써도 된다고 정한 에이전트와 모델 한 쌍이에요. 예: `cook` |
+| 풀(pool) | 한도 하나예요. 같은 구독의 모델들은 한도를 같이 쓰기도 해요 |
+| 창(window) | 한도가 적용되는 기간이에요. 예: 5시간, 일주일 |
+| `tier` | 작업 난이도예요. 쉬운 것부터 `trivial`, `fast`, `standard`, `frontier` |
+| `domain` | 작업 종류예요. 예: `coding`, `review` |
+| `GREEN`, `AMBER`, `RED` | 여유 있음, 아껴 쓰기, 꽉 참 |
+| `UNKNOWN` | 믿을 만한 사용량 값이 없어서 쓰지 않아요 |
+| unmetered | 한도가 없는 풀이에요 |
+
+## 내 설정 만들기
+
+정책을 한 번 저장해 두면 명령마다 `--policy`를 쓰지 않아도 돼요.
+
+```sh
+mkdir -p ~/.config/modelier
+cp examples/policy.json ~/.config/modelier/policy.json
+echo '{"schema": 1, "policy": "policy.json"}' > ~/.config/modelier/config.json
+```
+
+`config.json`에 적는 경로는 그 파일이 있는 폴더가 기준이에요. `policy.json`에 있는 가상의 모델은 내 모델로 바꾸세요. 직접 정책을 작성하려면 [구독 하나](examples/one-subscription.json), [구독 두 개](examples/two-subscriptions.json), [구독 여러 개](examples/many-subscriptions.json)에서 시작하세요. 각 필드의 설명은 [정책 페이지](docs/POLICY.md)에 있어요. 오류가 나오거나 배정이 없으면 [문제 해결 페이지](docs/TROUBLESHOOTING.md)를 읽어 보세요.
 
 ## 설치된 에이전트 살펴보기
 
@@ -138,7 +150,7 @@ modelier plan --models models.json --scores scores.json --out policy.json
 리더는 일을 나눠주는 에이전트예요. 정책의 [`leaders`](docs/POLICY.md)에 리더 후보를 적어 두면, 지금 리더가 일을 넘겨야 하는지 물어볼 수 있어요.
 
 ```sh
-modelier leader --policy examples/policy.json --current chef --usage usage.json \
+modelier leader --policy examples/policy.json --current chef --usage examples/usage.json \
   --now 2030-01-01T12:00:00+09:00
 ```
 
@@ -146,14 +158,14 @@ modelier leader --policy examples/policy.json --current chef --usage usage.json 
 
 ```sh
 modelier failover --policy examples/policy.json --tier standard --domain coding \
-  --failed cook --limit-reached --usage usage.json --now 2030-01-01T12:00:00+09:00
+  --failed cook --limit-reached --usage examples/usage.json --now 2030-01-01T12:00:00+09:00
 ```
 
 두 명령은 추천만 해요. 에이전트를 시작하거나 멈추지 않아요.
 
 ## 내 선택을 파일로 저장하기
 
-먼저 쓸 모델, 쓰지 않을 모델, 한도, 메모를 설정 폴더의 `choices.json`에 저장해요. 정책을 새로 만들어도 지워지지 않아요.
+우선해서 쓸 모델, 쓰지 않을 모델, 한도, 메모를 `~/.config/modelier/choices.json`에 저장해요. 정책을 새로 만들어도 지워지지 않아요.
 
 ```sh
 modelier choices pin cook --tier standard --domain coding
@@ -165,20 +177,15 @@ modelier choices
 
 `priority`는 `performance`(좋은 모델 먼저), `balance`(기본값), `saving`(무료 모델 먼저) 중 하나예요.
 
-이 명령에는 다음 절에서 만드는 설정 파일이 필요해요. 자세한 내용은 [선택 문서](docs/CHOICES.md)에 있어요.
+먼저 [내 설정](#내-설정-만들기)을 만들어야 해요. `--stop-at 80`은 그 한도를 80%까지만 쓴다는 뜻이에요. 자세한 내용은 [선택 문서](docs/CHOICES.md)에 있어요.
 
 ## Orca에서 사용량과 모델 보기
 
 Orca 플러그인을 켜면 사이드 패널에 남은 사용량과 작업별로 고른 모델이 보여요. 하단 상태 표시줄에는 일반 코딩에 쓸 모델이 나와요. Orca가 띄운 에이전트에는 `route`, `status`, `leader`, `failover` 도구도 붙어서, 리더가 작업자를 시작하기 전에 어떤 모델을 쓸지 물어볼 수 있어요. 시작을 막지는 않아요.
 
 1. Orca와 에이전트가 `PATH`에서 찾을 수 있게 `modelier` 명령을 설치하세요.
-2. `~/.config/modelier/config.json`에 정책 파일의 경로를 저장하세요.
-
-   ```json
-   {"schema": 1, "policy": "policy.json"}
-   ```
-
-3. `git clone https://github.com/lazy9sascha/modelier`를 실행한 다음 `orca plugin install ./modelier/plugins/orca`를 실행하세요. 플러그인에 필요한 권한과 승인 명령을 Orca가 보여줘요.
+2. [내 설정](#내-설정-만들기)을 만드세요.
+3. 이 저장소 폴더에서 `orca plugin install ./plugins/orca`를 실행하세요. 플러그인에 필요한 권한과 승인 명령을 Orca가 보여줘요.
 
 자세한 내용은 [플러그인 안내](plugins/orca/README.md)에 있어요.
 

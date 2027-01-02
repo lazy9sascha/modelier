@@ -1,0 +1,6 @@
+[
+  {"pool": "bistro", "window": "weekly", "used_pct": 20, "window_minutes": 10080,
+   "reset_ts": 1893726000, "observed_ts": 1893466200},
+  {"pool": "cellar", "window": "weekly", "used_pct": 70, "window_minutes": 10080,
+   "reset_ts": 1893639600, "observed_ts": 1893466200}
+]
