@@ -4,10 +4,12 @@ import { join, resolve } from 'node:path'
 import { afterEach, assert, test } from 'orca/testing'
 import { choicesOutput, leaderOutput, output } from './fixture.ts'
 import {
+  AFTER_CHANGE_TIMEOUT_MS,
   avoidChoice,
   CHANGE_TIMEOUT_MS,
   limitChoice,
   pinChoice,
+  PREFLIGHT_TIMEOUT_MS,
   readChoices,
   readLeaders,
   readStatus,
@@ -277,6 +279,8 @@ shellTest('reads the choices list and requires action show', async () => {
 
 shellTest('sets the priority with -- and rejects wrong action or mismatched priority', async () => {
   assert.equal(CHANGE_TIMEOUT_MS, 20_000)
+  assert.equal(AFTER_CHANGE_TIMEOUT_MS, 1_000)
+  assert.ok(PREFLIGHT_TIMEOUT_MS + CHANGE_TIMEOUT_MS + AFTER_CHANGE_TIMEOUT_MS < 28_000)
   for (const priority of ['performance', 'balance', 'saving'] as const) {
     const reply = { schema: 1, action: 'priority', file: 'choices.json', priority }
     const cmd = fakeExact(['choices', 'priority', '--json', '--', priority], print(reply))

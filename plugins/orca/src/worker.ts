@@ -14,6 +14,7 @@ import {
   type Status
 } from './protocol.ts'
 import {
+  AFTER_CHANGE_TIMEOUT_MS,
   avoidChoice,
   limitChoice,
   pinChoice,
@@ -259,6 +260,12 @@ export default function activate(orca: OrcaWorkerApi): void {
         return { state: { ...state }, ok: false }
       }
       onSuccess(result.data)
+      const fresh = await readChoices(path, {
+        timeoutMs: AFTER_CHANGE_TIMEOUT_MS,
+        signal: abort.signal
+      })
+      if (abort.signal.aborted) return { state: { ...state }, ok: false }
+      if ('data' in fresh) state = withChoices(state, fresh)
       startRefresh()
       return { state: { ...state }, ok: true }
     } finally {

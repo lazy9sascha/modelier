@@ -76,7 +76,7 @@ alternative: sommelier: cellar-cli cellar-reserve, effort medium, vendor cellar,
 | 배정(route) | 써도 된다고 정한 에이전트와 모델 한 쌍이에요. 예: `cook` |
 | 풀(pool) | 한도 하나예요. 같은 구독의 모델들은 한도를 같이 쓰기도 해요 |
 | 창(window) | 한도가 적용되는 기간이에요. 예: 5시간, 일주일 |
-| `tier` | 작업 난이도예요. 쉬운 것부터 `trivial`, `fast`, `standard`, `frontier`. 패널에는 `아주 간단한 일`, `빠른 일`, `보통 일`, `어려운 일`로 나와요 |
+| `tier` | 작업 난이도예요. 쉬운 것부터 `trivial`, `fast`, `standard`, `frontier`. 패널에는 `간단한 일`, `빠른 일`, `보통 일`, `어려운 일`로 나와요 |
 | `domain` | 작업 종류예요. 예: `coding`, `review` |
 | `GREEN`, `AMBER`, `RED` | 여유 있음, 아껴 쓰기, 꽉 참. 패널에는 `여유`, `아껴 쓰기`, `멈춤`으로 나와요 |
 | `UNKNOWN` | 믿을 만한 사용량 값이 없어서 쓰지 않아요 |

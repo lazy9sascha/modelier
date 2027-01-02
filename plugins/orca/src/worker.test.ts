@@ -811,4 +811,64 @@ if (process.platform !== 'win32') {
       }
     )
   })
+
+  void test('returns updated choices from 1s re-read after choices.pin while status still runs, and keeps present behavior if quick read fails', async () => {
+    await run(
+      (folder) => `cat "${folder}/status.json"`,
+      async (worker, folder) => {
+        await posted(worker, 2)
+        writeFileSync(join(folder, 'choices.json'), JSON.stringify(choicesOutput))
+        const script = [
+          '#!/bin/sh',
+          `if [ "$1" = leader ]; then cat "${folder}/leader.json"`,
+          `elif [ "$1" = choices ] && [ $# -eq 2 ]; then`,
+          `  [ -f "${folder}/slow_choices" ] && sleep 1.3`,
+          `  cat "${folder}/choices.json"`,
+          `elif [ "$1 $2" = "choices pin" ]; then`,
+          `  printf '%s' '{"schema":1,"action":"show","priority":"balance","pins":[{"id":"p1","route":"bistro/petit","tiers":["standard"]}],"avoid":[],"limits":[],"notes":[]}' > "${folder}/choices.json"`,
+          `  printf '{"schema":1,"action":"added","list":"pins","warnings":[]}'`,
+          'else',
+          `  [ -f "${folder}/slow_status" ] && { : > "${folder}/status_started"; while [ ! -e "${folder}/go" ]; do sleep 0.01; done; }`,
+          `  cat "${folder}/status.json"`,
+          'fi'
+        ]
+        writeFileSync(join(folder, 'modelier'), script.join('\n'))
+
+        // Pin succeeds while slow status command still runs; answer already includes the new pin.
+        writeFileSync(join(folder, 'slow_status'), '')
+        const before = worker.posts.length
+        const pinned = await worker.request('choices.pin', {
+          route: 'bistro/petit',
+          tier: 'standard'
+        })
+        await until(() => existsSync(join(folder, 'status_started')))
+        assert.equal(pinned.ok, true)
+        assert.equal(pinned.state.loading, true)
+        assert.equal(pinned.state.choicesError, null)
+        assert.equal(pinned.state.choices?.pins[0].id, 'p1')
+
+        writeFileSync(join(folder, 'go'), '')
+        await posted(worker, before + 2)
+        rmSync(join(folder, 'slow_status'))
+        rmSync(join(folder, 'go'))
+
+        // When quick 1s re-read times out, change still succeeds without setting choicesError.
+        writeFileSync(join(folder, 'choices.json'), JSON.stringify(choicesOutput))
+        await worker.request('status.read')
+        await posted(worker, worker.posts.length + 2)
+        writeFileSync(join(folder, 'slow_choices'), '')
+        const beforeSlow = worker.posts.length
+        const pinnedSlow = await worker.request('choices.pin', {
+          route: 'bistro/petit',
+          tier: 'standard'
+        })
+        assert.equal(pinnedSlow.ok, true)
+        assert.equal(pinnedSlow.state.choicesError, null)
+        assert.deepEqual(pinnedSlow.state.choices?.pins, [])
+        rmSync(join(folder, 'slow_choices'))
+        await posted(worker, beforeSlow + 2)
+        assert.equal((await worker.request('status.get')).choices?.pins[0].id, 'p1')
+      }
+    )
+  })
 }

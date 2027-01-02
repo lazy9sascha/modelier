@@ -103,7 +103,14 @@ const en = {
   usedSuffix: ' used',
   left: (percent: number): string => `${percent}% left`,
   resets: ['resets ', ''] as [string, string],
-  windows: { '5h': '5-hour', weekly: 'Weekly', monthly: 'Monthly', session: 'Session' },
+  windows: {
+    '5h': '5-hour',
+    weekly: 'Weekly',
+    monthly: 'Monthly',
+    session: 'Session',
+    chat: 'Chat',
+    completions: 'Completions'
+  },
   hoursWindow: (hours: string): string => `${hours}-hour`,
 
   pinsGroup: 'Preferred models',
@@ -253,7 +260,7 @@ const ko: Words = {
   leader: '리더',
   noLeader: '지금 쓸 수 있는 리더가 없어요.',
   nextLeader: '다음 순서: ',
-  tiers: { frontier: '어려운 일', standard: '보통 일', fast: '빠른 일', trivial: '아주 간단한 일' },
+  tiers: { frontier: '어려운 일', standard: '보통 일', fast: '빠른 일', trivial: '간단한 일' },
   domains: {
     coding: '코딩',
     agentic: '에이전트 작업',
@@ -303,7 +310,14 @@ const ko: Words = {
   usedSuffix: ' 사용',
   left: (percent) => `${percent}% 남음`,
   resets: ['리셋 ', ''],
-  windows: { '5h': '5시간', weekly: '주간', monthly: '월간', session: '세션' },
+  windows: {
+    '5h': '5시간',
+    weekly: '주간',
+    monthly: '월간',
+    session: '세션',
+    chat: '채팅',
+    completions: '자동 완성'
+  },
   hoursWindow: (hours) => `${hours}시간`,
 
   pinsGroup: '먼저 쓸 모델',

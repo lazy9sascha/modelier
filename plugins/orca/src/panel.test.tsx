@@ -445,6 +445,8 @@ test('shows a compact block for each pool with percentage left, RED pools last, 
     { window: '5h', usedPct: -5, resetsAt: null },
     { window: 'weekly', usedPct: 130, resetsAt: null },
     { window: 'monthly', usedPct: 16.6, resetsAt: Date.now() + 3_600_000 },
+    { window: 'chat', usedPct: 20, resetsAt: null },
+    { window: 'completions', usedPct: 10, resetsAt: null },
     { window: 'daily', usedPct: null, resetsAt: null }
   ]
   const pools = [
@@ -468,17 +470,28 @@ test('shows a compact block for each pool with percentage left, RED pools last, 
     ['bistro 5-hour', 100],
     ['bistro Weekly', 0],
     ['bistro Monthly', 83],
+    ['bistro Chat', 80],
+    ['bistro Completions', 90],
     ['cafe Weekly', 83]
   ])
   const text = boxes(view)[0].text
   assert.match(text, /5-hour: 100% left/)
   assert.match(text, /Weekly: 0% left/)
   assert.match(text, /Monthly: 83% left · resets/)
+  assert.match(text, /Chat: 80% left/)
+  assert.match(text, /Completions: 90% left/)
   assert.match(text, /daily: unknown/)
   assert.match(boxes(view)[1].text, /No limit/)
   assert.match(boxes(view)[2].text, /Unknown.*unknown/)
   assert.match(boxes(view)[3].text, /Stop/)
   assertClean(view)
+  await view.unmount()
+
+  const koView = await show({ data: { ...data, pools: [pool('bistro', 'GREEN', { windows })] } }, 'ko')
+  await selectTab(koView, 'usage')
+  assert.match(boxes(koView)[0].text, /채팅: 80% 남음/)
+  assert.match(boxes(koView)[0].text, /자동 완성: 90% 남음/)
+  assertClean(koView)
 })
 
 test('shows each grade in words and with a tone, also for an expiring pool', async () => {
@@ -536,8 +549,22 @@ test('speaks Korean for ko and ko-* across all four tabs in -요 style and reada
     )
     assert.ok(view.find({ role: 'button', label: '다시 읽기' }))
     const tiersText = boxes(view)[1].text
-    for (const label of ['어려운 일', '보통 일', '빠른 일', '아주 간단한 일']) {
+    for (const label of ['어려운 일', '보통 일', '빠른 일', '간단한 일']) {
       assert.ok(tiersText.includes(label))
+    }
+    const tierBoxes: TreeSnapshot[] = []
+    const collectTierBoxes = (node: TreeSnapshot | string | null) => {
+      if (!node || typeof node === 'string') return
+      if (node.type === 'Box' && node.props?.shrink === false) tierBoxes.push(node)
+      for (const child of node.children ?? []) collectTierBoxes(child)
+    }
+    collectTierBoxes(view.tree())
+    for (const label of ['어려운 일', '보통 일', '빠른 일', '간단한 일']) {
+      const holder = tierBoxes.find((box) => nodeText(box) === label)
+      assert.ok(holder, `tier ${label} must sit in Box shrink={false}`)
+      const child = (holder.children?.[0] ?? null) as TreeSnapshot | null
+      assert.equal(child?.type, 'Text')
+      assert.equal(child?.props?.truncate, true)
     }
     await view.press({ label: '어려운 일 자세히' })
     const openText = all(view)

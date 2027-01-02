@@ -409,9 +409,11 @@ function TierRow({
     <Stack gap="xs">
       <Row justify="between" align="center" gap="sm">
         <Box direction="row" gap="xs" align="center" grow shrink>
-          <Text muted size="sm">
-            {label}
-          </Text>
+          <Box shrink={false}>
+            <Text muted size="sm" truncate>
+              {label}
+            </Text>
+          </Box>
           {main?.primary && (
             <Text weight="semibold" size="sm" truncate>
               {name(main.primary)}
