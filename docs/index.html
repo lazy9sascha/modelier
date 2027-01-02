@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>modelier</title>
+<meta name="description" content="The right model for the task, from the quota you have left.">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #fbfbf9;
+  --fg: #1c1d21;
+  --muted: #55585f;
+  --line: #d5d7dc;
+  --code: #f1f1ee;
+  --link: #0b4fb3;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171a;
+    --fg: #e9eaec;
+    --muted: #a9adb5;
+    --line: #34373d;
+    --code: #1f2227;
+    --link: #9cc0ff;
+  }
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  padding: 1.5rem 1.25rem 3rem;
+  background: var(--bg);
+  color: var(--fg);
+  font: 1rem/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", "Malgun Gothic", sans-serif;
+}
+main { max-width: 42rem; margin: 0 auto; }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+h1 { font-size: 1.75rem; line-height: 1.2; margin: 0; }
+h2 { font-size: 1.2rem; margin: 2.5rem 0 .75rem; }
+h3 { font-size: 1rem; margin: 1.75rem 0 .5rem; }
+p, ol, ul, dl, figure, pre { margin: 0 0 1rem; }
+.lead { font-size: 1.15rem; margin: .75rem 0 .5rem; }
+a { color: var(--link); text-underline-offset: .15em; }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+ol, ul { padding-left: 1.35rem; }
+li { margin-bottom: .5rem; }
+dt { font-weight: 600; margin-top: .75rem; }
+dd { margin: .15rem 0 0; color: var(--muted); }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; }
+code { background: var(--code); padding: .1em .3em; border-radius: 4px; overflow-wrap: anywhere; }
+pre { background: var(--code); border: 1px solid var(--line); border-radius: 6px; padding: .75rem 1rem; overflow-x: auto; }
+pre code { background: none; padding: 0; overflow-wrap: normal; }
+img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; }
+figcaption { color: var(--muted); font-size: .92rem; margin-top: .6rem; }
+footer { color: var(--muted); font-size: .92rem; border-top: 1px solid var(--line); margin-top: 2.5rem; padding-top: 1rem; }
+footer p { margin: 0; }
+#lang { font: inherit; font-size: .9rem; padding: .35rem .8rem; color: var(--fg); background: none; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+#lang:hover { border-color: var(--muted); }
+.ko { display: none; word-break: keep-all; }
+html[lang="ko"] .ko { display: block; }
+html[lang="ko"] .en { display: none; }
+@media (min-width: 48rem) {
+  body { padding: 2.5rem 2rem 4rem; }
+  dt { margin-top: 1rem; }
+}
+</style>
+<script>
+(function () {
+  var root = document.documentElement;
+  var first = (navigator.languages && navigator.languages[0]) || navigator.language || '';
+  function set(lang) {
+    root.lang = lang;
+    var button = document.getElementById('lang');
+    if (button) { button.textContent = lang === 'ko' ? 'English' : '한국어'; }
+  }
+  set(/^ko\b/i.test(first) ? 'ko' : 'en');
+  document.addEventListener('DOMContentLoaded', function () {
+    var button = document.getElementById('lang');
+    set(root.lang);
+    button.addEventListener('click', function () {
+      set(root.lang === 'ko' ? 'en' : 'ko');
+    });
+  });
+})();
+</script>
+</head>
+<body>
+<main>
+  <div class="top">
+    <h1>modelier</h1>
+    <button id="lang" type="button">한국어</button>
+  </div>
+
+  <div class="en" lang="en">
+    <p class="lead">You pay for several AI subscriptions. Modelier tells you which model to use now.</p>
+    <p><a href="https://github.com/lazy9sascha/modelier">View on GitHub</a></p>
+    <figure>
+      <img src="panel.png" alt="The modelier panel in Orca: a choice of Performance, Balance and Saving, and the selected model for each level of difficulty.">
+      <figcaption>The panel in Orca, with example data.</figcaption>
+    </figure>
+
+    <section>
+      <h2>Why</h2>
+      <p>Claude, Codex, Gemini and the others each have a separate limit, and each limit resets at a different time. Use the best model for everything, and it stops in the middle of your work. Save it too much, and the quota you paid for expires.</p>
+    </section>
+    <section>
+      <h2>How it works</h2>
+      <ol>
+        <li><strong>It reads what is left.</strong> Modelier checks the quota of each subscription.</li>
+        <li><strong>It looks at the task.</strong> Easy work and hard work get different models, in an order that you decide.</li>
+        <li><strong>It picks one.</strong> You also get up to two other models, and the reason why the rest did not fit.</li>
+      </ol>
+      <p>Your coding agents can ask modelier the same question before they give work to another agent.</p>
+    </section>
+    <section>
+      <h2>Choose what matters</h2>
+      <dl>
+        <dt>Performance</dt>
+        <dd>The best model first.</dd>
+        <dt>Balance</dt>
+        <dd>Good models, while your quota lasts. This is the default.</dd>
+        <dt>Saving</dt>
+        <dd>Free models first.</dd>
+      </dl>
+      <p>A model that reached its limit is not selected, unless you permit paid extra use. You can also pin a model, or tell modelier never to use one.</p>
+    </section>
+    <section>
+      <h2>Services</h2>
+      <dl>
+        <dt>Claude, Codex, Antigravity, Grok, OpenCode Go, MiniMax, Copilot</dt>
+        <dd>Work through Orca. Tested with real accounts.</dd>
+        <dt>OpenRouter and DeepSeek API keys</dt>
+        <dd>Modelier can read the balance itself.</dd>
+        <dt>Gemini CLI, Kimi, Cursor</dt>
+        <dd>Work if Orca shows their quota. Not tested yet.</dd>
+        <dt>Everything else</dt>
+        <dd>Connect it with a small program of your own. <a href="https://github.com/lazy9sascha/modelier#use-your-own-program-without-orca">See the example.</a></dd>
+      </dl>
+    </section>
+    <section>
+      <h2>Install</h2>
+      <p>You need Python 3.9 or newer. There are no other packages.</p>
+      <pre><code>git clone https://github.com/lazy9sascha/modelier
+cd modelier
+pip install .</code></pre>
+      <p>For the panel in <a href="https://orca.dev">Orca</a>, an app that runs coding agents with your subscriptions:</p>
+      <pre><code>orca plugin install lazy9sascha.modelier</code></pre>
+      <p>You can also search for modelier in the Orca plugin settings. Then tell modelier which models you have. <a href="https://github.com/lazy9sascha/modelier#your-own-settings">The guide shows each step.</a></p>
+    </section>
+    <section>
+      <h2>What it does not do</h2>
+      <ul>
+        <li>It does not start an agent. It gives an answer, and you or your agent decide.</li>
+        <li>It does not copy your email or account ID from Orca.</li>
+      </ul>
+    </section>
+    <footer><p>An early version. Commands can change. MIT License.</p></footer>
+  </div>
+
+  <div class="ko" lang="ko">
+    <p class="lead">AI 구독이 여러 개라면, 지금 어떤 모델을 쓰면 좋을지 알려줘요.</p>
+    <p><a href="https://github.com/lazy9sascha/modelier">GitHub에서 보기</a></p>
+    <figure>
+      <img src="panel-ko.png" alt="Orca의 modelier 패널. 성능, 균형, 절약 중 하나를 고를 수 있고, 난이도마다 고른 모델이 나와요.">
+      <figcaption>Orca 안의 패널이에요. 예시 데이터로 찍었어요.</figcaption>
+    </figure>
+
+    <section>
+      <h2>왜 필요한가요</h2>
+      <p>Claude, Codex, Gemini는 한도가 따로 있고 초기화되는 때도 달라요. 좋은 모델만 쓰면 일하다가 한도가 차서 멈추고, 너무 아끼면 돈 낸 한도를 못 쓰고 날려요.</p>
+    </section>
+    <section>
+      <h2>어떻게 하나요</h2>
+      <ol>
+        <li><strong>남은 사용량을 읽어요.</strong> 구독마다 얼마나 남았는지 확인해요.</li>
+        <li><strong>작업을 봐요.</strong> 쉬운 일과 어려운 일에 다른 모델을 써요. 순서는 직접 정해요.</li>
+        <li><strong>하나를 골라요.</strong> 다음 후보도 두 개까지 알려주고, 나머지는 왜 빠졌는지 보여줘요.</li>
+      </ol>
+      <p>코딩 에이전트도 다른 에이전트에게 일을 맡기기 전에 똑같이 물어볼 수 있어요.</p>
+    </section>
+    <section>
+      <h2>무엇을 먼저 볼지 골라요</h2>
+      <dl>
+        <dt>성능</dt>
+        <dd>좋은 모델부터 써요.</dd>
+        <dt>균형</dt>
+        <dd>모델과 남은 사용량을 같이 봐요. 기본값이에요.</dd>
+        <dt>절약</dt>
+        <dd>무료 모델부터 써요.</dd>
+      </dl>
+      <p>한도가 찬 모델은 고르지 않아요. 추가 요금을 직접 허락했을 때만 예외예요. 특정 모델을 고정하거나 아예 안 쓰게 할 수도 있어요.</p>
+    </section>
+    <section>
+      <h2>되는 서비스</h2>
+      <dl>
+        <dt>Claude, Codex, Antigravity, Grok, OpenCode Go, MiniMax, Copilot</dt>
+        <dd>Orca를 통해 읽어요. 실제 계정으로 확인했어요.</dd>
+        <dt>OpenRouter, DeepSeek API 키</dt>
+        <dd>잔액을 직접 읽을 수 있어요.</dd>
+        <dt>Gemini CLI, Kimi, Cursor</dt>
+        <dd>Orca에 사용량이 나오면 돼요. 아직 확인은 못 했어요.</dd>
+        <dt>그 밖의 서비스</dt>
+        <dd>작은 프로그램을 만들어 연결할 수 있어요. <a href="https://github.com/lazy9sascha/modelier/blob/main/README.ko.md#orca-없이-직접-만든-프로그램-쓰기">예시 보기</a></dd>
+      </dl>
+    </section>
+    <section>
+      <h2>설치</h2>
+      <p>Python 3.9 이상만 있으면 돼요. 다른 패키지는 필요 없어요.</p>
+      <pre><code>git clone https://github.com/lazy9sascha/modelier
+cd modelier
+pip install .</code></pre>
+      <p><a href="https://orca.dev">Orca</a>는 내 구독으로 코딩 에이전트를 돌리는 앱이에요. 그 안에서 패널도 쓰려면:</p>
+      <pre><code>orca plugin install lazy9sascha.modelier</code></pre>
+      <p>Orca 플러그인 설정에서 modelier를 검색해도 돼요. 그다음 내가 가진 모델을 적어 주세요. <a href="https://github.com/lazy9sascha/modelier/blob/main/README.ko.md#내-설정-만들기">설명서에 순서대로 나와 있어요.</a></p>
+    </section>
+    <section>
+      <h2>하지 않는 일</h2>
+      <ul>
+        <li>에이전트를 직접 실행하지 않아요. 답만 주고, 결정은 사용자나 에이전트가 해요.</li>
+        <li>Orca에서 이메일이나 계정 ID를 복사하지 않아요.</li>
+      </ul>
+    </section>
+    <footer><p>아직 초기 버전이라 명령이 바뀔 수 있어요. MIT 라이선스예요.</p></footer>
+  </div>
+</main>
+</body>
+</html>

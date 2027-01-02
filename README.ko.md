@@ -216,7 +216,7 @@ Orca 플러그인을 켜면 사이드 패널에 남은 사용량과 작업별로
 
 1. Orca와 에이전트가 `PATH`에서 찾을 수 있게 `modelier` 명령을 설치하세요.
 2. [내 설정](#내-설정-만들기)을 만드세요.
-3. 이 저장소 폴더에서 `orca plugin install ./plugins/orca`를 실행하세요. 플러그인에 필요한 권한과 승인 명령을 Orca가 보여줘요.
+3. `orca plugin install lazy9sascha.modelier`를 실행하거나, Orca 플러그인 설정에서 modelier를 검색하세요. 플러그인에 필요한 권한과 승인 명령을 Orca가 보여줘요.
 
 자세한 내용은 [플러그인 안내](plugins/orca/README.md)에 있어요.
 

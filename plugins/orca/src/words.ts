@@ -31,7 +31,7 @@ const en = {
   problems: {
     too_old: 'The quota reading is too old.',
     bad_value: 'The quota data is not valid.',
-    unavailable: 'Orca cannot read this quota.',
+    unavailable: 'Orca could not get this quota now. Read again in a few minutes.',
     missing: 'Orca has no reading.',
     command_failed: 'The quota command failed.'
   },
@@ -137,7 +137,7 @@ const ko: Words = {
   problems: {
     too_old: '사용량 정보가 너무 오래되었습니다.',
     bad_value: '사용량 데이터가 올바르지 않습니다.',
-    unavailable: 'Orca가 이 사용량을 읽을 수 없습니다.',
+    unavailable: '지금 사용량을 못 가져왔습니다. 잠시 뒤 다시 읽어 보세요.',
     missing: 'Orca에 읽은 값이 없습니다.',
     command_failed: '사용량 명령이 실패했습니다.'
   },

@@ -235,7 +235,7 @@ The Orca plugin adds a side panel with your quota and the model that `modelier` 
 
 1. Install the `modelier` command, so that Orca and your agents can find it in `PATH`.
 2. Save [your own settings](#your-own-settings).
-3. In the folder of this repository, run `orca plugin install ./plugins/orca`. Orca shows the access that the plugin needs and the command that approves it.
+3. Run `orca plugin install lazy9sascha.modelier`, or search for modelier in the plugin settings of Orca. Orca shows the access that the plugin needs and the command that approves it.
 
 [The plugin guide](plugins/orca/README.md) has the details.
 

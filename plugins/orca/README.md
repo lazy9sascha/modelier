@@ -25,7 +25,7 @@ The panel is in Korean when the language of Orca is Korean, or else in English. 
    ```
 
 2. Save [your own settings](../../README.md#your-own-settings). The panel needs them.
-3. Run `orca plugin install ./plugins/orca`. Orca shows the access that the plugin needs and the command that approves it.
+3. Run `orca plugin install lazy9sascha.modelier`, or search for modelier in the plugin settings of Orca. Orca shows the access that the plugin needs and the command that approves it.
 
 **If the panel cannot find modelier:** Orca can have a shorter `PATH` than your terminal. Run `command -v modelier` (Windows: `where modelier`) and put the result in the plugin setting **modelier command**. This setting does not change the tools for agents. For those, `modelier` must be in the `PATH` that agents get.
 
