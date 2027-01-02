@@ -1,0 +1,43 @@
+name: Problem
+description: Report a problem.
+title: "[Problem]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you send this form, remove emails, account IDs and API keys. Never paste the output of `orca account list`.
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      description: The command that you ran.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Result
+      description: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+      description: What did you expect?
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: For example, macOS 15.2 or Ubuntu 24.04.
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      description: The output of `python --version`.
+    validations:
+      required: true
